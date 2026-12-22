@@ -92,8 +92,7 @@ func (e *Encoder) Encode(ev router.Event) ([]byte, bool) {
 
 	payload, err := json.Marshal(txToEvent(ev.Tx, ev.MatchedIndices))
 	if err != nil {
-
-		payload = []byte(`{"tx_id":0,"commit_ts":"","changes":[]}`)
+		return nil, true // no known input gets here; the caller closes the stream
 	}
 	buf.Write(payload)
 	buf.WriteString("\n\n")

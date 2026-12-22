@@ -3,6 +3,7 @@ package sse
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -267,6 +268,17 @@ func TestEncoder_RespectsPayloadCap(t *testing.T) {
 	}
 	if out != nil {
 		t.Errorf("expected nil bytes on overflow; got %d bytes", len(out))
+	}
+}
+
+// An empty tx frame would hide the transaction; reporting overflow ends the stream.
+func TestEncoder_UnencodableValueIsNotSent(t *testing.T) {
+	t.Parallel()
+	tx := buildTx(pglogrepl.LSN(0x100), 7, []wal.Change{
+		{Table: "users", Op: wal.OpInsert, PK: "1", Data: map[string]any{"score": math.NaN()}},
+	})
+	if out, overflow := NewEncoder(0).Encode(router.Event{Tx: tx}); out != nil || !overflow {
+		t.Errorf("Encode = %q, %v; want nil, true", out, overflow)
 	}
 }
 
