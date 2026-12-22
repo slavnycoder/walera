@@ -300,8 +300,9 @@ func TestCredentials_LimitKey(t *testing.T) {
 	many := func() credentials {
 		return credentials{fwd: auth.ForwardedAuth{Headers: http.Header{"A": {"1"}, "B": {"2"}, "C": {"3"}, "D": {"4"}}}}
 	}
+	want := many().limitKey()
 	for range 20 {
-		if many().limitKey() != many().limitKey() {
+		if many().limitKey() != want {
 			t.Fatal("equal credentials give different keys")
 		}
 	}
