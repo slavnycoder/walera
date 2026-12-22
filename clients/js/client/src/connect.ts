@@ -68,6 +68,7 @@ interface Waiter {
 }
 
 const SILENCE_MS = 40_000; // Walera sends something every 15 s and may take 20 s to open
+const CHECK_MS = 5_000;
 const STEADY_MS = 10_000;
 const SPREAD_MS = 2_000; // after replication_gap every client comes back at once
 const MAX_PAUSE_MS = 30_000;
@@ -175,13 +176,16 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     const check = () => {
       if (signal.aborted) throw signal.reason;
     };
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let heardAt = 0;
     const alive = () => {
       check();
-      clearTimeout(watchdog);
-      watchdog = setTimeout(() => abort.abort(new Error("walera: no data for 40 s")), SILENCE_MS);
+      heardAt = Date.now();
     };
-    signal.addEventListener("abort", () => clearTimeout(watchdog));
+    // Timers may not count the time a computer sleeps; abs: the clock may be set back.
+    const watchdog = setInterval(() => {
+      if (Math.abs(Date.now() - heardAt) >= SILENCE_MS) abort.abort(new Error("walera: no data for 40 s"));
+    }, CHECK_MS);
+    signal.addEventListener("abort", () => clearInterval(watchdog));
     const getToken = () => {
       alive();
       return app(() => options.token?.());

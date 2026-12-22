@@ -37,6 +37,18 @@ test("a malformed snapshot fails without quoting rows", () => {
   }
 });
 
+test("a numeric key too large to be exact fails without quoting it", () => {
+  const reader = createReader({ tags: { key: "no" } });
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.deepEqual([...reader.snapshot({ tags: [{ no: max }, { no: "9007199254740993" }] }).tags!.keys()], [`${max}`, "9007199254740993"]);
+  for (const key of ["9007199254740993", "-9007199254740993"]) {
+    assert.throws(
+      () => reader.snapshot(JSON.parse(`{"tags":[{"no":${key}}]}`)),
+      (error: Error) => /initial_data\.tags.*"no".*string/.test(error.message) && !error.message.includes("900"),
+    );
+  }
+});
+
 test("an unlisted table is ignored with one warning, even one named like an Object method", (t) => {
   const warn = t.mock.method(console, "warn", () => {});
   const reader = createReader({ items: {} });

@@ -49,6 +49,9 @@ export function createReader(tables: Record<string, TableOptions<any>>) {
         for (const row of rows) {
           const key = row?.[column];
           if (key == null) throw new Error(`walera: a row of initial_data.${table} has no "${column}"`);
+          if (typeof key === "number" && !Number.isSafeInteger(key)) {
+            throw new Error(`walera: initial_data.${table} has a "${column}" that is not an exact integer; send such keys as strings`);
+          }
           out[table]!.set(String(key), parse(table, row));
         }
       }

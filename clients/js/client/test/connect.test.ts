@@ -183,10 +183,14 @@ test("a backend without snapshots stops the connection", async (t) => {
   }
 });
 
+// Silence is checked every 5 s, so it is noticed after 40 to 45 s.
 test("40 s of silence end the attempt and the stream; a heartbeat resets the clock", async (t) => {
-  const { server, log, tick, live } = setup(t);
-  await tick(40_000);
+  const { server, log, statuses, tick, live } = setup(t);
+  await tick(39_999);
+  assert.deepEqual(log, []);
+  await tick(5_001);
   assert.equal(log.at(-1), "connecting connection_lost");
+  assert.match(String(statuses.at(-1)!.error), /no data for 40 s/);
   assert.ok(server.requests[0]!.signal.aborted);
   await tick(1_000);
   await live();
@@ -194,15 +198,36 @@ test("40 s of silence end the attempt and the stream; a heartbeat resets the clo
   server.last.send(":\n\n");
   await tick(39_999);
   assert.equal(log.at(-1), "live");
-  await tick(1);
+  await tick(5_001);
   assert.equal(log.at(-1), "stale connection_lost");
   assert.ok(server.last.signal.aborted);
+});
+
+test("the clock tells the silence, not the timer: sleep counts, a clock set back does not hide it", async (t) => {
+  for (const waitingFor of ["token", "response", "bytes"]) {
+    for (const jump of [3_600_000, -3_600_000]) {
+      await t.test(`${waitingFor}, ${jump} ms`, async (t) => {
+        const { statuses, tick, live } = setup(t, {
+          token: () => (waitingFor === "token" ? new Promise<string>(() => {}) : "token"),
+        });
+        await settle();
+        if (waitingFor === "bytes") await live();
+        const { now } = Date;
+        t.mock.method(Date, "now", () => now() + jump); // timers do not see it
+        await tick(5_000);
+        assert.equal(statuses.at(-1)?.reason, "connection_lost");
+        assert.match(String(statuses.at(-1)!.error), /no data for 40 s/);
+      });
+    }
+  }
 });
 
 test("a token callback that never answers does not block forever", async (t) => {
   let calls = 0;
   const { log, tick } = setup(t, { token: () => (calls++, new Promise<string>(() => {})) });
-  await tick(40_000);
+  await tick(39_999);
+  assert.deepEqual(log, []);
+  await tick(5_001);
   assert.equal(log.at(-1), "connecting connection_lost");
   await tick(1_000);
   assert.equal(calls, 2);
@@ -417,8 +442,8 @@ test("after close() nothing is called, requested or left waiting", async (t) => 
   await assert.rejects(connection.synced(), /not running/);
 });
 
-test("close() leaves no timer behind", async () => {
-  for (const status of [200, 503]) {
+test("neither close() nor a final answer leaves a timer behind", async () => {
+  for (const status of [200, 503, 403]) {
     const server = fakeServer();
     const connection = connect<Tables>({
       url: "", table: "orders", pk: 1, tables: { orders: {} }, fetch: server.fetch, onSnapshot() {}, onTx() {},
@@ -427,7 +452,7 @@ test("close() leaves no timer behind", async () => {
     if (status === 200) server.last.stream();
     else server.last.respond(status);
     await settle();
-    assert.ok(process.getActiveResourcesInfo().includes("Timeout"));
+    assert.equal(process.getActiveResourcesInfo().includes("Timeout"), status !== 403);
     connection.close();
     await settle();
     assert.ok(!process.getActiveResourcesInfo().includes("Timeout"), `after ${status}`);

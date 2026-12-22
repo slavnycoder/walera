@@ -68,9 +68,9 @@ export async function settle(): Promise<void> {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** Mocked setTimeout and Date; Math.random is 0.5. */
+/** Mocked timers and Date; Math.random is 0.5. */
 export function fakeTime(t: TestContext) {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
   t.mock.method(Math, "random", () => 0.5);
   return async (ms: number) => {
     await settle();
