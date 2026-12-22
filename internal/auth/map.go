@@ -3,8 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
-
-	"github.com/jackc/pglogrepl"
+	"maps"
 
 	"github.com/walera/walera/internal/wal"
 )
@@ -15,8 +14,6 @@ type Whitelist struct {
 	Tables map[string]map[string]struct{}
 
 	TTLSeconds int
-
-	RefreshLSN pglogrepl.LSN
 
 	// InitialData is the raw JSON value the auth backend wants delivered to
 	// the client as the first SSE frame after handshake. nil when the backend
@@ -34,6 +31,13 @@ func (m *Whitelist) Allowed(table, column string) bool {
 	}
 	_, ok = cols[column]
 	return ok
+}
+
+// SameTables reports whether both grants expose the same tables and columns.
+func (m *Whitelist) SameTables(o *Whitelist) bool {
+	return maps.EqualFunc(m.Tables, o.Tables, func(a, b map[string]struct{}) bool {
+		return maps.Equal(a, b)
+	})
 }
 
 func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {

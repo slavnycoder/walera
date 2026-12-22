@@ -73,24 +73,6 @@ func readTxWithin(t *testing.T, events <-chan SSEEvent, errCh <-chan error, d ti
 	}
 }
 
-// waitForRefresh blocks until the mock auth has served at least n more
-// /auth/sessions requests than base, so a mid-stream SetMap is guaranteed to
-// have been picked up before the test proceeds. Refresh now replays the
-// client's own credentials to the same session endpoint used at handshake
-// time, so RequestCount is the only observable signal.
-func waitForRefresh(t *testing.T, h *Harness, base, n int64, deadline time.Duration) {
-	t.Helper()
-	end := time.Now().Add(deadline)
-	for time.Now().Before(end) {
-		if h.Auth.RequestCount()-base >= n {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("auth refresh did not advance by %d within %v (delta=%d)",
-		n, deadline, h.Auth.RequestCount()-base)
-}
-
 func decodeTxPayload(t *testing.T, data []byte) txEventPayload {
 	t.Helper()
 	var p txEventPayload
@@ -187,6 +169,27 @@ func expectNoTxWithin(t *testing.T, events <-chan SSEEvent, errCh <-chan error, 
 			t.Fatalf("client error: %v", err)
 		case <-deadline:
 			return
+		}
+	}
+}
+
+// awaitEvent returns the next event of the given type; other types are skipped.
+func awaitEvent(t *testing.T, events <-chan SSEEvent, errCh <-chan error, typ string, d time.Duration) SSEEvent {
+	t.Helper()
+	deadline := time.After(d)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatalf("stream closed before a %q event", typ)
+			}
+			if ev.Type == typ {
+				return ev
+			}
+		case err := <-errCh:
+			t.Fatalf("client error while awaiting %q: %v", typ, err)
+		case <-deadline:
+			t.Fatalf("no %q event within %v", typ, d)
 		}
 	}
 }

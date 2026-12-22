@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/router"
@@ -54,8 +53,6 @@ type SubscriberDeps struct {
 	Logger zerolog.Logger
 
 	NowFunc func() time.Time
-
-	LSNFunc func() pglogrepl.LSN
 }
 
 func validateSubscriberDeps(deps SubscriberDeps) {
@@ -70,9 +67,7 @@ func validateSubscriberDeps(deps SubscriberDeps) {
 type Subscriber struct {
 	Sub *router.Subscriber
 
-	AuthMap atomic.Pointer[Whitelist]
-
-	PrevWhitelist atomic.Pointer[Whitelist]
+	grant *Whitelist // immutable: a changed grant ends the stream
 
 	client *Client
 	bearer string
@@ -87,7 +82,6 @@ type Subscriber struct {
 	ttl     time.Duration
 
 	now      func() time.Time
-	lsn      func() pglogrepl.LSN
 	backoffs []time.Duration
 }
 
@@ -96,10 +90,6 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 	now := deps.NowFunc
 	if now == nil {
 		now = time.Now
-	}
-	lsn := deps.LSNFunc
-	if lsn == nil {
-		lsn = wal.CurrentLSN
 	}
 	backoffs := cfg.Backoffs
 	if backoffs == nil {
@@ -121,6 +111,7 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 	}
 	s := &Subscriber{
 		Sub:      deps.Sub,
+		grant:    cfg.InitialMap,
 		client:   deps.Client,
 		bearer:   cfg.Bearer,
 		fwd:      cfg.Forwarded,
@@ -129,10 +120,8 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 		channel:  cfg.Channel,
 		ttl:      ttl,
 		now:      now,
-		lsn:      lsn,
 		backoffs: backoffs,
 	}
-	s.AuthMap.Store(cfg.InitialMap)
 	s.lastRefresh.Store(now().UnixNano())
 	return s
 }
@@ -143,29 +132,23 @@ func (s *Subscriber) LastRefresh() time.Time {
 	return time.Unix(0, s.lastRefresh.Load())
 }
 
-func (s *Subscriber) FilterClosure() func(c wal.Change) (wal.Change, bool) {
-	return func(c wal.Change) (wal.Change, bool) {
-		m := s.AuthMap.Load()
-		if m == nil {
-			return c, true
-		}
-		return m.Filter(c)
-	}
-}
+func (s *Subscriber) Filter(c wal.Change) (wal.Change, bool) { return s.grant.Filter(c) }
 
-func (s *Subscriber) FilterWithLSN(c wal.Change, txCommitLSN pglogrepl.LSN) (wal.Change, bool) {
-	m := s.AuthMap.Load()
-	if m == nil {
-		return c, true
+// Recheck compares a fresh answer with the grant the stream was opened with.
+// A client cannot patch its state to a different grant, so any difference
+// drops the subscriber and the client reconnects for a new snapshot.
+func (s *Subscriber) Recheck(fresh *Whitelist) bool {
+	table := tableFromChannel(s.channel)
+	switch {
+	case fresh == nil || table == "" || fresh.UserID != s.userID || fresh.Tables[table] == nil:
+		s.Sub.Drop("auth_revoked")
+		return false
+	case !s.grant.SameTables(fresh):
+		s.Sub.Drop("grants_changed")
+		return false
 	}
-	if txCommitLSN <= m.RefreshLSN {
-		prev := s.PrevWhitelist.Load()
-		if prev == nil {
-			return c, true
-		}
-		m = prev
-	}
-	return m.Filter(c)
+	s.lastRefresh.Store(s.now().UnixNano())
+	return true
 }
 
 func (s *Subscriber) RefreshLoop(ctx context.Context) {
@@ -201,25 +184,23 @@ func (s *Subscriber) RefreshLoop(ctx context.Context) {
 type attemptResult int
 
 const (
-	attemptSwapped     attemptResult = iota // fresh permissions fetched and swapped
-	attemptRevoked                          // channel no longer granted; subscriber dropped (auth_revoked)
+	attemptOK          attemptResult = iota // grant confirmed
+	attemptDropped                          // subscriber dropped
 	attemptUnavailable                      // *ErrUnavailable (transient backend failure)
 	attemptFailed                           // other (non-revoked, non-unavailable) error
 )
 
-// applyFetched swaps or drops auth_revoked; transient errors are left to the caller.
+// applyFetched confirms the grant or drops; transient errors are left to the caller.
 func (s *Subscriber) applyFetched(fresh *Whitelist, err error) attemptResult {
 	if err == nil {
-		if !s.refreshMapAllowed(fresh) {
-			s.Sub.Drop("auth_revoked")
-			return attemptRevoked
+		if s.Recheck(fresh) {
+			return attemptOK
 		}
-		s.swapMap(fresh)
-		return attemptSwapped
+		return attemptDropped
 	}
 	if isRevokedErr(err) {
 		s.Sub.Drop("auth_revoked")
-		return attemptRevoked
+		return attemptDropped
 	}
 	if _, isUnavailable := err.(*ErrUnavailable); !isUnavailable {
 		return attemptFailed
@@ -228,7 +209,7 @@ func (s *Subscriber) applyFetched(fresh *Whitelist, err error) attemptResult {
 }
 
 // tryRefresh re-opens the session with the client's credentials. Only
-// *ErrUnavailable is retried; every other outcome swaps or drops.
+// *ErrUnavailable is retried; every other outcome confirms the grant or drops.
 func (s *Subscriber) tryRefresh(ctx context.Context) {
 	for attempt := 0; ; attempt++ {
 		fresh, err := s.client.OpenSession(ctx, s.bearer, s.fwd, s.channel, newRequestID())
@@ -239,7 +220,7 @@ func (s *Subscriber) tryRefresh(ctx context.Context) {
 			s.logRefreshError(err, attempt)
 		}
 		switch s.applyFetched(fresh, err) {
-		case attemptSwapped, attemptRevoked:
+		case attemptOK, attemptDropped:
 			return
 		case attemptFailed:
 			s.Sub.Drop("auth_unavailable")
@@ -260,15 +241,6 @@ func (s *Subscriber) tryRefresh(ctx context.Context) {
 	}
 }
 
-func (s *Subscriber) refreshMapAllowed(fresh *Whitelist) bool {
-	table := tableFromChannel(s.channel)
-	if table == "" || fresh == nil || fresh.UserID != s.userID {
-		return false
-	}
-	_, ok := fresh.Tables[table]
-	return ok
-}
-
 func tableFromChannel(channel string) string {
 	table, _, _ := strings.Cut(channel, ":")
 	if table == "" {
@@ -278,20 +250,6 @@ func tableFromChannel(channel string) string {
 		table = suffix
 	}
 	return table
-}
-
-func (s *Subscriber) swapMap(fresh *Whitelist) {
-	if fresh == nil {
-		return
-	}
-	// Copy: one whitelist is shared by K subs, each needs its own LSN (Tables is
-	// read-only). InitialData is handshake-only; don't retain it per sub.
-	cp := *fresh
-	cp.InitialData = nil
-	cp.RefreshLSN = s.lsn()
-	s.PrevWhitelist.Store(s.AuthMap.Load())
-	s.AuthMap.Store(&cp)
-	s.lastRefresh.Store(s.now().UnixNano())
 }
 
 func isRevokedErr(err error) bool {

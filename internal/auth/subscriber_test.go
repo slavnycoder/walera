@@ -11,12 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 func permissionsBody(t *testing.T, tables map[string][]string) []byte {
@@ -90,7 +88,6 @@ type subscriberTestOpts struct {
 	DefaultTTL time.Duration
 	Log        zerolog.Logger
 	NowFunc    func() time.Time
-	LSNFunc    func() pglogrepl.LSN
 	Backoffs   []time.Duration
 	Bearer     string
 	Forwarded  ForwardedAuth
@@ -128,12 +125,11 @@ func newTestSubscriber(t *testing.T, opts subscriberTestOpts) *Subscriber {
 			Client:  opts.Client,
 			Logger:  opts.Log,
 			NowFunc: opts.NowFunc,
-			LSNFunc: opts.LSNFunc,
 		},
 	)
 }
 
-func makeMap(t *testing.T, refreshLSN pglogrepl.LSN, cols ...string) *Whitelist {
+func makeMap(t *testing.T, cols ...string) *Whitelist {
 	t.Helper()
 	colSet := map[string]struct{}{}
 	for _, c := range cols {
@@ -145,25 +141,13 @@ func makeMap(t *testing.T, refreshLSN pglogrepl.LSN, cols ...string) *Whitelist 
 			"orders": colSet,
 		},
 		TTLSeconds: 60,
-		RefreshLSN: refreshLSN,
-	}
-}
-
-func makeUpdateChange(table string, changed map[string]any) wal.Change {
-	return wal.Change{
-		Schema:  "public",
-		Table:   table,
-		Op:      wal.OpUpdate,
-		PK:      "42",
-		PKCol:   "id",
-		Changed: changed,
 	}
 }
 
 func TestSubscriber_NewInstallsInitialMap(t *testing.T) {
 	t.Parallel()
 
-	initial := makeMap(t, 100, "id", "name")
+	initial := makeMap(t, "id", "name")
 	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id", "name"}}))
@@ -177,121 +161,11 @@ func TestSubscriber_NewInstallsInitialMap(t *testing.T) {
 		NowFunc:    func() time.Time { return now },
 	})
 
-	if got := s.AuthMap.Load(); got != initial {
-		t.Fatalf("AuthMap.Load: got %v; want %v", got, initial)
-	}
-	if got := s.PrevWhitelist.Load(); got != nil {
-		t.Fatalf("PrevWhitelist.Load: got %v; want nil", got)
+	if s.grant != initial {
+		t.Fatalf("grant: got %v; want %v", s.grant, initial)
 	}
 	if got := s.LastRefresh(); !got.Equal(now) {
 		t.Fatalf("LastRefresh: got %v; want %v", got, now)
-	}
-}
-
-func TestSubscriber_FilterClosure_UsesCurrentMap(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id", "name"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	initial := makeMap(t, 100, "id", "name")
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: initial,
-	})
-
-	change := makeUpdateChange("orders", map[string]any{"name": "new-name"})
-	out, drop := s.FilterClosure()(change)
-	if drop {
-		t.Fatalf("FilterClosure drop=true; want false")
-	}
-	if _, ok := out.Changed["name"]; !ok {
-		t.Fatalf("Changed missing 'name': %v", out.Changed)
-	}
-}
-
-func TestSubscriber_FilterWithLSN_UsesCurrentMapForRecentTx(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id", "name"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: makeMap(t, 100, "id", "name"),
-	})
-
-	change := makeUpdateChange("orders", map[string]any{"name": "x"})
-	out, drop := s.FilterWithLSN(change, pglogrepl.LSN(200))
-	if drop {
-		t.Fatalf("drop=true; want false")
-	}
-	if _, ok := out.Changed["name"]; !ok {
-		t.Fatalf("Changed missing 'name' (current map should allow it): %v", out.Changed)
-	}
-}
-
-func TestSubscriber_FilterWithLSN_UsesPrevMapForOlderTx(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	oldMap := makeMap(t, 100, "id", "name")
-	newMap := makeMap(t, 200, "id")
-
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: oldMap,
-	})
-
-	s.PrevWhitelist.Store(oldMap)
-	s.AuthMap.Store(newMap)
-
-	change := makeUpdateChange("orders", map[string]any{"name": "v"})
-	out, drop := s.FilterWithLSN(change, pglogrepl.LSN(150))
-	if drop {
-		t.Fatalf("older tx: drop=true; want false (oldMap allows 'name')")
-	}
-	if _, ok := out.Changed["name"]; !ok {
-		t.Fatalf("older tx: 'name' missing; want present via PrevWhitelist: %v", out.Changed)
-	}
-
-	change2 := makeUpdateChange("orders", map[string]any{"name": "v"})
-	_, drop2 := s.FilterWithLSN(change2, pglogrepl.LSN(250))
-	if !drop2 {
-		t.Fatalf("newer tx: drop=false; want true (newMap hides 'name')")
-	}
-}
-
-func TestSubscriber_FilterWithLSN_PrevMapNilDropsConservatively(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id", "name"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	current := makeMap(t, 200, "id", "name")
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: current,
-	})
-
-	change := makeUpdateChange("orders", map[string]any{"name": "v"})
-	_, drop := s.FilterWithLSN(change, pglogrepl.LSN(150))
-	if !drop {
-		t.Fatalf("drop=false; want true (PrevWhitelist nil → conservative drop)")
 	}
 }
 
@@ -308,7 +182,7 @@ func TestSubscriber_RefreshTick_401_DropsAuthRevoked(t *testing.T) {
 
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
-		InitialMap: makeMap(t, 100, "id", "name"),
+		InitialMap: makeMap(t, "id", "name"),
 	})
 
 	s.tryRefresh(context.Background())
@@ -334,10 +208,9 @@ func TestSubscriber_RefreshSuccess_LostTableWhitelistDropsAuthRevoked(t *testing
 	})
 	c := newSubTestClient(t, srv.srv.URL)
 
-	initial := makeMap(t, 100, "id", "name")
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
-		InitialMap: initial,
+		InitialMap: makeMap(t, "id", "name"),
 	})
 
 	s.tryRefresh(context.Background())
@@ -349,12 +222,6 @@ func TestSubscriber_RefreshSuccess_LostTableWhitelistDropsAuthRevoked(t *testing
 	case <-s.Sub.Done():
 	default:
 		t.Fatalf("Sub.Done() did not fire after auth_revoked")
-	}
-	if got := s.AuthMap.Load(); got != initial {
-		t.Fatalf("AuthMap.Load: got %v; want initial map unchanged", got)
-	}
-	if got := s.PrevWhitelist.Load(); got != nil {
-		t.Fatalf("PrevWhitelist.Load: got %v; want nil (revoked map must not swap)", got)
 	}
 }
 
@@ -368,7 +235,7 @@ func TestSubscriber_RefreshTick_5xxRetriesThenDropsUnavailable(t *testing.T) {
 
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
-		InitialMap: makeMap(t, 100, "id", "name"),
+		InitialMap: makeMap(t, "id", "name"),
 		Backoffs:   []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond},
 	})
 
@@ -379,41 +246,6 @@ func TestSubscriber_RefreshTick_5xxRetriesThenDropsUnavailable(t *testing.T) {
 	}
 	if reason := s.Sub.Reason(); reason != "auth_unavailable" {
 		t.Fatalf("Sub.Reason: got %q; want %q", reason, "auth_unavailable")
-	}
-}
-
-func TestSubscriber_RefreshSuccess_StampsRefreshLSNBeforeStore(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	syntheticLSN := pglogrepl.LSN(999)
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: makeMap(t, 100, "id", "name"),
-		LSNFunc:    func() pglogrepl.LSN { return syntheticLSN },
-	})
-
-	s.tryRefresh(context.Background())
-
-	got := s.AuthMap.Load()
-	if got == nil {
-		t.Fatalf("AuthMap nil after refresh")
-	}
-	if got.RefreshLSN != syntheticLSN {
-		t.Fatalf("AuthMap.RefreshLSN: got %d; want %d", got.RefreshLSN, syntheticLSN)
-	}
-
-	prev := s.PrevWhitelist.Load()
-	if prev == nil {
-		t.Fatalf("PrevWhitelist nil after refresh; want old map")
-	}
-	if prev.RefreshLSN >= got.RefreshLSN {
-		t.Fatalf("PrevWhitelist.RefreshLSN=%d; want < AuthMap.RefreshLSN=%d", prev.RefreshLSN, got.RefreshLSN)
 	}
 }
 
@@ -449,7 +281,7 @@ func TestSubscriber_InitialRefreshJitterDistribution(t *testing.T) {
 	}
 }
 
-func TestSubscriber_RefreshLoop_TickRefreshesMap(t *testing.T) {
+func TestSubscriber_RefreshLoop_TickRechecks(t *testing.T) {
 	t.Parallel()
 
 	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
@@ -458,15 +290,12 @@ func TestSubscriber_RefreshLoop_TickRefreshesMap(t *testing.T) {
 	})
 	c := newSubTestClient(t, srv.srv.URL)
 
-	syntheticLSN := pglogrepl.LSN(999)
-
-	initial := makeMap(t, 100, "id")
+	initial := makeMap(t, "id")
 	initial.TTLSeconds = 0
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
 		InitialMap: initial,
 		DefaultTTL: 20 * time.Millisecond,
-		LSNFunc:    func() pglogrepl.LSN { return syntheticLSN },
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -476,19 +305,18 @@ func TestSubscriber_RefreshLoop_TickRefreshesMap(t *testing.T) {
 		s.RefreshLoop(ctx)
 	}()
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if m := s.AuthMap.Load(); m != nil && m.RefreshLSN == syntheticLSN {
-			break
-		}
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.calls.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	<-done
 
-	got := s.AuthMap.Load()
-	if got == nil || got.RefreshLSN != syntheticLSN {
-		t.Fatalf("AuthMap.RefreshLSN: got %v; want %d", got, syntheticLSN)
+	if got := srv.calls.Load(); got < 2 {
+		t.Fatalf("auth calls = %d; want at least 2", got)
+	}
+	if got := s.Sub.Reason(); got != "" {
+		t.Fatalf("Sub.Reason = %q; want alive", got)
 	}
 }
 
@@ -501,7 +329,7 @@ func TestSubscriber_RefreshLoop_ExitsOnSubDrop(t *testing.T) {
 	})
 	c := newSubTestClient(t, srv.srv.URL)
 
-	initial := makeMap(t, 100, "id")
+	initial := makeMap(t, "id")
 	initial.TTLSeconds = 0
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
@@ -536,7 +364,6 @@ func TestSubscriber_RefreshLoop_ZeroTTLExitsCleanly(t *testing.T) {
 		UserID:     "user-1",
 		Tables:     map[string]map[string]struct{}{"orders": {"id": struct{}{}}},
 		TTLSeconds: 0,
-		RefreshLSN: 100,
 	}
 
 	rsub := newTestRouterSub(t)
@@ -577,7 +404,7 @@ func TestSubscriber_TryRefresh_UnknownErrorDropsUnavailable(t *testing.T) {
 
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
-		InitialMap: makeMap(t, 100, "id"),
+		InitialMap: makeMap(t, "id"),
 		Backoffs:   []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond},
 	})
 
@@ -595,7 +422,7 @@ func TestSubscriber_DefaultTTLZeroIgnoresInitialMapTTL(t *testing.T) {
 	})
 	c := newSubTestClient(t, srv.srv.URL)
 
-	initial := makeMap(t, 100, "id")
+	initial := makeMap(t, "id")
 	initial.TTLSeconds = 60
 
 	s := NewSubscriber(
@@ -707,52 +534,6 @@ func contains(haystack, needle string) bool {
 	return false
 }
 
-func TestSubscriber_SwapMap_NilFreshNoOp(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	initial := makeMap(t, 100, "id")
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: initial,
-	})
-
-	s.swapMap(nil)
-
-	if got := s.AuthMap.Load(); got != initial {
-		t.Fatalf("AuthMap mutated: got %v; want unchanged %v", got, initial)
-	}
-	if got := s.PrevWhitelist.Load(); got != nil {
-		t.Fatalf("PrevWhitelist set: got %v; want nil", got)
-	}
-}
-
-func TestSubscriber_FilterClosure_NilMapDrops(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	s := &Subscriber{
-		Sub:    newTestRouterSub(t),
-		client: c,
-	}
-
-	change := makeUpdateChange("orders", map[string]any{"name": "x"})
-	_, drop := s.FilterClosure()(change)
-	if !drop {
-		t.Fatalf("FilterClosure with nil map: drop=false; want true")
-	}
-	_, drop = s.FilterWithLSN(change, pglogrepl.LSN(500))
-	if !drop {
-		t.Fatalf("FilterWithLSN with nil map: drop=false; want true")
-	}
-}
-
 // Refresh failures are only visible in the warn log, labelled by result.
 func TestSubscriber_TryRefresh_LogsFailureResult(t *testing.T) {
 	t.Parallel()
@@ -775,7 +556,7 @@ func TestSubscriber_TryRefresh_LogsFailureResult(t *testing.T) {
 		var buf threadSafeBuf
 		s := newTestSubscriber(t, subscriberTestOpts{
 			Client:     c,
-			InitialMap: makeMap(t, 100, "id"),
+			InitialMap: makeMap(t, "id"),
 			Backoffs:   backoffs,
 			Log:        zerolog.New(&buf),
 		})
@@ -807,7 +588,7 @@ func TestSubscriber_TryRefresh_CancelledContextIsSilent(t *testing.T) {
 	var buf threadSafeBuf
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
-		InitialMap: makeMap(t, 100, "id"),
+		InitialMap: makeMap(t, "id"),
 		Log:        zerolog.New(&buf),
 	})
 

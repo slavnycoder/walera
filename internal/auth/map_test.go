@@ -190,9 +190,6 @@ func TestParseMap_ValidJSON(t *testing.T) {
 	if m.TTLSeconds != 60 {
 		t.Errorf("TTLSeconds: got %d; want 60", m.TTLSeconds)
 	}
-	if m.RefreshLSN != 0 {
-		t.Errorf("RefreshLSN at parse time: got %s; want 0", m.RefreshLSN)
-	}
 }
 
 func TestParseMap_RejectsEmptyUserID(t *testing.T) {

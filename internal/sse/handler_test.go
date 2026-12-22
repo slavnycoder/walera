@@ -290,7 +290,7 @@ func TestHandler_ExactRoute_Headers(t *testing.T) {
 		t.Errorf("sub.PK = %q; want %q", sub.PK(), "42")
 	}
 	if sub.Filter == nil {
-		t.Error("router.Subscriber.Filter is nil; expected FilterWithLSN to be wired")
+		t.Error("router.Subscriber.Filter is nil; expected the grant filter to be wired")
 	}
 	sub.Drop("test")
 
