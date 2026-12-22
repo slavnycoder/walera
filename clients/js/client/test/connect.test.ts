@@ -577,3 +577,14 @@ test("close() at any moment of a frame's delivery is the last thing heard", asyn
     assert.deepEqual(late, [], `${ticks} ticks`);
   }
 });
+
+test("works with React Native's AbortSignal, which has no throwIfAborted", async (t) => {
+  const { throwIfAborted } = AbortSignal.prototype;
+  t.after(() => void (AbortSignal.prototype.throwIfAborted = throwIfAborted));
+  delete (AbortSignal.prototype as Partial<AbortSignal>).throwIfAborted;
+  const { server, log, live } = setup(t);
+  await live();
+  server.last.tx(7, update);
+  await settle();
+  assert.deepEqual(log, ["snapshot 1", "live", "tx 7 1"]);
+});

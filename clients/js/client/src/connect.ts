@@ -171,9 +171,13 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
   /** Runs on after an abort until its next check. */
   async function stream(abort: AbortController): Promise<End> {
     const { signal } = abort;
+    // Not signal.throwIfAborted(): React Native does not have it.
+    const check = () => {
+      if (signal.aborted) throw signal.reason;
+    };
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const alive = () => {
-      signal.throwIfAborted();
+      check();
       clearTimeout(watchdog);
       watchdog = setTimeout(() => abort.abort(new Error("walera: no data for 40 s")), SILENCE_MS);
     };
@@ -204,13 +208,13 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     if (!response.body) throw new Error("walera: this fetch cannot stream; pass one that can as options.fetch");
 
     for await (const frame of readFrames(response.body, signal, alive)) {
-      signal.throwIfAborted();
+      check();
       const data = frame && hide(() => JSON.parse(frame.data), "walera: a frame is not valid JSON");
       if (frame?.event === "error") return { reason: data.reason };
       if (frame?.event === "shutdown") return { reason: "shutdown" };
       if (frame?.event === "initial_data") {
         await app(() => options.onSnapshot(reader.snapshot(data) as never));
-        signal.throwIfAborted();
+        check();
         loadedAt = Date.now();
         settle((waiter) => waiter.after < attempts);
         setStatus({ state: "live" });
