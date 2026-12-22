@@ -71,7 +71,11 @@ func New() *Registry {
 		},
 	))
 
-	for _, reason := range []string{"slow_consumer", "tx_too_large", "client_closed", "shutdown"} {
+	// increase() misses the first event of a series that starts with it.
+	for _, reason := range []string{
+		"slow_consumer", "tx_too_large", "client_closed", "shutdown", "auth_revoked",
+		"auth_unavailable", "grants_changed", "multi_root", "replication_gap",
+	} {
 		r.subscriberDisconnects.WithLabelValues(reason).Add(0)
 	}
 

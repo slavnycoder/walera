@@ -3,7 +3,7 @@
 BINARY := cdc-sse
 CMD     := ./cmd/cdc-sse
 
-INTEGRATION_TIMEOUT := 120s
+INTEGRATION_TIMEOUT := 180s
 
 build:
 	go build -o $(BINARY) $(CMD)

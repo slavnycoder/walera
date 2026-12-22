@@ -24,7 +24,21 @@ import (
 func Test21CommitAtSlotStart(t *testing.T) {
 	t.Parallel()
 	pg := NewPG(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// PostgreSQL's own WAL records can take the place at the slot's start.
+	const attempts = 5
+	for i := range attempts {
+		if commitAtSlotStart(t, pg, 3*i) {
+			return
+		}
+		t.Logf("attempt %d: the commit did not land at the slot's start", i+1)
+	}
+	t.Fatalf("no commit landed at the slot's start in %d attempts: nothing was tested", attempts)
+}
+
+// commitAtSlotStart reports whether the commit landed exactly at the slot's
+// start. It uses three list ids after base.
+func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	begin := func(id int) (tx pgx.Tx, xid string) {
@@ -36,7 +50,7 @@ func Test21CommitAtSlotStart(t *testing.T) {
 		if tx, err = conn.Begin(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.QueryRow(ctx, "INSERT INTO todo_lists (id, title) VALUES ($1, 'x') RETURNING pg_current_xact_id()::text", id).Scan(&xid); err != nil {
+		if err := tx.QueryRow(ctx, "INSERT INTO todo_lists (id, title) VALUES ($1, 'x') RETURNING pg_current_xact_id()::text", base+id).Scan(&xid); err != nil {
 			t.Fatal(err)
 		}
 		return tx, xid
@@ -55,6 +69,7 @@ func Test21CommitAtSlotStart(t *testing.T) {
 	}
 
 	var start pglogrepl.LSN
+	var slotStart string
 	last := make(chan pgx.Tx, 1)
 	cfg := wal.Defaults()
 	cfg.ReplicationDSN = walconn.ReplicationDSN(pg.ReplicationDSN())
@@ -63,14 +78,23 @@ func Test21CommitAtSlotStart(t *testing.T) {
 		Logger: zerolog.Nop(),
 		OnSlotCreated: func() {
 			start = wal.CurrentLSN()
-			if err := (<-last).Commit(ctx); err != nil {
-				t.Error(err)
+			select {
+			case tx := <-last:
+				if err := tx.QueryRow(ctx, "SELECT confirmed_flush_lsn::text FROM pg_replication_slots").Scan(&slotStart); err != nil {
+					t.Error(err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Error(err)
+				}
+			case <-ctx.Done():
 			}
 		},
 	})
 
 	a, aXID := begin(1)
-	go reader.Run(ctx) //nolint:errcheck
+	done := make(chan struct{})
+	go func() { defer close(done); _ = reader.Run(ctx) }()
+	defer func() { cancel(); <-done }() // the next attempt needs the slot gone
 	var b pgx.Tx
 	var bXID string
 	commitOnceAwaited(a, aXID, func() { b, bXID = begin(2) })
@@ -84,7 +108,9 @@ func Test21CommitAtSlotStart(t *testing.T) {
 		if tx.CommitLSN <= start {
 			t.Errorf("CommitLSN = %s, CurrentLSN at slot creation = %s; a new stream would skip this transaction", tx.CommitLSN, start)
 		}
+		return tx.CommitLSN.String() == slotStart
 	case <-ctx.Done():
 		t.Fatal("the transaction was not streamed")
+		return false
 	}
 }

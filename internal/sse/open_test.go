@@ -155,35 +155,42 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		second func(w http.ResponseWriter)
+		second func(w http.ResponseWriter, bc *router.Broadcaster)
 		status int
 	}{
-		{"denied", func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) }, http.StatusForbidden},
-		{"other_grant", func(w http.ResponseWriter) {
+		{"denied", func(w http.ResponseWriter, _ *router.Broadcaster) { w.WriteHeader(http.StatusForbidden) }, http.StatusForbidden},
+		{"other_grant", func(w http.ResponseWriter, _ *router.Broadcaster) {
 			_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id"}}, 60))
 		}, http.StatusServiceUnavailable},
 		// The row was deleted while the stream was opening.
-		{"same_grant_no_snapshot", func(w http.ResponseWriter) {
+		{"same_grant_no_snapshot", func(w http.ResponseWriter, _ *router.Broadcaster) {
 			_, _ = w.Write([]byte(`{"user_id":"u1","tables":{"users":["id","name"]},"ttl_seconds":60,"initial_data":null}`))
+		}, http.StatusServiceUnavailable},
+		{"dropped_meanwhile", func(w http.ResponseWriter, bc *router.Broadcaster) {
+			bc.DropAll("replication_gap")
+			writeSession(w, "new")
 		}, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := newTestHandler(t, nil, nil)
-			_, route := routeThrough(t, kit)
+			bc, route := routeThrough(t, kit)
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				if kit.backend.hits.Load() == 1 {
 					route(userTx(0x200, "new"))
 					writeSession(w, "old")
 					return
 				}
-				tc.second(w)
+				tc.second(w, bc)
 			})
 			srv := newTestServer(t, kit.h)
 			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
 			body, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != tc.status {
 				t.Errorf("status = %d; want %d", resp.StatusCode, tc.status)
+			}
+			if got := resp.Header.Get("Retry-After"); tc.status == http.StatusServiceUnavailable && got != "5" {
+				t.Errorf("Retry-After = %q; want 5", got)
 			}
 			if strings.Contains(string(body), "old") {
 				t.Errorf("body = %q; want nothing from the first answer", body)

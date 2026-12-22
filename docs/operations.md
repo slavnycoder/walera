@@ -115,11 +115,8 @@ groups:
         annotations:
           summary: Clients are being dropped for not keeping up.
       - alert: WaleraReplicationGap
-        # The series appears with the first gap, which increase() alone misses.
-        expr: |
-          increase(walera_subscriber_disconnects_total{reason="replication_gap"}[15m]) > 0
-            or walera_subscriber_disconnects_total{reason="replication_gap"}
-              unless walera_subscriber_disconnects_total{reason="replication_gap"} offset 15m
+        # Also fires when clients connect at startup before the first slot exists.
+        expr: increase(walera_subscriber_disconnects_total{reason="replication_gap"}[15m]) > 0
         annotations:
           summary: Replication was interrupted; all streams were closed for a fresh snapshot.
 ```

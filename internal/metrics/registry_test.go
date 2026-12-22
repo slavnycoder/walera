@@ -87,10 +87,15 @@ func TestRegistry_DisconnectsShutdownLabelPreTouched(t *testing.T) {
 	}
 
 	wantReasons := map[string]bool{
-		"slow_consumer": false,
-		"tx_too_large":  false,
-		"client_closed": false,
-		"shutdown":      false,
+		"slow_consumer":    false,
+		"tx_too_large":     false,
+		"client_closed":    false,
+		"shutdown":         false,
+		"auth_revoked":     false,
+		"auth_unavailable": false,
+		"grants_changed":   false,
+		"multi_root":       false,
+		"replication_gap":  false,
 	}
 	for _, m := range family.GetMetric() {
 		for _, l := range m.GetLabel() {

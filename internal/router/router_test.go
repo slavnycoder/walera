@@ -1117,8 +1117,8 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x500), 5,
-		mkChange(wal.OpInsert, "public", "users", "42"),
 		mkChange(wal.OpInsert, "private", "users", "99"),
+		mkChange(wal.OpInsert, "public", "users", "42"),
 	)
 	b.routeTx(tx)
 
