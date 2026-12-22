@@ -20,8 +20,10 @@ export function types(): void {
     pk: 42,
     token: () => "token",
     tables: {
-      orders: {},
-      items: { parse: { price: Number, created_at: (v) => new Date(v) } },
+      orders: { parse: { id: Number } },
+      items: {
+        parse: { id: Number, order_id: Number, price: Number, created_at: (v) => new Date(v) },
+      },
     },
   });
   const price: number | undefined = order.getSnapshot().tables.items.get("7")?.price;

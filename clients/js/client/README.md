@@ -14,6 +14,11 @@ full state of the screen, as
 [`initial_data`](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#snapshot).
 The example backend of Walera's quick start does not.
 
+Do not filter rows in the snapshot, by status for example: Walera does not
+filter changes. A row that stops matching would stay, and an excluded one would
+appear when it changes, possibly without its large unchanged columns. Return all
+rows of the screen with the column to filter by, and filter while rendering.
+
 If your page and Walera have different origins, list the page's origin in
 Walera's `WALERA_CORS_ORIGINS`.
 
@@ -25,7 +30,7 @@ import { createStore } from "@walera/client";
 // Rows as your code sees them, after `parse`.
 interface Tables {
   orders: { id: number; title: string };
-  items: { id: number; title: string; price: number; created_at: Date };
+  items: { id: number; order_id: number; title: string; price: number; created_at: Date };
 }
 
 const openOrder = (id: number) =>
@@ -36,8 +41,10 @@ const openOrder = (id: number) =>
     token: () => getAccessToken(), // yours; called before every connection attempt
     tables: {
       // every table of the screen; others are ignored with a warning
-      orders: {},
-      items: { parse: { price: Number, created_at: (v) => new Date(v) } },
+      orders: { parse: { id: Number } },
+      items: {
+        parse: { id: Number, order_id: Number, price: Number, created_at: (v) => new Date(v) },
+      },
     },
   });
 
@@ -54,10 +61,15 @@ order.subscribe(() => {
   `bigint`, `uuid` or `text`. Walera sends no changes for other tables.
 - Write `pk` as PostgreSQL prints it: `42`, not `042`; UUIDs in lower case.
   Otherwise no change ever arrives.
+- `token` must return a valid token: refresh an expired one inside it.
 - `parse` converts columns, in snapshots and in changes alike. Walera sends
   `bigint` and `numeric` as strings and timestamps as RFC 3339
   ([value types](https://github.com/slavnycoder/walera#frames)). It is not
   called for `null`.
+- Convert `bigint` ids, Django's default, and the columns that refer to them, as
+  above. If your backend sends them as numbers, they otherwise turn into text when
+  the row changes, and `item.order_id === order.id` stops matching. Ids above
+  2^53 must be strings in the snapshot too; do not convert them.
 
 ## React
 
@@ -119,13 +131,16 @@ After a login call `refresh()` once to leave `stopped`. Do not call it on every
 - `connection_lost`: a network error, a stream that broke off, or 40 s without
   data. `status.error` has the error, if there was one.
 - `http_error`: the answer was not a stream; see `status.httpStatus`. The client
-  stops on `400`, `401`, `403` and `404`. On `401` it first calls `token` again
-  and retries once if the token is new.
+  stops on `400`, `401`, `403` and `404`. On `401` it first calls `token` again:
+  a new token gets one more try, the same one stops the client and clears the
+  rows.
 - `handler_error`: `parse`, `token`, `onSnapshot` or `onTx` threw, or the
   snapshot is malformed; see `status.error` or the console.
 - `no_snapshot`: the backend sent no `initial_data`. The client stops at the
   first change or heartbeat, which can take 15 s.
 - `refresh`: `refresh()` or `synced()` asked for a new snapshot.
+
+A connection that dies silently stays `live` for up to 45 s.
 
 While Walera itself has lost PostgreSQL, the state stays `live` but no changes
 arrive. Once Walera is back, streams end with `replication_gap`.
@@ -194,8 +209,14 @@ const connection = connect<Tables>({
   `headers: { ...init?.headers, "X-Tenant": "a" }`. Walera must be told to
   [forward them](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#forwarding-cookies-and-headers).
 - **Limits:** every store is one stream, in every tab, and a user may have 10.
-  The next one gets `429` and keeps retrying. Over HTTP/1.1 browsers also allow
-  only 6 connections per host. For HTTP/2 they need TLS, which Walera leaves to
-  a [reverse proxy](https://github.com/slavnycoder/walera/blob/master/docs/operations.md#running).
+  The next one gets `429` and keeps retrying, asking your backend for a snapshot
+  each time. Over HTTP/1.1 browsers also allow only 6 connections per host; once
+  they are taken, your app's own requests to that host wait too. For HTTP/2 they
+  need TLS, which Walera leaves to a
+  [reverse proxy](https://github.com/slavnycoder/walera/blob/master/docs/operations.md#running).
+- **Proxy errors:** while Walera is down, a proxy in front of it should answer
+  `502` or `503`. A `404` stops the client.
+- **Table size:** a transaction copies the `Map` of every table it changes. Keep a
+  table to some 10,000 rows.
 - **Platforms:** current browsers and Node 22+. Not tested on React Native; it
   needs a streaming `fetch`.

@@ -91,6 +91,10 @@ with the same column names and [value formats](../README.md#frames) as in
 - When the row or list does not exist, return an empty snapshot
   (`{"items":[]}`) or answer `404`. With a `null` or missing `initial_data`, a
   reconnecting client would keep showing deleted data.
+- Do not filter rows, by status for example: Walera does not filter changes. A
+  row that stops matching would stay on the screen, and an excluded one would
+  appear when it changes, possibly without its large unchanged columns. Return
+  all rows of the screen with the column to filter by; the client filters.
 - Include the primary key of every row, and otherwise only columns listed in
   `tables`: Walera does not check the snapshot.
 
