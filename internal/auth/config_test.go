@@ -41,6 +41,14 @@ func TestValidate_RejectsZeroTTL(t *testing.T) {
 	}
 }
 
+func TestValidate_RejectsZeroOpenTimeout(t *testing.T) {
+	cfg := validCfg()
+	cfg.OpenTimeout = 0
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request timeouts must be > 0") {
+		t.Fatalf("Validate: err = %v; want zero OpenTimeout rejected", err)
+	}
+}
+
 func TestValidate_RequiresBackendURL(t *testing.T) {
 	cfg := validCfg()
 	cfg.BackendURL = ""

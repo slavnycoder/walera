@@ -213,11 +213,6 @@ func (c *Client) RefreshSession(ctx context.Context, bearer string, fwd Forwarde
 	return c.session(ctx, c.refresh, false, bearer, fwd, channel, requestID)
 }
 
-type sessionRequest struct {
-	Channel  string `json:"channel"`
-	Snapshot bool   `json:"snapshot"`
-}
-
 func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
 	// Credential gate: never make an unauthenticated backend call. The open
 	// proceeds when a bearer OR any forwarded cookie/header is present.
@@ -226,13 +221,13 @@ func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, be
 		return nil, &ErrUnauthorized{Body: []byte(`{"reason":"missing_credentials"}`)}
 	}
 
-	body, err := jsonBody(sessionRequest{Channel: channel, Snapshot: snapshot})
+	body, err := json.Marshal(map[string]any{"channel": channel, "snapshot": snapshot})
 	if err != nil {
 		c.mc.AuthRequests("unavailable").Inc()
 		return nil, &ErrUnavailable{Cause: err}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/auth/sessions", body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/auth/sessions", bytes.NewReader(body))
 	if err != nil {
 		c.mc.AuthRequests("unavailable").Inc()
 		return nil, &ErrUnavailable{Cause: err}
@@ -261,14 +256,6 @@ func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, be
 	req.Header.Set("X-Request-ID", c.sanitizeRequestID(requestID))
 
 	return c.doAndDecode(hc, req, c.sanitizeRequestID(requestID))
-}
-
-func jsonBody(v any) (io.Reader, error) {
-	buf := &bytes.Buffer{}
-	if err := json.NewEncoder(buf).Encode(v); err != nil {
-		return nil, err
-	}
-	return buf, nil
 }
 
 func (c *Client) sanitizeRequestID(requestID string) string {
@@ -324,6 +311,7 @@ func (c *Client) doAndDecode(hc *http.Client, req *http.Request, requestID strin
 		c.mc.AuthRequests("unavailable").Inc()
 		c.log.Warn().
 			Str("auth_request_id", requestID).
+			Int("status", resp.StatusCode).
 			Int("limit_bytes", maxResponseBytes).
 			Msg("auth: response too large")
 		return nil, &ErrUnavailable{Cause: errResponseTooLarge}

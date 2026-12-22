@@ -160,7 +160,7 @@ func Test13SecHandshakeAdmission(t *testing.T) {
 		waitForHandshakeOK(ctx, t, h, "users/3", "test-token", 5*time.Second)
 	})
 
-	// A slow auth backend (slower than request_timeout) must make the handshake
+	// A slow auth backend (slower than the 10 s open timeout) must make the handshake
 	// time out to 503 — not hang — and release the global slot it took. With a
 	// global cap of 1, a leaked slot would wedge every later handshake at 503.
 	t.Run("SlowAuthBackend_ReleasesSlot", func(t *testing.T) {
@@ -174,14 +174,14 @@ func Test13SecHandshakeAdmission(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		h.Auth.SetOpenDelay(5 * time.Second) // > request_timeout (2s)
+		h.Auth.SetOpenDelay(15 * time.Second) // > open timeout (10s)
 		start := time.Now()
 		status, _ := rawHandshake(ctx, h.Binary.BaseURL(), "users/1", "test-token")
 		if status != http.StatusServiceUnavailable {
 			t.Errorf("slow-auth handshake: status = %d; want 503", status)
 		}
-		if elapsed := time.Since(start); elapsed > 4*time.Second {
-			t.Errorf("slow-auth handshake hung %v; expected ~request_timeout (2s)", elapsed)
+		if elapsed := time.Since(start); elapsed > 12*time.Second {
+			t.Errorf("slow-auth handshake hung %v; expected ~open timeout (10s)", elapsed)
 		}
 
 		// Clearing the delay, a fresh handshake must succeed — proving the slot
