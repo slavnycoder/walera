@@ -2,6 +2,7 @@ package limits
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -129,4 +130,32 @@ func TestLimits_ReleasePerUser_DefensiveWarn(t *testing.T) {
 	l := mkLimits(t, 100, 100)
 
 	l.ReleasePerUser("never-seen-user")
+}
+
+// Keys derived from credentials are chosen by clients and must not pile up.
+func TestLimits_ReleasePerUser_ForgetsIdleKeys(t *testing.T) {
+	t.Parallel()
+	l := mkLimits(t, 100, 1)
+	for i := range 50 {
+		key := strconv.Itoa(i)
+		if ok, _ := l.AcquirePerUser(key); !ok {
+			t.Fatalf("acquire %s refused", key)
+		}
+		if ok, _ := l.AcquirePerUser(key); ok {
+			t.Fatalf("second acquire %s admitted", key)
+		}
+		l.ReleasePerUser(key)
+	}
+	if n := len(l.perUser); n != 0 {
+		t.Errorf("%d keys kept after their last release", n)
+	}
+}
+
+func TestLimits_ReleasePerUser_NeverLogsKey(t *testing.T) {
+	t.Parallel()
+	l, buf := mkLimitsWithLogCapture(t, 1, 1)
+	l.ReleasePerUser("secret-key")
+	if got := buf.String(); !strings.Contains(got, "ReleasePerUser without prior Acquire") || strings.Contains(got, "secret-key") {
+		t.Errorf("log = %q; want a warning without the key", got)
+	}
 }

@@ -2,7 +2,6 @@ package limits
 
 import (
 	"sync"
-	"sync/atomic"
 
 	"github.com/rs/zerolog"
 )
@@ -13,7 +12,8 @@ type Limits struct {
 
 	globalSem chan struct{}
 
-	perUserConcurrent sync.Map
+	mu      sync.Mutex
+	perUser map[string]int64 // no zero entries: clients choose some of the keys
 }
 
 type Deps struct {
@@ -25,6 +25,7 @@ func New(cfg Config, deps Deps) *Limits {
 		cfg:       cfg,
 		log:       deps.Logger,
 		globalSem: make(chan struct{}, cfg.GlobalConcurrent),
+		perUser:   make(map[string]int64),
 	}
 }
 
@@ -45,22 +46,27 @@ func (l *Limits) ReleaseGlobal() {
 	}
 }
 
-func (l *Limits) AcquirePerUser(userID string) (bool, int64) {
-	v, _ := l.perUserConcurrent.LoadOrStore(userID, &atomic.Int64{})
-	counter := v.(*atomic.Int64)
-	n := counter.Add(1)
-	if n > int64(l.cfg.PerUserConcurrentMax) {
-		counter.Add(-1)
-		return false, n - 1
+func (l *Limits) AcquirePerUser(key string) (bool, int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.perUser[key]
+	if n >= int64(l.cfg.PerUserConcurrentMax) {
+		return false, n
 	}
-	return true, n
+	l.perUser[key] = n + 1
+	return true, n + 1
 }
 
-func (l *Limits) ReleasePerUser(userID string) {
-	v, ok := l.perUserConcurrent.Load(userID)
-	if !ok {
-		l.log.Warn().Str("user_id", userID).Msg("limits: ReleasePerUser without prior Acquire")
-		return
+// ReleasePerUser never logs the key: it may be derived from credentials.
+func (l *Limits) ReleasePerUser(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch n := l.perUser[key]; n {
+	case 0:
+		l.log.Warn().Msg("limits: ReleasePerUser without prior Acquire")
+	case 1:
+		delete(l.perUser, key)
+	default:
+		l.perUser[key] = n - 1
 	}
-	v.(*atomic.Int64).Add(-1)
 }

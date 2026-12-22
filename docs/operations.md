@@ -141,6 +141,7 @@ Only `WALERA_MAX_CONNECTIONS` is configurable.
 | --- | --- | --- |
 | Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
 | Streams per `user_id` | 10 | `429` |
+| Streams being opened with the same credentials | 10 | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
 | Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |

@@ -7,12 +7,16 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
 
+	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
@@ -188,6 +192,126 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 	}
 }
 
+// One client must not make the process hold many large answers at once.
+func TestOpen_BoundedPerCredential(t *testing.T) {
+	t.Parallel()
+	const limit, extra = 2, 3
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: limit})
+	var held atomic.Int64
+	release := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(answer)
+	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
+		user := r.Header.Get("Authorization")
+		if user == "Bearer valid" {
+			held.Add(1)
+			<-release
+		}
+		_, _ = w.Write(permMapJSON(user, map[string][]string{"users": {"id"}}, 60))
+	})
+	srv := newTestServer(t, kit.h)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	open := func(token string) (int, func()) {
+		req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Errorf("Do: %v", err)
+			return 0, func() {}
+		}
+		return resp.StatusCode, func() { _ = resp.Body.Close() }
+	}
+
+	type result struct {
+		status    int
+		closeBody func()
+	}
+	results := make(chan result, limit+extra)
+	for range limit + extra {
+		go func() {
+			status, closeBody := open("valid")
+			results <- result{status, closeBody}
+		}()
+	}
+	for range extra {
+		if r := <-results; r.status != http.StatusTooManyRequests {
+			t.Fatalf("status = %d with %d backend calls held; want 429 and at most %d", r.status, held.Load(), limit)
+		}
+	}
+	waitFor(t, "the admitted opens", func() bool { return held.Load() == limit })
+
+	status, closeBody := open("other")
+	if status != http.StatusOK {
+		t.Errorf("another credential: status = %d; want 200", status)
+	}
+	closeBody()
+
+	answer()
+	for range limit {
+		r := <-results
+		if r.status != http.StatusOK {
+			t.Errorf("status after the answer = %d; want 200", r.status)
+		}
+		defer r.closeBody()
+	}
+	// Nothing but the user's own two streams may count now.
+	for _, sub := range kit.bc.waitSubs(t, limit+1) {
+		sub.Drop("test")
+	}
+	waitFor(t, "a free slot", func() bool {
+		status, closeBody := open("valid")
+		closeBody()
+		return status == http.StatusOK
+	})
+}
+
+func TestCredentials_LimitKey(t *testing.T) {
+	t.Parallel()
+	cookie := func(name, value string) []*http.Cookie { return []*http.Cookie{{Name: name, Value: value}} }
+	header := func(name string, values ...string) http.Header { return http.Header{name: values} }
+	seen := map[string]int{}
+	for i, cr := range []credentials{
+		{bearer: "a"},
+		{bearer: "b"},
+		{fwd: auth.ForwardedAuth{Cookies: cookie("a", "b")}},
+		{fwd: auth.ForwardedAuth{Headers: header("A", "b")}},
+		{fwd: auth.ForwardedAuth{Headers: header("A", "b", "c")}},
+		{fwd: auth.ForwardedAuth{Headers: header("A", "b c")}},
+		{bearer: "a", fwd: auth.ForwardedAuth{Headers: header("A", "b")}},
+		{bearer: "a", fwd: auth.ForwardedAuth{Cookies: cookie("a", "b")}},
+	} {
+		key := cr.limitKey()
+		if j, dup := seen[key]; dup {
+			t.Errorf("credentials %d and %d share a key", j, i)
+		}
+		seen[key] = i
+		if utf8.ValidString(key) {
+			t.Errorf("credentials %d: the key could be a user ID", i)
+		}
+	}
+	many := func() credentials {
+		return credentials{fwd: auth.ForwardedAuth{Headers: http.Header{"A": {"1"}, "B": {"2"}, "C": {"3"}, "D": {"4"}}}}
+	}
+	for range 20 {
+		if many().limitKey() != many().limitKey() {
+			t.Fatal("equal credentials give different keys")
+		}
+	}
+}
+
+func TestOpen_RefusalReleasesCredentialSlot(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 1})
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	srv := newTestServer(t, kit.h)
+	for range 3 {
+		if resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42"); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d; want 403", resp.StatusCode)
+		}
+	}
+}
+
 // blockBackend runs onCall for a request, then holds the answer until the test ends.
 func blockBackend(t *testing.T, kit *testHandlerKit, onCall func()) {
 	t.Helper()
@@ -227,7 +351,7 @@ func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 
 func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1})
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1})
 	bc, _ := routeThrough(t, kit)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -324,7 +448,7 @@ func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1})
+			kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1})
 			kit.h.cfg.WriteTimeout = 300 * time.Millisecond
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(status)

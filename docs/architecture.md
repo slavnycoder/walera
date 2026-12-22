@@ -49,7 +49,10 @@ PostgreSQL
 The subscriber is registered before the backend reads its snapshot, so no
 transaction can fall between the two:
 
-1. Take a connection slot and check that the client sent credentials.
+1. Take a connection slot and check that the client sent credentials. Take
+   one of the 10 opening slots of those credentials, kept until step 3 counts
+   the stream against its user: answers can be large, and the user is unknown
+   until the backend answers.
 2. Register with the router, starting at the last processed WAL position.
    Without a grant the router keeps nothing for the subscriber; it only notes
    that a matching transaction passed.
@@ -143,8 +146,8 @@ hangs.
 - **No broad publications.** `FOR ALL TABLES` and `FOR TABLES IN SCHEMA`
   are refused at startup: every streamed table is listed on purpose.
 - **Strict configuration.** Unknown `WALERA_*` variables stop startup.
-- **Bounded resources.** Connection limits, per-user limits, queue sizes,
-  frame and response size caps keep one client from exhausting the process.
+- **Bounded resources.** Connection limits, limits per user and per
+  credentials being checked, queue sizes, frame and response size caps keep one client from exhausting the process.
 
 ## Packages
 

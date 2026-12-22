@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/walera/walera/internal/auth"
@@ -45,6 +46,15 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 
+	// The user is unknown until the backend answers, and answers can be large.
+	openKey := cr.limitKey()
+	if ok, _ := h.limits.AcquirePerUser(openKey); !ok {
+		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
+		return
+	}
+	releaseOpen := sync.OnceFunc(func() { h.limits.ReleasePerUser(openKey) })
+	defer releaseOpen()
+
 	sub := router.NewSubscriber(sc)
 	queue := h.wireQueue(sub)
 	h.bc.Register(sub)
@@ -68,6 +78,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 	defer h.limits.ReleasePerUser(grant.UserID)
+	releaseOpen()
 	if _, ok := grant.Tables[sc.Table]; !ok {
 		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
 		return

@@ -3,8 +3,10 @@ package sse
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"regexp"
@@ -91,6 +93,17 @@ type credentials struct {
 	requestID string
 	bearer    string
 	fwd       auth.ForwardedAuth
+}
+
+// limitKey identifies the credentials in the per-user limiter. The invalid
+// UTF-8 prefix keeps it apart from user IDs, which come out of JSON. Never log it.
+func (cr credentials) limitKey() string {
+	sum := sha256.New()
+	_, _ = fmt.Fprintf(sum, "%q %q", cr.bearer, cr.fwd.Headers) // fmt sorts map keys
+	for _, c := range cr.fwd.Cookies {
+		_, _ = fmt.Fprintf(sum, " %q=%q", c.Name, c.Value)
+	}
+	return "\xffcred:" + string(sum.Sum(nil))
 }
 
 // readCredentials writes the error response on failure. It strips the
