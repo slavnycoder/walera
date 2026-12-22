@@ -154,17 +154,21 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     abort.abort();
     if (end.reason === "handler_error") console.error("walera: handler failed", end.error);
 
-    if (!again && (end.reason === "no_snapshot" || FINAL.includes(end.httpStatus!))) {
+    if (end.reason === "no_snapshot" || FINAL.includes(end.httpStatus!)) {
       seen.clear(); // the application drops its data
       settle(() => true, new Error(`walera: stopped: ${end.reason}`));
       setStatus({ state: "stopped", ...end });
+      if (again) refresh();
       return;
     }
     const steady = loadedAt > 0 && Date.now() - loadedAt >= STEADY_MS;
-    failures = steady || again ? 0 : failures + 1;
-    let delay = Math.random() * SPREAD_MS;
-    if (again) delay = 0;
-    else if (failures > 0) delay = Math.min(MAX_PAUSE_MS, 1000 * 2 ** (failures - 1)) * (0.5 + Math.random() / 2);
+    if (steady || again) failures = 0;
+    let delay = 0;
+    if (!again) {
+      delay = steady && end.reason !== "handler_error"
+        ? Math.random() * SPREAD_MS
+        : Math.min(MAX_PAUSE_MS, 1000 * 2 ** failures++) * (0.5 + Math.random() / 2);
+    }
     pause = setTimeout(open, delay);
     setStatus({ state: loadedAt > 0 || status.state === "stale" ? "stale" : "connecting", ...end });
   }
@@ -210,6 +214,7 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     const token = await getToken();
     let response = await send(token);
     if (response.status === 401 && options.token) {
+      response.body?.cancel().catch(() => {});
       const fresh = await getToken();
       if (fresh !== token) response = await send(fresh);
     }

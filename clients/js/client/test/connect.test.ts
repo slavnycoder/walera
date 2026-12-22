@@ -350,16 +350,56 @@ test("refresh() skips the pause and keeps the state stale until the snapshot", a
   await nextRequestAfter(750); // the count of failures starts over
 });
 
-test("a refusal during an attempt that refresh() wants repeated is not final", async (t) => {
-  const { connection, server, log, tick } = setup(t);
+test("a final answer drops the data even when a refresh is queued, then starts over", async (t) => {
+  for (const [inStopped, requests] of [["nothing", 3], ["refresh", 3], ["close", 2]] as const) {
+    await t.test(`onStatus calls ${inStopped}`, async (t) => {
+      const states: string[] = [];
+      const { connection, server, tick, live } = setup(t, {
+        onStatus({ state }) {
+          states.push(state);
+          if (state === "stopped" && inStopped !== "nothing") connection[inStopped]();
+        },
+      });
+      await live();
+      server.last.error("auth_revoked");
+      await tick(2_000);
+      const waiting = assert.rejects(connection.synced(), /stopped/);
+      server.last.respond(403);
+      await settle();
+      assert.deepEqual(states, ["live", "stale", "stopped", ...(inStopped === "close" ? [] : ["connecting"])]);
+      await waiting;
+      await tick(30_000);
+      assert.equal(server.requests.length, requests);
+    });
+  }
+});
+
+test("a handler error after a long life is still a failure", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { server, live, tick, nextRequestAfter } = setup(t, {
+    onTx() {
+      throw new Error("boom");
+    },
+  });
+  await live();
+  await tick(10_000);
+  server.last.tx(7, update);
   await settle();
-  connection.refresh();
-  server.last.respond(403);
-  await tick(0);
-  assert.equal(server.requests.length, 2);
-  server.last.respond(403);
+  await nextRequestAfter(750);
+});
+
+test("the body of the first 401 is released before the second request", async (t) => {
+  const log: string[] = [];
+  let calls = 0;
+  setup(t, {
+    token: () => `t${calls++}`,
+    fetch: async () => {
+      log.push("request");
+      return new Response(new ReadableStream({ cancel: () => void log.push("cancel") }), { status: 401 });
+    },
+  });
   await settle();
-  assert.equal(log.at(-1), "stopped http_error 403");
+  assert.deepEqual(log, ["request", "cancel", "request"]);
 });
 
 test("after close() nothing is called, requested or left waiting", async (t) => {
