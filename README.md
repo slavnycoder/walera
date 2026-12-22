@@ -91,6 +91,10 @@ something was missed. Your backend must send
 [`initial_data`](docs/auth.md#snapshot). The rest of this section describes the
 protocol, for writing your own client.
 
+With [TanStack DB](https://tanstack.com/db), use
+[`@walera/tanstack-db`](clients/js/tanstack-db/README.md): the same connection
+as live collections, with edits that show at once and roll back on an error.
+
 | Endpoint | Streams |
 | --- | --- |
 | `GET /sse/v1/{table}/{pk}` | Transactions that touch one row. |

@@ -16,9 +16,9 @@ streams every TTL.
 
 User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 `docs/operations.md`, `docs/architecture.md`,
-`clients/js/client/README.md`. Keep them in sync with the code; user-visible
-changes also go into `CHANGELOG.md` under `## [Unreleased]`, those of the
-client into its own.
+`clients/js/client/README.md`, `clients/js/tanstack-db/README.md`. Keep them
+in sync with the code; user-visible changes also go into `CHANGELOG.md` under
+`## [Unreleased]`, those of a JavaScript package into its own.
 
 ## Constraints
 
@@ -49,8 +49,10 @@ client into its own.
 
 HTTP is stdlib `net/http` (`http.ServeMux` patterns, h2c); no web framework.
 
-`clients/js/client` is the npm package `@walera/client`: TypeScript, ESM, no
-runtime dependencies, its own version and `CHANGELOG.md` (tags `js-v*`).
+`clients/js` holds the npm packages, TypeScript and ESM: `client`
+(`@walera/client`, no runtime dependencies) and `tanstack-db`
+(`@walera/tanstack-db`, collections on top of it). They are released together,
+with one version and tag (`js-v*`); each has its own `CHANGELOG.md`.
 
 ## Commands
 

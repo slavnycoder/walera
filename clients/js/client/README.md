@@ -5,6 +5,9 @@ Keeps a screen in step with your PostgreSQL through
 write through your own API. The client holds one row with its child rows, or a
 whole table, and takes a fresh snapshot on every reconnect. No dependencies.
 
+For TanStack DB there is an adapter,
+[`@walera/tanstack-db`](https://github.com/slavnycoder/walera/tree/master/clients/js/tanstack-db#readme).
+
 ```bash
 npm install @walera/client
 ```
