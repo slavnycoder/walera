@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -106,7 +107,11 @@ func Test20ReliableSnapshot(t *testing.T) {
 		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
 		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
-		waitForRefresh(t, h, h.Auth.RequestCount(), 2, 10*time.Second)
+		for base := h.Auth.RequestCount(); h.Auth.RequestCount() < base+2; time.Sleep(50 * time.Millisecond) {
+			if ctx.Err() != nil {
+				t.Fatal("no auth refresh")
+			}
+		}
 		if got := h.Auth.OpenCount(); got != 1 {
 			t.Errorf("snapshot requests = %d; want 1, refreshes must not ask for one", got)
 		}
@@ -131,12 +136,9 @@ func Test20ReliableSnapshot(t *testing.T) {
 		awaitEvent(t, ev1, err1, "initial_data", 10*time.Second)
 		awaitEvent(t, ev2, err2, "initial_data", 10*time.Second)
 
-		if err := h.PG.ExecBatch(ctx, []string{
-			"UPDATE tasks SET todo_list_id = 2 WHERE id = 7",
-			"UPDATE todo_lists SET title = title WHERE id IN (1, 2)",
-		}, [][]any{nil, nil}); err != nil {
-			t.Fatal(err)
-		}
+		// Sent as one query, so both statements share a transaction.
+		mustExec(ctx, t, h.PG, `UPDATE tasks SET todo_list_id = 2 WHERE id = 7;
+			UPDATE todo_lists SET title = title WHERE id IN (1, 2)`)
 		for i, s := range []struct {
 			ev  <-chan SSEEvent
 			err <-chan error
@@ -161,14 +163,19 @@ func Test20ReliableSnapshot(t *testing.T) {
 		grantLists(h.Auth)
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
-		blob, _ := json.Marshal(strings.Repeat("x", 5<<20))
+		// Over 5 MiB of distinct numbers: a lost, repeated or reordered chunk shows.
+		seq := make([]int, 800_000)
+		for i := range seq {
+			seq[i] = i
+		}
+		blob, _ := json.Marshal(seq)
 		h.Auth.SetSnapshot(func(string, int64) json.RawMessage { return blob })
 
 		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
 		ev := awaitEvent(t, events, errCh, "initial_data", 20*time.Second)
-		if len(ev.Data) != len(blob) {
-			t.Errorf("initial_data = %d bytes; want %d", len(ev.Data), len(blob))
+		if !bytes.Equal(ev.Data, blob) {
+			t.Errorf("initial_data (%d bytes) differs from the snapshot sent (%d bytes)", len(ev.Data), len(blob))
 		}
 	})
 }

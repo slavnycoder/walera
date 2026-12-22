@@ -174,7 +174,8 @@ func (m *MockAuth) SetSnapshot(fn func(channel string, open int64) json.RawMessa
 	m.mu.Unlock()
 }
 
-// OpenCount is the number of requests that asked for a snapshot.
+// OpenCount is the number of authorized requests that asked for a snapshot;
+// refused ones are not counted.
 func (m *MockAuth) OpenCount() int64 { return m.opens.Load() }
 
 func (m *MockAuth) snapshotFor(r *http.Request) json.RawMessage {
