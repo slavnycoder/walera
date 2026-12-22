@@ -81,8 +81,10 @@ function OrderPage({ id }: { id: number }) {
   therefore safe.
 - With `useLiveSuspenseQuery`, create the source above the `<Suspense>` boundary,
   never in the component that suspends: React drops its state on every retry, and
-  each retry would open another connection. TanStack DB keeps such a query for
-  five seconds, so the connection closes that much later.
+  each retry would open another connection.
+- TanStack DB keeps the queries of `useLiveSuspenseQuery` and
+  `createLiveQueryCollection` for five seconds; the connection then closes that
+  much later.
 - `source.options(table)` returns ordinary collection options. Add others by
   spreading: `createCollection({ ...source.options("items"), onUpdate })`.
 - A longer `gcTime`, or `0`, which turns the cleanup off, keeps the stream open
