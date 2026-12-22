@@ -60,6 +60,13 @@ export function fakeServer() {
     get last(): Request {
       return requests.at(-1)!;
     },
+    /** Answers the latest request with a stream and its snapshot. */
+    async live(data: unknown): Promise<void> {
+      await settle();
+      requests.at(-1)!.stream();
+      requests.at(-1)!.snapshot(data);
+      await settle();
+    },
   };
 }
 

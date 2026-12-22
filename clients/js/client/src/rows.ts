@@ -27,12 +27,12 @@ export function createReader(tables: Record<string, TableOptions<any>>) {
     return false;
   }
 
+  /** Converts in place: the row is fresh from JSON.parse. */
   function parse(table: string, row: Row): Row {
-    const out = { ...row };
     for (const [column, convert] of Object.entries(tables[table]!.parse ?? {})) {
-      if (out[column] != null) out[column] = convert!(out[column]);
+      if (row[column] != null) row[column] = convert!(row[column]);
     }
-    return out;
+    return row;
   }
 
   return {

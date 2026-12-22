@@ -197,7 +197,6 @@ const connection = connect<Tables>({
 ```
 
 - Handlers are synchronous: an asynchronous store needs its own queue.
-- If `onSnapshot` or `onTx` throws, see `handler_error` in [States](#states).
 - Redux Toolkit takes neither a `Map` nor a `Date`: pass it
   `Object.fromEntries(tables.items)` and leave dates as text.
 

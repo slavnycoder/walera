@@ -234,7 +234,7 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
         settle((waiter) => waiter.txId === data.tx_id);
       }
     }
-    return { reason: "connection_lost", error: signal.reason };
+    return { reason: "connection_lost" };
   }
 
   function refresh(): void {

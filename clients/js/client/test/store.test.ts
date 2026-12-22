@@ -32,9 +32,7 @@ test("tables exist before the first snapshot", async (t) => {
 
 test("one notification per transaction; untouched tables and rows keep their identity", async (t) => {
   const { store, server } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a", note: "n" }], items: [{ id: 1, price: "1" }, { id: 2, price: "2" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a", note: "n" }], items: [{ id: 1, price: "1" }, { id: 2, price: "2" }] });
   const before = store.getSnapshot();
   let calls = 0;
   const unsubscribe = store.subscribe(() => calls++);
@@ -66,17 +64,13 @@ test("one notification per transaction; untouched tables and rows keep their ide
 
 test("rows stay while stale, are replaced by the next snapshot and cleared when stopped", async (t) => {
   const { store, server, tick } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }], items: [{ id: 1, price: "1" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }], items: [{ id: 1, price: "1" }] });
   server.last.error("replication_gap");
   await settle();
   assert.equal(store.status.state, "stale");
   assert.equal(store.getSnapshot().tables.items.size, 1);
   await tick(1_000);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "b" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "b" }] });
   assert.equal(store.getSnapshot().status.state, "live");
   assert.equal(store.getSnapshot().tables.items.size, 0);
   server.last.error("auth_revoked");
@@ -93,9 +87,7 @@ test("methods work without their object", async (t) => {
   subscribe(() => {})();
   getSnapshot();
   refresh();
-  server.last.stream();
-  server.last.snapshot({ orders: [] });
-  await settle();
+  await server.live({ orders: [] });
   synced().catch(() => {});
   close();
 });
@@ -104,9 +96,7 @@ test("the first snapshot is one notification: no rows while still connecting", a
   const { store, server } = await setup(t);
   const seen: string[] = [];
   store.subscribe(() => seen.push(`${store.getSnapshot().status.state} ${store.getSnapshot().tables.orders.size}`));
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   assert.deepEqual(seen, ["live 1"]);
 });
 
@@ -119,9 +109,7 @@ test("a listener that throws harms neither the stream nor the other listeners", 
     throw failure;
   });
   store.subscribe(() => calls++);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   server.last.tx(7, { op: "update", table: "orders", pk: "42", data: { title: "b" } });
   await settle();
   assert.equal(store.status.state, "live");
@@ -136,9 +124,7 @@ test("a listener that throws harms neither the stream nor the other listeners", 
 test("a transaction without listed tables or known rows changes nothing", async (t) => {
   const { store, server } = await setup(t);
   t.mock.method(console, "warn", () => {});
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   const before = store.getSnapshot();
   let calls = 0;
   store.subscribe(() => calls++);
@@ -151,9 +137,7 @@ test("a transaction without listed tables or known rows changes nothing", async 
 
 test("changes of one transaction build on each other", async (t) => {
   const { store, server } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   server.last.tx(
     7,
     { op: "update", table: "orders", pk: "42", data: { title: "b" } },
@@ -170,9 +154,7 @@ test("changes of one transaction build on each other", async (t) => {
 
 test("a listener may unsubscribe, refresh and close", async (t) => {
   const { store, server } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   const seen: string[] = [];
   const unsubscribe = store.subscribe(() => {
     unsubscribe();
@@ -189,9 +171,7 @@ test("a listener may unsubscribe, refresh and close", async (t) => {
   // refresh() reports "stale" from inside the notification about the transaction.
   assert.deepEqual(seen, ["second stale", "first stale", "second stale"]);
   assert.equal(server.requests.length, 2);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "c" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "c" }] });
   const closed = store.getSnapshot();
   assert.equal(closed.tables.orders.get("42")!.title, "c");
   assert.ok(server.last.signal.aborted, "the connection is closed");
@@ -202,9 +182,7 @@ test("a listener may unsubscribe, refresh and close", async (t) => {
 
 test("a listener removed during a notification is not called", async (t) => {
   const { store, server } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   const seen: string[] = [];
   store.subscribe(() => {
     seen.push("first");
@@ -223,9 +201,7 @@ test("a listener removed during a notification is not called", async (t) => {
 
 test("after synced() the transaction is in the snapshot", async (t) => {
   const { store, server } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   const synced = store.synced(7);
   server.last.tx(7, { op: "update", table: "orders", pk: "42", data: { title: "b" } });
   await synced;
@@ -234,9 +210,7 @@ test("after synced() the transaction is in the snapshot", async (t) => {
 
 test("after synced() the new rows are in the snapshot, which is live", async (t) => {
   const { store, server } = await setup(t);
-  server.last.stream();
-  server.last.snapshot({ orders: [{ id: 42, title: "a" }] });
-  await settle();
+  await server.live({ orders: [{ id: 42, title: "a" }] });
   const synced = store.synced();
   await settle();
   server.last.stream();

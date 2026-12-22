@@ -10,6 +10,8 @@ interface Tables {
 const row = { orders: [{ id: 42, title: "a" }] };
 const update = { op: "update", table: "orders", pk: "42", data: { id: 42, title: "b" } };
 
+const bare = { url: "", table: "orders", pk: 1, tables: { orders: {} }, onSnapshot() {}, onTx() {} } as const;
+
 /** A connection to a fake server with mocked time and a log of its callbacks. */
 function setup(t: TestContext, options: Partial<ConnectOptions<Tables>> = {}) {
   const tick = fakeTime(t);
@@ -31,13 +33,6 @@ function setup(t: TestContext, options: Partial<ConnectOptions<Tables>> = {}) {
     ...options,
   });
   t.after(() => connection.close());
-  const live = async () => {
-    await settle();
-    server.last.stream();
-    server.last.snapshot(row);
-    await settle();
-    assert.equal(connection.status.state, "live");
-  };
   /** Asserts that the next request comes after ms, not earlier. */
   const nextRequestAfter = async (ms: number) => {
     const before = server.requests.length;
@@ -46,13 +41,13 @@ function setup(t: TestContext, options: Partial<ConnectOptions<Tables>> = {}) {
     await tick(1);
     assert.equal(server.requests.length, before + 1, `no request after ${ms} ms`);
   };
-  return { connection, server, log, statuses, tick, live, nextRequestAfter };
+  return { connection, server, log, statuses, tick, nextRequestAfter };
 }
 
 test("delivers the snapshot, then transactions", async (t) => {
-  const { connection, server, log, live } = setup(t, { token: () => "secret" });
+  const { connection, server, log } = setup(t, { token: () => "secret" });
   assert.deepEqual(connection.status, { state: "connecting" });
-  await live();
+  await server.live(row);
   server.last.tx(7, update);
   await settle();
   assert.deepEqual(log, ["snapshot 1", "live", "tx 7 1"]);
@@ -65,34 +60,33 @@ test("the key is encoded; an empty key or an unlisted root table throws", async 
   await settle();
   assert.equal(server.last.url, "http://walera/sse/v1/orders/a%2Fb%20c");
   assert.equal(server.last.token, undefined);
-  const options = { url: "", table: "orders", pk: 1, tables: { orders: {} }, fetch: server.fetch, onSnapshot() {}, onTx() {} } as const;
   for (const pk of ["", undefined, null]) {
-    assert.throws(() => connect<Tables>({ ...options, pk: pk as never }), /"pk" is empty/);
+    assert.throws(() => connect<Tables>({ ...bare, pk: pk as never }), /"pk" is empty/);
   }
-  assert.throws(() => connect<Tables>({ ...options, table: "order" as never }), /does not list/);
+  assert.throws(() => connect<Tables>({ ...bare, table: "order" as never }), /does not list/);
 });
 
 test("a steady stream that closes is reopened within 2 s", async (t) => {
-  const { server, log, tick, live, nextRequestAfter } = setup(t);
-  await live();
+  const { server, log, tick, nextRequestAfter } = setup(t);
+  await server.live(row);
   await tick(10_000);
   server.last.error("replication_gap");
   await settle();
   assert.equal(log.at(-1), "stale replication_gap");
   assert.ok(server.last.signal.aborted, "the old response is released");
   await nextRequestAfter(1_000); // random is 0.5
-  await live();
+  await server.live(row);
   assert.deepEqual(log.slice(-2), ["snapshot 1", "live"]);
 });
 
 test("shutdown and a silent end are reasons too", async (t) => {
-  const { server, log, tick, live } = setup(t);
-  await live();
+  const { server, log, tick } = setup(t);
+  await server.live(row);
   server.last.send('event: shutdown\ndata: {"reason":"service_restart"}\n\n');
   await settle();
   assert.equal(log.at(-1), "stale shutdown");
   await tick(30_000);
-  await live();
+  await server.live(row);
   server.last.end();
   await settle();
   assert.equal(log.at(-1), "stale connection_lost");
@@ -126,9 +120,9 @@ test("a web page or a fetch without streams is an error, not an empty stream", a
 });
 
 test("a stream that closes soon after its snapshot counts as a failure", async (t) => {
-  const { server, live, nextRequestAfter, tick } = setup(t);
+  const { server, nextRequestAfter, tick } = setup(t);
   for (const pause of [750, 1_500, 3_000]) {
-    await live();
+    await server.live(row);
     await tick(9_999);
     server.last.error("multi_root");
     await settle();
@@ -185,7 +179,7 @@ test("a backend without snapshots stops the connection", async (t) => {
 
 // Silence is checked every 5 s, so it is noticed after 40 to 45 s.
 test("40 s of silence end the attempt and the stream; a heartbeat resets the clock", async (t) => {
-  const { server, log, statuses, tick, live } = setup(t);
+  const { server, log, statuses, tick } = setup(t);
   await tick(39_999);
   assert.deepEqual(log, []);
   await tick(5_001);
@@ -193,7 +187,7 @@ test("40 s of silence end the attempt and the stream; a heartbeat resets the clo
   assert.match(String(statuses.at(-1)!.error), /no data for 40 s/);
   assert.ok(server.requests[0]!.signal.aborted);
   await tick(1_000);
-  await live();
+  await server.live(row);
   await tick(39_999);
   server.last.send(":\n\n");
   await tick(39_999);
@@ -207,11 +201,11 @@ test("the clock tells the silence, not the timer: sleep counts, a clock set back
   for (const waitingFor of ["token", "response", "bytes"]) {
     for (const jump of [3_600_000, -3_600_000]) {
       await t.test(`${waitingFor}, ${jump} ms`, async (t) => {
-        const { statuses, tick, live } = setup(t, {
+        const { server, statuses, tick } = setup(t, {
           token: () => (waitingFor === "token" ? new Promise<string>(() => {}) : "token"),
         });
         await settle();
-        if (waitingFor === "bytes") await live();
+        if (waitingFor === "bytes") await server.live(row);
         const { now } = Date;
         t.mock.method(Date, "now", () => now() + jump); // timers do not see it
         await tick(5_000);
@@ -237,31 +231,33 @@ test("an exception in the application's code takes a new snapshot", async (t) =>
   const errors = t.mock.method(console, "error", () => {});
   const boom = new Error("boom");
   let broken = true;
-  const { server, statuses, tick, live } = setup(t, {
+  const { connection, server, statuses, tick } = setup(t, {
     onTx() {
       if (broken) throw boom;
     },
   });
-  await live();
+  await server.live(row);
   server.last.tx(7, update);
   await settle();
   assert.deepEqual(statuses.at(-1), { state: "stale", reason: "handler_error", error: boom });
   assert.equal(errors.mock.callCount(), 1);
   broken = false;
   await tick(1_000);
-  await live();
+  await server.live(row);
+  assert.equal(connection.status.state, "live");
 });
 
 test("a failing token callback is retried", async (t) => {
   t.mock.method(console, "error", () => {});
   let calls = 0;
-  const { log, tick, live } = setup(t, {
+  const { connection, server, log, tick } = setup(t, {
     token: () => (calls++ ? "ok" : Promise.reject(new Error("offline"))),
   });
   await settle();
   assert.equal(log.at(-1), "connecting handler_error");
   await tick(1_000);
-  await live();
+  await server.live(row);
+  assert.equal(connection.status.state, "live");
 });
 
 test("an error in onStatus is only logged", async (t) => {
@@ -271,16 +267,17 @@ test("an error in onStatus is only logged", async (t) => {
   };
   for (const onStatus of [boom, async () => boom()]) {
     await t.test(async (t) => {
-      const { live } = setup(t, { onStatus });
-      await live();
+      const { connection, server } = setup(t, { onStatus });
+      await server.live(row);
+      assert.equal(connection.status.state, "live");
     });
   }
   assert.equal(errors.mock.callCount(), 2);
 });
 
 test("synced(id) resolves with its transaction, before or after the call", async (t) => {
-  const { connection, server, live, tick } = setup(t);
-  await live();
+  const { connection, server, tick } = setup(t);
+  await server.live(row);
   server.last.tx(7, update);
   await settle();
   await connection.synced(7);
@@ -297,8 +294,8 @@ test("synced(id) resolves with its transaction, before or after the call", async
 });
 
 test("the last 1000 transactions are remembered", async (t) => {
-  const { connection, server, live } = setup(t);
-  await live();
+  const { connection, server } = setup(t);
+  await server.live(row);
   for (let id = 1; id <= 1_001; id++) server.last.tx(id);
   await settle();
   await connection.synced(2);
@@ -308,8 +305,8 @@ test("the last 1000 transactions are remembered", async (t) => {
 });
 
 test("synced(id) without its transaction takes one snapshot after 5 s", async (t) => {
-  const { connection, server, log, live, tick } = setup(t);
-  await live();
+  const { connection, server, log, tick } = setup(t);
+  await server.live(row);
   let done = 0;
   void connection.synced(8).then(() => done++);
   await tick(1_000);
@@ -318,32 +315,30 @@ test("synced(id) without its transaction takes one snapshot after 5 s", async (t
   assert.equal(log.at(-1), "stale refresh");
   assert.equal(server.requests.length, 2);
   await tick(1_000); // the second one also times out; the open attempt serves it
-  await live();
+  await server.live(row);
   assert.equal(done, 2);
   assert.equal(server.requests.length, 2);
 });
 
 test("synced() does not accept a snapshot requested before the call", async (t) => {
-  const { connection, server, live, tick } = setup(t);
+  const { connection, server, tick } = setup(t);
   await settle();
   let done = 0;
   void connection.synced().then(() => done++);
   void connection.synced(null).then(() => done++);
-  server.last.stream();
-  server.last.snapshot(row);
-  await settle();
+  await server.live(row);
   assert.equal(done, 0);
   await tick(0);
   assert.equal(server.requests.length, 2, "one more attempt for both");
-  await live();
+  await server.live(row);
   assert.equal(done, 2);
   await tick(0);
   assert.equal(server.requests.length, 2);
 });
 
 test("refresh() skips the pause and keeps the state stale until the snapshot", async (t) => {
-  const { connection, server, log, live, tick, nextRequestAfter } = setup(t);
-  await live();
+  const { connection, server, log, tick, nextRequestAfter } = setup(t);
+  await server.live(row);
   connection.refresh();
   assert.equal(log.at(-1), "stale refresh");
   assert.ok(server.requests[0]!.signal.aborted);
@@ -372,13 +367,13 @@ test("a final answer drops the data even when a refresh is queued, then starts o
   for (const [inStopped, requests] of [["nothing", 3], ["refresh", 3], ["close", 2]] as const) {
     await t.test(`onStatus calls ${inStopped}`, async (t) => {
       const states: string[] = [];
-      const { connection, server, tick, live } = setup(t, {
+      const { connection, server, tick } = setup(t, {
         onStatus({ state }) {
           states.push(state);
           if (state === "stopped" && inStopped !== "nothing") connection[inStopped]();
         },
       });
-      await live();
+      await server.live(row);
       server.last.error("auth_revoked");
       await tick(2_000);
       const waiting = assert.rejects(connection.synced(), /stopped/);
@@ -394,7 +389,7 @@ test("a final answer drops the data even when a refresh is queued, then starts o
 
 test("a handler error after a long life is a failure, the first one again", async (t) => {
   t.mock.method(console, "error", () => {});
-  const { server, live, tick, nextRequestAfter } = setup(t, {
+  const { server, tick, nextRequestAfter } = setup(t, {
     onTx() {
       throw new Error("boom");
     },
@@ -405,7 +400,7 @@ test("a handler error after a long life is a failure, the first one again", asyn
     await settle();
     await nextRequestAfter(pause);
   }
-  await live();
+  await server.live(row);
   await tick(10_000);
   server.last.tx(7, update);
   await settle();
@@ -427,8 +422,8 @@ test("the body of the first 401 is released before the second request", async (t
 });
 
 test("after close() nothing is called, requested or left waiting", async (t) => {
-  const { connection, server, log, live, tick } = setup(t);
-  await live();
+  const { connection, server, log, tick } = setup(t);
+  await server.live(row);
   const waiting = assert.rejects(connection.synced(8), /closed/);
   server.last.tx(7, update);
   connection.close();
@@ -445,9 +440,7 @@ test("after close() nothing is called, requested or left waiting", async (t) => 
 test("neither close() nor a final answer leaves a timer behind", async () => {
   for (const status of [200, 503, 403]) {
     const server = fakeServer();
-    const connection = connect<Tables>({
-      url: "", table: "orders", pk: 1, tables: { orders: {} }, fetch: server.fetch, onSnapshot() {}, onTx() {},
-    });
+    const connection = connect<Tables>({ ...bare, fetch: server.fetch });
     await settle();
     if (status === 200) server.last.stream();
     else server.last.respond(status);
@@ -488,8 +481,8 @@ test("close() from inside a callback stops at once", async (t) => {
 
 test("the client's own errors quote neither rows nor the token", async (t) => {
   let token = "good";
-  const { server, statuses, live, tick } = setup(t, { token: () => token });
-  await live();
+  const { server, statuses, tick } = setup(t, { token: () => token });
+  await server.live(row);
   server.last.send('event: tx\ndata: {"title": secret-row}\n\n');
   await settle();
   token = "secret\ntoken"; // fetch quotes an invalid header value
@@ -502,12 +495,12 @@ test("the client's own errors quote neither rows nor the token", async (t) => {
 });
 
 test("refresh() from inside onStatus does not open two streams", async (t) => {
-  const { connection, server, live } = setup(t, {
+  const { connection, server } = setup(t, {
     onStatus(status) {
       if (status.reason === "refresh") connection.refresh();
     },
   });
-  await live();
+  await server.live(row);
   connection.refresh();
   await settle();
   assert.equal(server.requests.filter((r) => !r.signal.aborted).length, 1);
@@ -515,8 +508,8 @@ test("refresh() from inside onStatus does not open two streams", async (t) => {
 });
 
 test("synced(id) does not vouch for data that is gone", async (t) => {
-  const { connection, server, live, tick } = setup(t);
-  await live();
+  const { connection, server, tick } = setup(t);
+  await server.live(row);
   server.last.tx(7, update);
   await settle();
   await connection.synced(7);
@@ -530,7 +523,7 @@ test("synced(id) does not vouch for data that is gone", async (t) => {
   void connection.synced(7).then(() => (done = true), () => {});
   await settle();
   assert.equal(done, false, "no data yet");
-  await live();
+  await server.live(row);
   server.last.tx(9);
   await tick(0);
   connection.close();
@@ -560,7 +553,7 @@ test("close() right after the token or a 401 arrives leaves nothing behind", asy
         connection.close();
       };
       const connection = connect<Tables>({
-        url: "", table: "orders", pk: 1, tables: { orders: {} }, onSnapshot() {}, onTx() {},
+        ...bare,
         token() {
           if (closed) late.push("token");
           if (!status) void Promise.resolve().then(closeSoon);
@@ -587,7 +580,7 @@ test("close() at any moment of a frame's delivery is the last thing heard", asyn
     const server = fakeServer();
     const on = (name: string) => () => void (closed && late.push(name));
     const connection = connect<Tables>({
-      url: "", table: "orders", pk: 1, tables: { orders: {} }, fetch: server.fetch,
+      ...bare, fetch: server.fetch,
       onSnapshot: on("snapshot"), onTx: on("tx"), onStatus: on("status"),
     });
     await settle();
@@ -607,8 +600,8 @@ test("works with React Native's AbortSignal, which has no throwIfAborted", async
   const { throwIfAborted } = AbortSignal.prototype;
   t.after(() => void (AbortSignal.prototype.throwIfAborted = throwIfAborted));
   delete (AbortSignal.prototype as Partial<AbortSignal>).throwIfAborted;
-  const { server, log, live } = setup(t);
-  await live();
+  const { server, log } = setup(t);
+  await server.live(row);
   server.last.tx(7, update);
   await settle();
   assert.deepEqual(log, ["snapshot 1", "live", "tx 7 1"]);

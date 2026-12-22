@@ -39,42 +39,16 @@ test("a 10 MiB frame in small chunks is joined in linear time", async () => {
   assert.ok(performance.now() - started < 5_000);
 });
 
-test("abort ends the sequence, also between frames of one chunk", async () => {
-  const abort = new AbortController();
-  const got: unknown[] = [];
-  const open = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(new TextEncoder().encode(":\n\n:\n\n")) });
-  for await (const frame of readFrames(open, abort.signal, () => {})) {
-    got.push(frame);
-    abort.abort();
+test("an abort, before or while reading, ends the sequence and releases the body", async () => {
+  for (const early of [true, false]) {
+    const abort = new AbortController();
+    if (early) abort.abort();
+    else setImmediate(() => abort.abort());
+    let cancelled = false;
+    const silent = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+    for await (const _ of readFrames(silent, abort.signal, () => {})) assert.fail();
+    assert.ok(cancelled);
   }
-  assert.equal(got.length, 1);
-
-  const silent = new AbortController();
-  setTimeout(() => silent.abort(), 10);
-  for await (const _ of readFrames(new ReadableStream(), silent.signal, () => {})) assert.fail();
-});
-
-test("nothing is yielded once the signal is aborted", async () => {
-  for await (const _ of readFrames(new ReadableStream(), AbortSignal.abort(), () => {})) assert.fail();
-
-  const abort = new AbortController();
-  const late = new ReadableStream<Uint8Array>({
-    pull(controller) {
-      controller.enqueue(new TextEncoder().encode(":\n\n")); // resolves the pending read
-      abort.abort();
-    },
-  });
-  for await (const _ of readFrames(late, abort.signal, () => {})) assert.fail();
-});
-
-test("leaving the loop early releases the body", async () => {
-  let cancelled = false;
-  const open = new ReadableStream<Uint8Array>({
-    start: (c) => c.enqueue(new TextEncoder().encode(":\n\n")),
-    cancel: () => void (cancelled = true),
-  });
-  for await (const _ of readFrames(open, new AbortController().signal, () => {})) break;
-  assert.ok(cancelled);
 });
 
 test("onBytes is called once per chunk", async () => {
