@@ -239,33 +239,18 @@ test("a failing token callback is retried", async (t) => {
   await live();
 });
 
-test("an exception in onStatus changes nothing", async (t) => {
+test("an error in onStatus is only logged", async (t) => {
   const errors = t.mock.method(console, "error", () => {});
-  const { live } = setup(t, {
-    onStatus() {
-      throw new Error("boom");
-    },
-  });
-  await live();
-  assert.equal(errors.mock.callCount(), 1);
-});
-
-test("a promise returned by a handler delays the next frame", async (t) => {
-  let release!: () => void;
-  const order: string[] = [];
-  const { server } = setup(t, {
-    onSnapshot: () => new Promise<void>((resolve) => (release = resolve)),
-    onTx: () => void order.push("tx"),
-  });
-  await settle();
-  server.last.stream();
-  server.last.snapshot(row);
-  server.last.tx(7, update);
-  await settle();
-  assert.deepEqual(order, []);
-  release();
-  await settle();
-  assert.deepEqual(order, ["tx"]);
+  const boom = () => {
+    throw new Error("boom");
+  };
+  for (const onStatus of [boom, async () => boom()]) {
+    await t.test(async (t) => {
+      const { live } = setup(t, { onStatus });
+      await live();
+    });
+  }
+  assert.equal(errors.mock.callCount(), 2);
 });
 
 test("synced(id) resolves with its transaction, before or after the call", async (t) => {
@@ -332,7 +317,7 @@ test("synced() does not accept a snapshot requested before the call", async (t) 
 });
 
 test("refresh() skips the pause and keeps the state stale until the snapshot", async (t) => {
-  const { connection, server, log, live, nextRequestAfter } = setup(t);
+  const { connection, server, log, live, tick, nextRequestAfter } = setup(t);
   await live();
   connection.refresh();
   assert.equal(log.at(-1), "stale refresh");
@@ -348,6 +333,14 @@ test("refresh() skips the pause and keeps the state stale until the snapshot", a
   server.last.respond(503);
   await settle();
   await nextRequestAfter(750); // the count of failures starts over
+
+  connection.refresh(); // during an attempt: the same, once it has ended
+  server.last.respond(503);
+  await tick(0);
+  assert.equal(server.requests.length, 5);
+  server.last.respond(503);
+  await settle();
+  await nextRequestAfter(750);
 });
 
 test("a final answer drops the data even when a refresh is queued, then starts over", async (t) => {
@@ -374,13 +367,19 @@ test("a final answer drops the data even when a refresh is queued, then starts o
   }
 });
 
-test("a handler error after a long life is still a failure", async (t) => {
+test("a handler error after a long life is a failure, the first one again", async (t) => {
   t.mock.method(console, "error", () => {});
   const { server, live, tick, nextRequestAfter } = setup(t, {
     onTx() {
       throw new Error("boom");
     },
   });
+  for (const pause of [750, 1_500]) {
+    await settle();
+    server.last.respond(503);
+    await settle();
+    await nextRequestAfter(pause);
+  }
   await live();
   await tick(10_000);
   server.last.tx(7, update);
@@ -416,15 +415,6 @@ test("after close() nothing is called, requested or left waiting", async (t) => 
   assert.equal(server.requests.length, 1);
   assert.ok(server.last.signal.aborted);
   await assert.rejects(connection.synced(), /not running/);
-});
-
-test("close() before the token arrives sends no request", async (t) => {
-  let answer!: (token: string) => void;
-  const { connection, server } = setup(t, { token: () => new Promise<string>((resolve) => (answer = resolve)) });
-  connection.close(); // React's StrictMode mounts, unmounts and mounts again
-  answer("late");
-  await settle();
-  assert.equal(server.requests.length, 0);
 });
 
 test("close() leaves no timer behind", async () => {
@@ -500,28 +490,21 @@ test("refresh() from inside onStatus does not open two streams", async (t) => {
 });
 
 test("synced(id) does not vouch for data that is gone", async (t) => {
-  let release!: () => void;
-  const { connection, server, live, tick } = setup(t, {
-    onTx: (tx) => (tx.txId === 8 ? new Promise<void>((resolve) => (release = resolve)) : undefined),
-  });
+  const { connection, server, live, tick } = setup(t);
   await live();
   server.last.tx(7, update);
   await settle();
   await connection.synced(7);
-  server.last.tx(8, update);
-  await settle();
   connection.refresh();
   await settle();
   server.last.respond(403);
   await settle();
-  release(); // the handler of 8 outlives the data
-  await settle();
   await assert.rejects(connection.synced(7), /not running/);
   connection.refresh();
-  let done = 0;
-  for (const id of [7, 8]) void connection.synced(id).then(() => done++, () => {});
+  let done = false;
+  void connection.synced(7).then(() => (done = true), () => {});
   await settle();
-  assert.equal(done, 0, "no data yet");
+  assert.equal(done, false, "no data yet");
   await live();
   server.last.tx(9);
   await tick(0);
@@ -572,67 +555,25 @@ test("close() right after the token or a 401 arrives leaves nothing behind", asy
   }
 });
 
-test("close() right after a handler finishes is not followed by a status", async (t) => {
-  for (let ticks = 0; ticks < 12; ticks++) {
+test("close() at any moment of a frame's delivery is the last thing heard", async () => {
+  for (let ticks = 0; ticks < 40; ticks++) {
     let closed = false;
-    const late: Status[] = [];
+    const late: string[] = [];
     const server = fakeServer();
+    const on = (name: string) => () => void (closed && late.push(name));
     const connection = connect<Tables>({
-      url: "", table: "orders", pk: 1, tables: { orders: {} }, fetch: server.fetch, onTx() {},
-      async onSnapshot() {
-        void (async () => {
-          for (let i = 0; i < ticks; i++) await null;
-          closed = true;
-          connection.close();
-        })();
-      },
-      onStatus: (status) => void (closed && late.push(status)),
+      url: "", table: "orders", pk: 1, tables: { orders: {} }, fetch: server.fetch,
+      onSnapshot: on("snapshot"), onTx: on("tx"), onStatus: on("status"),
     });
     await settle();
     server.last.stream();
+    await settle();
     server.last.snapshot(row);
+    server.last.tx(7, update);
+    for (let i = 0; i < ticks; i++) await null;
+    closed = true;
+    connection.close();
     await settle();
     assert.deepEqual(late, [], `${ticks} ticks`);
   }
-});
-
-test("a new snapshot waits for the handler of the old stream", async (t) => {
-  for (const close of [false, true]) {
-    await t.test(close ? "close() while it waits" : "then it is applied", async (t) => {
-      let release!: () => void;
-      const { connection, server, log, live } = setup(t, {
-        onTx: () => new Promise<void>((resolve) => (release = resolve)).then(() => void log.push("tx done")),
-      });
-      await live();
-      server.last.tx(7, update);
-      await settle();
-      connection.refresh();
-      await settle();
-      server.last.stream();
-      server.last.snapshot(row);
-      await settle();
-      assert.equal(log.at(-1), "stale refresh");
-      if (close) connection.close();
-      release();
-      await settle();
-      assert.deepEqual(log.slice(3), close ? ["tx done"] : ["tx done", "snapshot 1", "live"]);
-    });
-  }
-});
-
-test("a handler that never finishes does not keep the status live", async (t) => {
-  const { server, log, live, tick } = setup(t, { onTx: () => new Promise<void>(() => {}) });
-  await live();
-  server.last.tx(7, update);
-  await tick(40_000);
-  assert.equal(log.at(-1), "stale connection_lost");
-  await tick(2_000);
-  assert.equal(server.requests.length, 2);
-});
-
-test("a rejected promise from onStatus is only logged", async (t) => {
-  const errors = t.mock.method(console, "error", () => {});
-  const { live } = setup(t, { onStatus: () => Promise.reject(new Error("boom")) });
-  await live();
-  assert.equal(errors.mock.callCount(), 1);
 });

@@ -37,10 +37,10 @@ export interface Tx<T> {
 }
 
 export interface ConnectOptions<T> extends Options<T> {
-  /** Replaces everything received before. A returned promise delays the next frame, so it must not wait for synced(). */
-  onSnapshot(tables: { [K in keyof T]: Map<string, T[K]> }): void | Promise<void>;
+  /** Replaces everything received before. */
+  onSnapshot(tables: { [K in keyof T]: Map<string, T[K]> }): void;
   /** One committed transaction. Merge `data` into the row, or create it. */
-  onTx(tx: Tx<T>): void | Promise<void>;
+  onTx(tx: Tx<T>): void;
   onStatus?(status: Status): void;
 }
 
@@ -57,9 +57,7 @@ export interface Connection {
 }
 
 /** How an attempt ended. */
-interface End extends Omit<Status, "state"> {
-  reason: string;
-}
+type End = Omit<Status, "state"> & { reason: string };
 
 interface Waiter {
   txId?: number;
@@ -88,11 +86,12 @@ async function app<R>(run: () => R): Promise<Awaited<R>> {
   }
 }
 
-function parseJSON(text: string): any {
+/** Replaces an error that may quote row data or the token. */
+function hide<R>(run: () => R, message: string): R {
   try {
-    return JSON.parse(text);
+    return run();
   } catch {
-    throw new Error("walera: a frame is not valid JSON"); // the original error quotes row data
+    throw new Error(message);
   }
 }
 
@@ -112,7 +111,6 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
   let again = false; // refresh() was called while an attempt was under way
   let failures = 0;
   let pause: ReturnType<typeof setTimeout> | undefined;
-  let handling: Promise<void> | undefined; // outlives its stream: handlers never overlap
   const seen = new Set<number>();
   const waiters = new Set<Waiter>();
 
@@ -141,14 +139,11 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     attempts++;
     loadedAt = 0;
     again = false;
-    let end: End;
-    try {
-      end = await Promise.race([aborted, stream(abort)]);
-    } catch (error) {
-      end = error instanceof HandlerError
+    const end = await Promise.race([aborted, stream(abort)]).catch((error): End =>
+      error instanceof HandlerError
         ? { reason: "handler_error", error: error.cause }
-        : { reason: "connection_lost", error };
-    }
+        : { reason: "connection_lost", error },
+    );
     if (current !== abort) return; // replaced by refresh() or closed
     current = undefined;
     abort.abort();
@@ -173,44 +168,28 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     setStatus({ state: loadedAt > 0 || status.state === "stale" ? "stale" : "connecting", ...end });
   }
 
-  /** May still be waiting for the application after an abort, so it checks after every await. */
+  /** Runs on after an abort until its next check. */
   async function stream(abort: AbortController): Promise<End> {
     const { signal } = abort;
-    const attempt = attempts;
-    const check = () => {
-      if (signal.aborted) throw signal.reason;
-    };
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const alive = () => {
+      signal.throwIfAborted();
       clearTimeout(watchdog);
       watchdog = setTimeout(() => abort.abort(new Error("walera: no data for 40 s")), SILENCE_MS);
     };
     signal.addEventListener("abort", () => clearTimeout(watchdog));
     const getToken = () => {
-      check();
+      alive();
       return app(() => options.token?.());
     };
     const send = (token: string | null | undefined) => {
-      check();
       alive();
       const headers: Record<string, string> = { Accept: "text/event-stream" };
       if (token) headers["Authorization"] = `Bearer ${token}`;
-      try {
-        new Headers(headers);
-      } catch {
-        throw new Error("walera: the token is not a valid header value"); // the original error quotes it
-      }
+      hide(() => new Headers(headers), "walera: the token is not a valid header value");
       return request(url, { headers, signal, cache: "no-store" });
     };
-    const handle = async (run: () => void | Promise<void>) => {
-      await handling;
-      check();
-      const result = app(run);
-      handling = result.catch(() => {});
-      await result;
-    };
 
-    alive();
     const token = await getToken();
     let response = await send(token);
     if (response.status === 401 && options.token) {
@@ -225,23 +204,23 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
     if (!response.body) throw new Error("walera: this fetch cannot stream; pass one that can as options.fetch");
 
     for await (const frame of readFrames(response.body, signal, alive)) {
-      const data = frame && parseJSON(frame.data);
+      signal.throwIfAborted();
+      const data = frame && hide(() => JSON.parse(frame.data), "walera: a frame is not valid JSON");
       if (frame?.event === "error") return { reason: data.reason };
       if (frame?.event === "shutdown") return { reason: "shutdown" };
       if (frame?.event === "initial_data") {
-        await handle(() => options.onSnapshot(reader.snapshot(data) as never));
-        check();
+        await app(() => options.onSnapshot(reader.snapshot(data) as never));
+        signal.throwIfAborted();
         loadedAt = Date.now();
-        settle((waiter) => waiter.after < attempt);
+        settle((waiter) => waiter.after < attempts);
         setStatus({ state: "live" });
         if (again) return { reason: "refresh" };
       } else if (loadedAt === 0) {
         return { reason: "no_snapshot" };
       } else if (frame?.event === "tx") {
-        await handle(() =>
+        await app(() =>
           options.onTx({ txId: data.tx_id, commitTs: data.commit_ts, changes: reader.changes(data.changes) as Change<T>[] }),
         );
-        check();
         seen.add(data.tx_id);
         if (seen.size > SEEN_TX_IDS) seen.delete(seen.values().next().value!);
         settle((waiter) => waiter.txId === data.tx_id);
@@ -256,9 +235,8 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
       again = true;
       return;
     }
-    const old = current;
+    current?.abort();
     current = undefined;
-    old?.abort();
     clearTimeout(pause);
     failures = 0;
     if (status.state === "live") setStatus({ state: "stale", reason: "refresh" });
@@ -284,9 +262,8 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
 
   function close(): void {
     closed = true;
-    const old = current;
+    current?.abort();
     current = undefined;
-    old?.abort();
     clearTimeout(pause);
     settle(() => true, new Error("walera: the connection was closed"));
   }
