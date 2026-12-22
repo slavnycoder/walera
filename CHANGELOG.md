@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   together with a dropped column), a hidden column's value could be sent under
   the name of an allowed one. The table's changes are now skipped.
 - Decoding errors no longer write the column's value to the log.
+- Built with Go 1.26.12, which fixes four vulnerabilities in `net/http` that
+  affect Walera, among them a crash of the HTTP/1 server (GO-2026-6859).
 
 ### Fixed
 

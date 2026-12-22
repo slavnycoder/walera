@@ -3,7 +3,7 @@
 # Walera — PostgreSQL CDC over SSE.
 #
 # Multi-stage build:
-#   Stage 1: golang:1.26.10-alpine → static binary with CGO disabled.
+#   Stage 1: golang:1.26.12-alpine → static binary with CGO disabled.
 #   Stage 2: gcr.io/distroless/static-debian12:nonroot → ca-certificates,
 #            /etc/passwd, /etc/group, timezone db — everything a static Go
 #            binary actually needs. Runs as UID 65532 (nonroot:nonroot).
@@ -18,7 +18,7 @@
 # call would fail. distroless/static-debian12 ships the minimum runtime files
 # (ca-certificates, /etc/passwd, /etc/group, tzdata).
 
-FROM golang:1.26.10-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 
 # Cache go.mod / go.sum as a separate layer so source-only edits don't bust

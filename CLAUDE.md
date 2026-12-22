@@ -22,7 +22,7 @@ in sync with the code; user-visible changes also go into `CHANGELOG.md` under
 
 ## Constraints
 
-- Go 1.26 (`go.mod`: `go 1.26.10`).
+- Go 1.26 (`go.mod`: `go 1.26.12`).
 - Replication via `github.com/jackc/pglogrepl` and `pgoutput`; no `wal2json`,
   no Debezium/Kafka.
 - PostgreSQL ≥ 14, `wal_level = logical`, direct connection (no PgBouncer),
