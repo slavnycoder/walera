@@ -67,9 +67,9 @@ func Test20ReliableSnapshot(t *testing.T) {
 		// after the update, the update itself has been routed.
 		_, _, closeWitness := h.Client.Connect(ctx, "todo_lists/2", "tok")
 		defer closeWitness()
-		h.Auth.SetSnapshot(func(ch string, open int64) json.RawMessage {
+		h.Auth.SetSnapshot(func(ch string) json.RawMessage {
 			snap := listSnapshot(t, h.PG, ch)
-			if open == 2 { // 1 was the witness
+			if h.Auth.OpenCount() == 2 { // 1 was the witness
 				for _, sql := range []string{
 					"UPDATE todo_lists SET title = 'new' WHERE id = 1",
 					"INSERT INTO todo_lists (id, title) VALUES (2, 'witness')",
@@ -103,7 +103,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 		grantLists(h.Auth)
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
-		h.Auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, h.PG, ch) })
+		h.Auth.SetSnapshot(func(ch string) json.RawMessage { return listSnapshot(t, h.PG, ch) })
 
 		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
@@ -128,7 +128,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (1, 'a')")
 		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (2, 'b')")
 		mustExec(ctx, t, h.PG, "INSERT INTO tasks (id, todo_list_id, title) VALUES (7, 1, 'moved-task')")
-		h.Auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, h.PG, ch) })
+		h.Auth.SetSnapshot(func(ch string) json.RawMessage { return listSnapshot(t, h.PG, ch) })
 
 		ev1, err1, close1 := h.Client.Connect(ctx, "todo_lists/1", "tok")
 		defer close1()
@@ -170,7 +170,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 			seq[i] = i
 		}
 		blob, _ := json.Marshal(seq)
-		h.Auth.SetSnapshot(func(string, int64) json.RawMessage { return blob })
+		h.Auth.SetSnapshot(func(string) json.RawMessage { return blob })
 
 		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
@@ -187,7 +187,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (1, 'before')")
-		h.Auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, h.PG, ch) })
+		h.Auth.SetSnapshot(func(ch string) json.RawMessage { return listSnapshot(t, h.PG, ch) })
 
 		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
@@ -216,7 +216,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		grantLists(auth)
-		auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, pg, ch) })
+		auth.SetSnapshot(func(ch string) json.RawMessage { return listSnapshot(t, pg, ch) })
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'before')")

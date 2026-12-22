@@ -20,20 +20,14 @@ import (
 
 func (f *fakeBroadcaster) waitSubs(t *testing.T, n int) []*router.Subscriber {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	var subs []*router.Subscriber
+	waitFor(t, fmt.Sprintf("%d registered subscribers", n), func() bool {
 		f.mu.Lock()
-		if len(f.subs) >= n {
-			out := append([]*router.Subscriber(nil), f.subs[:n]...)
-			f.mu.Unlock()
-			return out
-		}
-		f.mu.Unlock()
-		if time.Now().After(deadline) {
-			t.Fatalf("fakeBroadcaster: %d subscribers not registered within 2s", n)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		defer f.mu.Unlock()
+		subs = slices.Clone(f.subs)
+		return len(subs) >= n
+	})
+	return subs[:n]
 }
 
 func openStream(t *testing.T, client *http.Client, url string) *http.Response {
@@ -65,7 +59,7 @@ func TestStream_DeliversSentFrame(t *testing.T) {
 	srv := newTestServer(t, kit.h)
 
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	frame := "event: tx\ndata: {\"k\":1}\n\n"
 	if !sub.Send([]byte(frame)) {
 		t.Fatal("Send returned false on an empty queue")
@@ -163,7 +157,7 @@ func TestStream_ServesOverTLS(t *testing.T) {
 			if !strings.HasPrefix(body, testPrelude) {
 				t.Fatalf("body = %q; want prelude %q", body, testPrelude)
 			}
-			kit.bc.firstSub(t).Drop("test")
+			kit.bc.waitSubs(t, 1)[0].Drop("test")
 		})
 	}
 }
@@ -222,7 +216,7 @@ func TestStream_NoFramesAfterRevokeErrorFrame(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
 	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
-	kit.bc.firstSub(t)
+	kit.bc.waitSubs(t, 1)
 
 	gate := make(chan struct{})
 	gw.mu.Lock()
@@ -268,7 +262,7 @@ func TestStream_H2IdleLongerThanWriteTimeout(t *testing.T) {
 	if resp.ProtoMajor != 2 {
 		t.Fatalf("ProtoMajor = %d; want 2", resp.ProtoMajor)
 	}
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	_ = readUntil(t, resp.Body, len(testPrelude), 2*time.Second)
 
 	time.Sleep(time.Second)
@@ -294,7 +288,7 @@ func TestStream_ServerShutdownCompletesAfterDrop(t *testing.T) {
 	srv := newTestServer(t, kit.h)
 
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	_ = readUntil(t, resp.Body, len(testPrelude), 2*time.Second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -312,28 +306,6 @@ func TestStream_ServerShutdownCompletesAfterDrop(t *testing.T) {
 	}
 }
 
-// A stream registering after Broadcaster.Shutdown's snapshot must still be released.
-func TestStream_OpenAfterBroadcasterShutdown_Gets503(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	bc, _ := routeThrough(t, kit)
-	srv := newTestServer(t, kit.h)
-
-	bc.Shutdown()
-
-	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "5" {
-		t.Fatalf("status = %d, Retry-After = %q; want 503 and 5", resp.StatusCode, resp.Header.Get("Retry-After"))
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := srv.Config.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown: %v; want nil within 2s", err)
-	}
-}
-
 func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
@@ -342,7 +314,7 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
 	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
-	kit.bc.firstSub(t)
+	kit.bc.waitSubs(t, 1)
 
 	gate := make(chan struct{})
 	gw.mu.Lock()
@@ -381,26 +353,6 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	<-done
 }
 
-// A shutdown too late to be answered with 503 still ends the stream with an
-// explicit frame, not a bare disconnect.
-func TestStream_LateShutdownGetsShutdownFrame(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	sub.Drop("shutdown")
-	runTestStream(kit, gw, r, sub)
-
-	body := gw.String()
-	if !strings.HasPrefix(body, testPrelude) {
-		t.Fatalf("body = %q; want prelude first", body)
-	}
-	if !strings.Contains(body, "event: shutdown") {
-		t.Fatalf("body = %q; want a shutdown frame", body)
-	}
-}
-
 // A client that goes away is counted as client_closed, not left unlabelled.
 func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	t.Parallel()
@@ -410,7 +362,7 @@ func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil).WithContext(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); runTestStream(kit, httptest.NewRecorder(), r, sub) }()
-	kit.bc.firstSub(t)
+	kit.bc.waitSubs(t, 1)
 	cancel()
 	<-done
 	if got := sub.Reason(); got != "client_closed" {

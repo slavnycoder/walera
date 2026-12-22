@@ -1131,25 +1131,6 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	}
 }
 
-func TestBroadcaster_MultiRoot_ClosesExact(t *testing.T) {
-	t.Parallel()
-	b, logs := mkBroadcasterLog(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	b.Register(sub)
-
-	b.routeTx(mkTx(pglogrepl.LSN(0x4000), 400,
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "99")))
-
-	expectNoFrame(t, sub, 50*time.Millisecond)
-	if got := sub.Reason(); got != "multi_root" {
-		t.Errorf("Reason = %q; want multi_root", got)
-	}
-	if n := strings.Count(logs.String(), "multi_root"); n != 1 {
-		t.Errorf("multi_root log lines: got %d; want 1", n)
-	}
-}
-
 // Wildcard subscribers are authorized for every row of the table, so a
 // multi-root tx is delivered whole.
 func TestBroadcaster_MultiRoot_WildcardDelivers(t *testing.T) {
@@ -1270,8 +1251,12 @@ func TestBroadcaster_MultiRoot_OneWarningPerSubscriber(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	expectNoFrame(t, a, 50*time.Millisecond)
-	expectNoFrame(t, c, 50*time.Millisecond)
+	for _, sub := range []*Subscriber{a, c} {
+		expectNoFrame(t, sub, 50*time.Millisecond)
+		if got := sub.Reason(); got != "multi_root" {
+			t.Errorf("Reason = %q; want multi_root", got)
+		}
+	}
 
 	if n := strings.Count(logs.String(), "multi_root"); n != 2 {
 		t.Errorf("multi_root log lines: got %d; want 2 (one per matched subscriber)", n)

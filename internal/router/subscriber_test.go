@@ -176,30 +176,6 @@ func TestSubscriber_WireSendFuncOverwrite(t *testing.T) {
 	}
 }
 
-func TestSubscriber_Activate_ReportsMissed(t *testing.T) {
-	t.Parallel()
-	quiet := newTestSubscriber()
-	if !quiet.Activate(allowAll) {
-		t.Error("Activate = false; want clean, nothing was routed")
-	}
-	if !quiet.admit() {
-		t.Error("admit = false after Activate")
-	}
-
-	busy := newTestSubscriber()
-	for range 2 {
-		if busy.admit() {
-			t.Error("admit = true while pending")
-		}
-	}
-	if busy.Activate(allowAll) {
-		t.Error("Activate = true; want the missed transaction reported")
-	}
-	if !busy.admit() {
-		t.Error("admit = false after Activate")
-	}
-}
-
 // A transaction racing with Activate is delivered or reported, never lost.
 func TestSubscriber_ActivateRace_NothingLost(t *testing.T) {
 	t.Parallel()

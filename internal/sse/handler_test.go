@@ -44,24 +44,6 @@ func (f *fakeBroadcaster) Deregister(sub *router.Subscriber) {
 	f.deregisterHits++
 }
 
-func (f *fakeBroadcaster) firstSub(t *testing.T) *router.Subscriber {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		f.mu.Lock()
-		if len(f.subs) > 0 {
-			s := f.subs[0]
-			f.mu.Unlock()
-			return s
-		}
-		f.mu.Unlock()
-		if time.Now().After(deadline) {
-			t.Fatalf("fakeBroadcaster: no subscriber registered within 2s")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-}
-
 type fakeAuthBackend struct {
 	srv    *httptest.Server
 	hits   atomic.Int64
@@ -279,7 +261,7 @@ func TestHandler_ExactRoute_Headers(t *testing.T) {
 		t.Errorf("Vary headers = %v; want one to include %q", hdr.Values("Vary"), "Origin")
 	}
 
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	if sub.Kind() != router.KindExact {
 		t.Errorf("sub.Kind = %q; want %q", sub.Kind(), router.KindExact)
 	}
@@ -331,7 +313,7 @@ func TestHandler_WildcardRoute_Headers(t *testing.T) {
 		t.Errorf("Vary headers = %v; want one to include %q", resp.Header.Values("Vary"), "Origin")
 	}
 
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	if sub.Kind() != router.KindWildcard {
 		t.Errorf("sub.Kind = %q; want %q", sub.Kind(), router.KindWildcard)
 	}
@@ -459,7 +441,7 @@ func TestHandler_DefaultStartLSN_UsesCurrentLSN(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	gotLSN := sub.StartLSN()
 	if gotLSN < wantLSN {
 		t.Errorf("StartLSN = %s; want >= wal.CurrentLSN()=%s", gotLSN.String(), wantLSN.String())
@@ -559,7 +541,7 @@ func TestServeExact_ReflectsAllowedOriginOnSSEResponse(t *testing.T) {
 		t.Errorf("Vary headers = %v; want one to include %q", resp.Header.Values("Vary"), "Origin")
 	}
 
-	kit.bc.firstSub(t).Drop("test")
+	kit.bc.waitSubs(t, 1)[0].Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
@@ -591,7 +573,7 @@ func TestHandler_HeartbeatArrivesWithinHeartbeatInterval(t *testing.T) {
 		t.Errorf("body does not contain heartbeat %q within HeartbeatInterval; got %q", hb, body)
 	}
 
-	kit.bc.firstSub(t).Drop("test")
+	kit.bc.waitSubs(t, 1)[0].Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
@@ -621,7 +603,7 @@ func TestHandler_PreludeArrivesAtConnectionOpen(t *testing.T) {
 		t.Errorf("body does not begin with prelude %q; got first %d bytes = %q", prelude, len(prelude), buf[:len(prelude)])
 	}
 
-	kit.bc.firstSub(t).Drop("test")
+	kit.bc.waitSubs(t, 1)[0].Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
@@ -642,7 +624,7 @@ func TestHandler_RegistersSubscriberAndWireSendFuncIsCallable(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 
 	var recordedMu sync.Mutex
 	var recorded [][]byte
@@ -737,6 +719,11 @@ func TestHandshake_MissingBearerReturns401(t *testing.T) {
 	}
 	if got := kit.backend.hits.Load(); got != hits0 {
 		t.Errorf("auth backend hits delta = %d; want 0", got-hits0)
+	}
+	kit.bc.mu.Lock()
+	defer kit.bc.mu.Unlock()
+	if len(kit.bc.subs) != 0 {
+		t.Error("anonymous request was registered in the router")
 	}
 }
 
@@ -874,7 +861,7 @@ func TestHandshake_LegacyRootsIgnored(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d; want 200", resp.StatusCode)
 	}
-	kit.bc.firstSub(t).Drop("test")
+	kit.bc.waitSubs(t, 1)[0].Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
@@ -923,7 +910,7 @@ func TestHandshake_HappyPathReleasesLimitsOnExit(t *testing.T) {
 		t.Fatalf("status = %d; want 200", resp.StatusCode)
 	}
 
-	sub := kit.bc.firstSub(t)
+	sub := kit.bc.waitSubs(t, 1)[0]
 	sub.Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
@@ -1099,7 +1086,7 @@ func TestResponses_NoSniffHeaderEverywhere(t *testing.T) {
 
 			if tc.isSSE {
 
-				sub := kit.bc.firstSub(t)
+				sub := kit.bc.waitSubs(t, 1)[0]
 				sub.Drop("test")
 				_, _ = io.Copy(io.Discard, resp.Body)
 			}
@@ -1186,7 +1173,7 @@ func TestHandshake_ValidRequestID_PassedThrough(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d; want 200", resp.StatusCode)
 		}
-		sub := kit.bc.firstSub(t)
+		sub := kit.bc.waitSubs(t, 1)[0]
 		sub.Drop("test")
 		_, _ = io.Copy(io.Discard, resp.Body)
 		mu.Lock()
@@ -1225,7 +1212,7 @@ func TestHandshake_ValidRequestID_PassedThrough(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d; want 200", resp.StatusCode)
 		}
-		sub := kit.bc.firstSub(t)
+		sub := kit.bc.waitSubs(t, 1)[0]
 		sub.Drop("test")
 		_, _ = io.Copy(io.Discard, resp.Body)
 
@@ -1430,7 +1417,7 @@ func TestHandler_RawWireBytes(t *testing.T) {
 		t.Errorf("prelude = %q; want %q", buf, prelude)
 	}
 
-	kit.bc.firstSub(t).Drop("test")
+	kit.bc.waitSubs(t, 1)[0].Drop("test")
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 
 	_, _ = io.Copy(io.Discard, br)

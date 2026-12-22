@@ -139,7 +139,7 @@ func Test08ShutdownWhileOpening(t *testing.T) {
 
 	asked, release := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	h.Auth.SetSnapshot(func(string, int64) json.RawMessage {
+	h.Auth.SetSnapshot(func(string) json.RawMessage {
 		close(asked)
 		<-release
 		return nil

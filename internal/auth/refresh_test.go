@@ -27,7 +27,6 @@ func TestTryRefresh_Revoked403_DropsSub(t *testing.T) {
 	s := newTestSubscriber(t, subscriberTestOpts{
 		Client:     c,
 		Channel:    "users:42",
-		UserID:     "u1",
 		InitialMap: usersMap("u1", "id"),
 	})
 

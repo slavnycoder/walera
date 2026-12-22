@@ -82,7 +82,6 @@ type subscriberTestOpts struct {
 	Sub        *router.Subscriber
 	Client     *Client
 	InitialMap *Whitelist
-	UserID     string
 	Channel    string
 	DefaultTTL time.Duration
 	Log        zerolog.Logger
@@ -99,9 +98,6 @@ func newTestSubscriber(t *testing.T, opts subscriberTestOpts) *Subscriber {
 	if opts.Channel == "" {
 		opts.Channel = "public.orders:42"
 	}
-	if opts.UserID == "" {
-		opts.UserID = "user-1"
-	}
 	if opts.DefaultTTL == 0 {
 		opts.DefaultTTL = 60 * time.Second
 	}
@@ -111,7 +107,6 @@ func newTestSubscriber(t *testing.T, opts subscriberTestOpts) *Subscriber {
 	return NewSubscriber(
 		SubscriberConfig{
 			InitialMap: opts.InitialMap,
-			UserID:     opts.UserID,
 			Channel:    opts.Channel,
 			DefaultTTL: opts.DefaultTTL,
 			Backoffs:   opts.Backoffs,
@@ -292,38 +287,6 @@ func TestSubscriber_RefreshLoop_TickRechecks(t *testing.T) {
 	}
 }
 
-func TestSubscriber_RefreshLoop_ExitsOnSubDrop(t *testing.T) {
-	t.Parallel()
-
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	initial := makeMap(t, "id")
-	initial.TTLSeconds = 0
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: initial,
-		DefaultTTL: 500 * time.Millisecond,
-	})
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.RefreshLoop(context.Background())
-	}()
-
-	time.Sleep(10 * time.Millisecond)
-	s.Sub.Drop("test_drop")
-	select {
-	case <-done:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("RefreshLoop did not exit on Sub.Done()")
-	}
-}
-
 func TestSubscriber_RefreshLoop_ZeroTTLExitsCleanly(t *testing.T) {
 	t.Parallel()
 
@@ -343,7 +306,6 @@ func TestSubscriber_RefreshLoop_ZeroTTLExitsCleanly(t *testing.T) {
 		SubscriberConfig{
 			InitialMap: m,
 			Channel:    "public.orders:42",
-			UserID:     "user-1",
 			DefaultTTL: 0,
 		},
 		SubscriberDeps{
@@ -400,7 +362,6 @@ func TestSubscriber_DefaultTTLZeroIgnoresInitialMapTTL(t *testing.T) {
 	s := NewSubscriber(
 		SubscriberConfig{
 			InitialMap: initial,
-			UserID:     "user-1",
 			Channel:    "public.orders:42",
 			DefaultTTL: 0,
 		},
@@ -451,10 +412,10 @@ func TestSubscriber_LogRefreshError_IncludesDocsURL(t *testing.T) {
 	logger := zerolog.New(&buf)
 
 	s := &Subscriber{
-		Sub:    newTestRouterSub(t),
-		log:    logger,
-		ttl:    60 * time.Second,
-		userID: "user-1",
+		Sub:   newTestRouterSub(t),
+		log:   logger,
+		ttl:   60 * time.Second,
+		grant: makeMap(t, "id"),
 	}
 	s.logRefreshError(&ErrUnavailable{Cause: context.DeadlineExceeded}, 2)
 

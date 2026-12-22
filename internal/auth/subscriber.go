@@ -5,7 +5,6 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	mathrand "math/rand/v2"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -29,8 +28,6 @@ var defaultBackoffs = []time.Duration{1 * time.Second, 3 * time.Second, 9 * time
 
 type SubscriberConfig struct {
 	InitialMap *Whitelist
-
-	UserID string
 
 	Channel string
 
@@ -72,7 +69,6 @@ type Subscriber struct {
 
 	log zerolog.Logger
 
-	userID  string
 	channel string
 	ttl     time.Duration
 
@@ -95,10 +91,6 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 			ttl = time.Duration(cfg.InitialMap.TTLSeconds) * time.Second
 		}
 	}
-	userID := cfg.UserID
-	if userID == "" && cfg.InitialMap != nil {
-		userID = cfg.InitialMap.UserID
-	}
 	return &Subscriber{
 		Sub:      deps.Sub,
 		grant:    cfg.InitialMap,
@@ -106,7 +98,6 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 		bearer:   cfg.Bearer,
 		fwd:      cfg.Forwarded,
 		log:      deps.Logger,
-		userID:   userID,
 		channel:  cfg.Channel,
 		ttl:      ttl,
 		backoffs: backoffs,
@@ -121,9 +112,8 @@ func (s *Subscriber) Filter(c wal.Change) (wal.Change, bool) { return s.grant.Fi
 // A client cannot patch its state to a different grant, so any difference
 // drops the subscriber and the client reconnects for a new snapshot.
 func (s *Subscriber) Recheck(fresh *Whitelist) bool {
-	table := tableFromChannel(s.channel)
 	switch {
-	case fresh == nil || table == "" || fresh.UserID != s.userID || fresh.Tables[table] == nil:
+	case fresh == nil || fresh.UserID != s.grant.UserID || fresh.Tables[s.Sub.Table()] == nil:
 		s.Sub.Drop("auth_revoked")
 		return false
 	case !s.grant.SameTables(fresh):
@@ -133,14 +123,13 @@ func (s *Subscriber) Recheck(fresh *Whitelist) bool {
 	return true
 }
 
+// RefreshLoop runs until ctx is done; the caller cancels it when Sub is dropped.
 func (s *Subscriber) RefreshLoop(ctx context.Context) {
 	jitter := initialJitterFunc(s.ttl)
 	if jitter > 0 {
 		select {
 		case <-time.After(jitter):
 		case <-ctx.Done():
-			return
-		case <-s.Sub.Done():
 			return
 		}
 	}
@@ -154,8 +143,6 @@ func (s *Subscriber) RefreshLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-s.Sub.Done():
 			return
 		case <-ticker.C:
 			s.tryRefresh(ctx)
@@ -193,22 +180,9 @@ func (s *Subscriber) tryRefresh(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.Sub.Done():
-			return
 		case <-time.After(s.backoffs[attempt]):
 		}
 	}
-}
-
-func tableFromChannel(channel string) string {
-	table, _, _ := strings.Cut(channel, ":")
-	if table == "" {
-		return ""
-	}
-	if _, suffix, ok := strings.Cut(table, "."); ok {
-		table = suffix
-	}
-	return table
 }
 
 func refreshResultLabel(err error) string {
@@ -237,7 +211,7 @@ func (s *Subscriber) logRefreshError(err error, attempt int) {
 	s.log.Warn().
 		Err(err).
 		Str("subscriber_id", s.Sub.ID()).
-		Str("user_id", s.userID).
+		Str("user_id", s.grant.UserID).
 		Str("result", refreshResultLabel(err)).
 		Int("attempt", attempt).
 		Str("docs", DocsURL).

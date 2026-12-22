@@ -41,7 +41,7 @@ type MockAuth struct {
 	lastOpenCookies []*http.Cookie
 	lastOpenHeaders http.Header
 
-	snapshot func(channel string, open int64) json.RawMessage
+	snapshot func(channel string) json.RawMessage
 	opens    atomic.Int64
 
 	failMode    atomic.Bool
@@ -166,9 +166,8 @@ func (m *MockAuth) SetOpenDelay(d time.Duration) { m.openDelayNs.Store(int64(d))
 
 func (m *MockAuth) RequestCount() int64 { return m.requests.Load() }
 
-// SetSnapshot supplies initial_data for snapshot requests. open is the running
-// number of such requests, starting at 1.
-func (m *MockAuth) SetSnapshot(fn func(channel string, open int64) json.RawMessage) {
+// SetSnapshot supplies initial_data for snapshot requests.
+func (m *MockAuth) SetSnapshot(fn func(channel string) json.RawMessage) {
 	m.mu.Lock()
 	m.snapshot = fn
 	m.mu.Unlock()
@@ -186,14 +185,14 @@ func (m *MockAuth) snapshotFor(r *http.Request) json.RawMessage {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body.Snapshot {
 		return nil
 	}
-	n := m.opens.Add(1)
+	m.opens.Add(1)
 	m.mu.RLock()
 	fn := m.snapshot
 	m.mu.RUnlock()
 	if fn == nil {
 		return nil
 	}
-	return fn(body.Channel, n)
+	return fn(body.Channel)
 }
 
 func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {

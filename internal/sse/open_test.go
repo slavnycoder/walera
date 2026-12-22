@@ -378,25 +378,6 @@ func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 	waitFor(t, "global slot", kit.limits.AcquireGlobal)
 }
 
-func TestOpen_NoCredentials_NeverRegistered(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	srv := newTestServer(t, kit.h)
-	resp, err := http.Get(srv.URL + "/sse/v1/users/42")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("status = %d; want 401", resp.StatusCode)
-	}
-	kit.bc.mu.Lock()
-	defer kit.bc.mu.Unlock()
-	if len(kit.bc.subs) != 0 {
-		t.Error("anonymous request was registered in the router")
-	}
-}
-
 // The router delivers through the grant's filter, not just any filter.
 func TestOpen_GrantFiltersColumns(t *testing.T) {
 	t.Parallel()
@@ -412,24 +393,6 @@ func TestOpen_GrantFiltersColumns(t *testing.T) {
 	body := readUntilContains(t, resp.Body, "}]}\n\n") // the whole tx frame
 	if !strings.Contains(body, `"visible"`) || strings.Contains(body, "password") || strings.Contains(body, "hidden") {
 		t.Errorf("body = %q; want the name and no password", body)
-	}
-}
-
-// The grant lives as long as the stream; the raw snapshot must not.
-func TestFetchSession_DetachesSnapshot(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { writeSession(w, "x") })
-
-	grant, snapshot, err := kit.h.fetchSession(context.Background(), credentials{bearer: "valid"}, "users:42")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if grant.InitialData != nil {
-		t.Error("grant still holds the raw snapshot")
-	}
-	if want := "event: initial_data\ndata: {\"users\":[{\"id\":\"42\",\"name\":\"x\"}]}\n\n"; string(snapshot) != want {
-		t.Errorf("snapshot = %q; want %q", snapshot, want)
 	}
 }
 

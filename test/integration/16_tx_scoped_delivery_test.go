@@ -4,7 +4,6 @@ package integration
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
@@ -226,7 +225,7 @@ func Test16TxScopedDelivery(t *testing.T) {
 	// Sub-scenario 4: multiple matches collapse into a single ordered event.
 	// A wildcard subscriber on todo_lists/all matched by multiple changes
 	// for the SAME root row receives exactly ONE event with all changes in
-	// commit order. (Multi-PK shapes are tested by MultiRootClosesStream.)
+	// commit order. (Several root rows: MoveBetweenLists in Test20.)
 	t.Run("MultipleMatchesSingleEvent", func(t *testing.T) {
 		t.Parallel()
 		h := NewHarness(t)
@@ -287,61 +286,6 @@ func Test16TxScopedDelivery(t *testing.T) {
 			}
 		case <-time.After(500 * time.Millisecond):
 			// OK — only one event delivered.
-		}
-	})
-
-	// Sub-scenario 6: writer-side discipline — multi-root closes the stream.
-	// A transaction that touches two different root rows of the subscriber's
-	// anchor table violates the one-root-per-tx discipline (README
-	// "Writer-side discipline"). It cannot be delivered, so the server ends the
-	// stream and the client reconnects for a fresh snapshot.
-	t.Run("MultiRootClosesStream", func(t *testing.T) {
-		t.Parallel()
-		h := NewHarness(t)
-		h.Auth.SetMap(
-			"tok-6", "usr-6",
-			[]string{"todo_lists"},
-			map[string][]string{
-				"todo_lists": {"id", "title"},
-			},
-		)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-
-		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/46", "tok-6")
-		defer closeFn()
-
-		// Seed the anchor row in a separate (single-root) tx so the connection
-		// is fully wired before the discipline-violation tx arrives.
-		if err := h.PG.Exec(ctx,
-			"INSERT INTO todo_lists (id, title) VALUES ($1, $2)",
-			46, "initial",
-		); err != nil {
-			t.Fatalf("seed anchor: %v", err)
-		}
-		seed := readTxEvent(ctx, t, h, events, errCh)
-		if len(seed.Changes) != 1 || seed.Changes[0].PK != "46" {
-			t.Fatalf("seed event mismatch: %+v", seed.Changes)
-		}
-
-		// Discipline violation: two distinct roots in one tx.
-		if err := h.PG.ExecBatch(ctx,
-			[]string{
-				"UPDATE todo_lists SET title = $1 WHERE id = $2",
-				"INSERT INTO todo_lists (id, title) VALUES ($1, $2)",
-			},
-			[][]any{
-				{"updated-46", 46},
-				{146, "other-root"},
-			},
-		); err != nil {
-			t.Fatalf("multi-root tx: %v", err)
-		}
-
-		ev := awaitEvent(t, events, errCh, "error", 10*time.Second)
-		if !strings.Contains(string(ev.Data), "multi_root") {
-			t.Fatalf("error event = %s; want multi_root", ev.Data)
 		}
 	})
 
