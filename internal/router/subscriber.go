@@ -98,21 +98,15 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 // matching transaction passed before the call: a snapshot read earlier may be stale.
 func (s *Subscriber) Activate(f Filter) (clean bool) {
 	s.filter = f
-	if s.state.CompareAndSwap(statePending, stateLive) {
-		return true
-	}
-	s.state.Store(stateLive)
-	return false
+	return s.state.Swap(stateLive) == statePending
 }
 
 // admit reports whether a matching transaction may be delivered, and records
-// it as missed when the grant is not in yet.
+// it as missed when the grant is not in yet. One racing with Activate may be
+// both delivered and reported as missed, but never lost.
 func (s *Subscriber) admit() bool {
-	if s.state.Load() == stateLive {
-		return true
-	}
-	// A failed swap means "already missed" or "went live just now".
-	return !s.state.CompareAndSwap(statePending, stateMissed) && s.state.Load() == stateLive
+	s.state.CompareAndSwap(statePending, stateMissed)
+	return s.state.Load() == stateLive
 }
 
 // Context is done once the subscriber is dropped.

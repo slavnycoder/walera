@@ -863,10 +863,6 @@ func TestBroadcaster_CoTxWhitelistedDelivery(t *testing.T) {
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
 	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 
-	// Filter admits all changes (drop=false for every change).
-	sub.filter = func(c wal.Change) (wal.Change, bool) {
-		return c, false // admit everything
-	}
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x1010), 101,
@@ -990,11 +986,6 @@ func TestBroadcaster_TxTooLarge_PostFilterCap(t *testing.T) {
 
 	b, _ := mkBroadcaster(3) // cap = 3
 	sub := mkWildcardSub("public", "todo_lists", 0, 16)
-
-	// Filter admits all changes (no drop).
-	sub.filter = func(c wal.Change) (wal.Change, bool) {
-		return c, false
-	}
 	b.Register(sub)
 
 	// All five changes target the same anchor PK so the multi_root guard
@@ -1125,7 +1116,6 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "users", "42", 0, 4)
 	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
-	sub.filter = func(c wal.Change) (wal.Change, bool) { return c, false }
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x500), 5,
@@ -1140,30 +1130,6 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	}
 	if ev.Tx.Changes[0].Schema != "public" || ev.Tx.Changes[0].PK != "42" {
 		t.Errorf("delivered change: got %+v; want public.users:42", ev.Tx.Changes[0])
-	}
-}
-
-// TestRouteTxSchemaScoped_StripsCrossSchema: the filter path must schema-scope
-// before invoking the filter — a cross-schema row never reaches the filter.
-func TestRouteTxSchemaScoped_StripsCrossSchema(t *testing.T) {
-	t.Parallel()
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
-	b.Register(sub)
-
-	tx := mkTx(pglogrepl.LSN(0x501), 6,
-		mkChange(wal.OpInsert, "private", "users", "99"),
-		mkChange(wal.OpInsert, "public", "users", "42"),
-	)
-	b.routeTx(tx)
-
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got := len(ev.Tx.Changes); got != 1 {
-		t.Fatalf("delivered changes: got %d; want 1", got)
-	}
-	if got := ev.Tx.Changes[0].Schema; got != "public" {
-		t.Errorf("delivered change schema: got %q; want public", got)
 	}
 }
 

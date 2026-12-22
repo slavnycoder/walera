@@ -61,54 +61,38 @@ func (b *Broadcaster) Register(sub *Subscriber) {
 			sub.Drop("shutdown")
 		}
 	}()
+	key := subChannelKey(sub)
 	switch sub.Kind() {
 	case KindExact:
-		key := sub.Schema() + "." + sub.Table() + ":" + sub.PK()
 		b.exact.Add(key, sub)
-		b.metrics.SubscribersActive(string(KindExact)).Inc()
-		b.log.Debug().
-			Str("subscriber_id", sub.ID()).
-			Str("kind", string(KindExact)).
-			Str("channel", key).
-			Str("start_lsn", sub.StartLSN().String()).
-			Msg("subscriber registered")
 	case KindWildcard:
-		key := sub.Schema() + "." + sub.Table()
 		b.wildcard.Add(key, sub)
-		b.metrics.SubscribersActive(string(KindWildcard)).Inc()
-		b.log.Debug().
-			Str("subscriber_id", sub.ID()).
-			Str("kind", string(KindWildcard)).
-			Str("channel", key).
-			Str("start_lsn", sub.StartLSN().String()).
-			Msg("subscriber registered")
 	}
+	b.metrics.SubscribersActive(sub.KindString()).Inc()
+	b.log.Debug().
+		Str("subscriber_id", sub.ID()).
+		Str("kind", sub.KindString()).
+		Str("channel", key).
+		Str("start_lsn", sub.StartLSN().String()).
+		Msg("subscriber registered")
 }
 
 func (b *Broadcaster) Deregister(sub *Subscriber) {
 	reason := sub.Reason()
+	key := subChannelKey(sub)
 	switch sub.Kind() {
 	case KindExact:
-		key := sub.Schema() + "." + sub.Table() + ":" + sub.PK()
 		b.exact.Remove(key, sub)
-		b.metrics.SubscribersActive(string(KindExact)).Dec()
-		b.log.Debug().
-			Str("subscriber_id", sub.ID()).
-			Str("kind", string(KindExact)).
-			Str("channel", key).
-			Str("reason", reason).
-			Msg("subscriber deregistered")
 	case KindWildcard:
-		key := sub.Schema() + "." + sub.Table()
 		b.wildcard.Remove(key, sub)
-		b.metrics.SubscribersActive(string(KindWildcard)).Dec()
-		b.log.Debug().
-			Str("subscriber_id", sub.ID()).
-			Str("kind", string(KindWildcard)).
-			Str("channel", key).
-			Str("reason", reason).
-			Msg("subscriber deregistered")
 	}
+	b.metrics.SubscribersActive(sub.KindString()).Dec()
+	b.log.Debug().
+		Str("subscriber_id", sub.ID()).
+		Str("kind", sub.KindString()).
+		Str("channel", key).
+		Str("reason", reason).
+		Msg("subscriber deregistered")
 }
 
 func (b *Broadcaster) Ingest(ctx context.Context, txCh <-chan wal.Tx) error {
