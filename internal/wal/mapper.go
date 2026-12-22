@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -120,6 +121,10 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil {
 			return nil, fmt.Errorf("wal: OID %d: parse float %q: %w", oid, s, err)
+		}
+		// JSON has no such numbers; to_json sends them as strings too.
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return s, nil
 		}
 		return f, nil
 

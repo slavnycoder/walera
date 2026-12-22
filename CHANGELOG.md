@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missing from both the snapshot and the stream.
 - A transaction committed exactly at the start of a new replication slot
   could be missed.
+- `NaN` or `Infinity` in a `real` or `double precision` column emptied the
+  whole transaction's frame. They are now sent as strings, as in `to_json`.
 - Large frames no longer have to reach the client within 5 s as a whole.
 - An HTTP/2 (h2c) client that stopped reading could hold its connection slot
   indefinitely; its connection is now closed after 5 s.

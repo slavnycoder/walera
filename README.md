@@ -143,7 +143,8 @@ A `tx` frame:
   key. For `update` it is the new row; columns whose large (TOASTed) value
   did not change are left out. `delete` has no `data`.
 - Value types: `smallint`/`integer`/`real`/`double precision` become JSON
-  numbers, `boolean` becomes a boolean, `json`/`jsonb` are embedded as JSON,
+  numbers (but `"NaN"`, `"Infinity"` and `"-Infinity"` are strings),
+  `boolean` becomes a boolean, `json`/`jsonb` are embedded as JSON,
   timestamps become RFC 3339 UTC strings, `bytea` becomes base64, supported
   arrays become JSON arrays, and everything else (including `bigint` and
   `numeric`, to keep precision) is a string.

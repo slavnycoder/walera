@@ -40,6 +40,11 @@ func TestMapValue(t *testing.T) {
 		{name: "float4_pi", oid: OIDFloat4, raw: []byte("3.14"), want: 3.14},
 		{name: "float8_e", oid: OIDFloat8, raw: []byte("2.718281828"), want: 2.718281828},
 		{name: "float8_neg", oid: OIDFloat8, raw: []byte("-1.5"), want: -1.5},
+		{name: "float4_nan", oid: OIDFloat4, raw: []byte("NaN"), want: "NaN"},
+		{name: "float8_nan", oid: OIDFloat8, raw: []byte("NaN"), want: "NaN"},
+		{name: "float8_inf", oid: OIDFloat8, raw: []byte("Infinity"), want: "Infinity"},
+		{name: "float8_neg_inf", oid: OIDFloat8, raw: []byte("-Infinity"), want: "-Infinity"},
+		{name: "float8_array_nonfinite", oid: OIDFloat8Array, raw: []byte("{1.5,NaN,-Infinity}"), want: []any{1.5, "NaN", "-Infinity"}},
 
 		{name: "bool_true", oid: OIDBool, raw: []byte("t"), want: true},
 		{name: "bool_false", oid: OIDBool, raw: []byte("f"), want: false},
