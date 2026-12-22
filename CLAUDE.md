@@ -17,7 +17,8 @@ streams every TTL.
 User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 `docs/operations.md`, `docs/architecture.md`,
 `clients/js/client/README.md`. Keep them in sync with the code; user-visible
-changes also go into `CHANGELOG.md` under `## [Unreleased]`.
+changes also go into `CHANGELOG.md` under `## [Unreleased]`, those of the
+client into its own.
 
 ## Constraints
 
@@ -60,6 +61,7 @@ make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+
 go vet ./... && go vet -tags=integration ./...
 golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # golangci-lint v2.15.0
 make deps-check                                 # one-way internal/ import graph
+# the JavaScript client, Node.js 22.6+
 (cd clients/js/client && npm ci && npm run typecheck && npm test && npm run build)
 ```
 
