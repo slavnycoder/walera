@@ -35,9 +35,7 @@ func (m *Whitelist) Allowed(table, column string) bool {
 
 // SameTables reports whether both grants expose the same tables and columns.
 func (m *Whitelist) SameTables(o *Whitelist) bool {
-	return maps.EqualFunc(m.Tables, o.Tables, func(a, b map[string]struct{}) bool {
-		return maps.Equal(a, b)
-	})
+	return maps.EqualFunc(m.Tables, o.Tables, maps.Equal)
 }
 
 func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {

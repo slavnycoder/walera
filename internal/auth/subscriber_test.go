@@ -87,7 +87,6 @@ type subscriberTestOpts struct {
 	Channel    string
 	DefaultTTL time.Duration
 	Log        zerolog.Logger
-	NowFunc    func() time.Time
 	Backoffs   []time.Duration
 	Bearer     string
 	Forwarded  ForwardedAuth
@@ -121,10 +120,9 @@ func newTestSubscriber(t *testing.T, opts subscriberTestOpts) *Subscriber {
 			Forwarded:  opts.Forwarded,
 		},
 		SubscriberDeps{
-			Sub:     opts.Sub,
-			Client:  opts.Client,
-			Logger:  opts.Log,
-			NowFunc: opts.NowFunc,
+			Sub:    opts.Sub,
+			Client: opts.Client,
+			Logger: opts.Log,
 		},
 	)
 }
@@ -141,31 +139,6 @@ func makeMap(t *testing.T, cols ...string) *Whitelist {
 			"orders": colSet,
 		},
 		TTLSeconds: 60,
-	}
-}
-
-func TestSubscriber_NewInstallsInitialMap(t *testing.T) {
-	t.Parallel()
-
-	initial := makeMap(t, "id", "name")
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id", "name"}}))
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-
-	now := time.Unix(1700000000, 0)
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: initial,
-		NowFunc:    func() time.Time { return now },
-	})
-
-	if s.grant != initial {
-		t.Fatalf("grant: got %v; want %v", s.grant, initial)
-	}
-	if got := s.LastRefresh(); !got.Equal(now) {
-		t.Fatalf("LastRefresh: got %v; want %v", got, now)
 	}
 }
 

@@ -188,10 +188,7 @@ func Test03WhitelistFilter(t *testing.T) {
 			t.Fatalf("update: %v", err)
 		}
 
-		pn, ok := readTxWithin(t, evN, errN, 5*time.Second)
-		if !ok {
-			t.Fatalf("narrow subscriber received no update; stderr:\n%s", h.Binary.Stderr())
-		}
+		pn := decodeTxPayload(t, awaitEvent(t, evN, errN, "tx", 5*time.Second).Data)
 		if _, leaked := pn.Changes[0].Data["email"]; leaked {
 			t.Errorf("narrow subscriber saw non-whitelisted email: %v", pn.Changes[0].Data["email"])
 		}
@@ -199,10 +196,7 @@ func Test03WhitelistFilter(t *testing.T) {
 			t.Errorf("narrow subscriber missing whitelisted name: %+v", pn.Changes[0].Data)
 		}
 
-		pw, ok := readTxWithin(t, evW, errW, 5*time.Second)
-		if !ok {
-			t.Fatalf("wide subscriber received no update; stderr:\n%s", h.Binary.Stderr())
-		}
+		pw := decodeTxPayload(t, awaitEvent(t, evW, errW, "tx", 5*time.Second).Data)
 		if got := pw.Changes[0].Data["email"]; got != "secret@x" {
 			t.Errorf("wide subscriber email = %v, want secret@x", got)
 		}

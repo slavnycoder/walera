@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	mathrand "math/rand/v2"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -51,8 +50,6 @@ type SubscriberDeps struct {
 	Client *Client
 
 	Logger zerolog.Logger
-
-	NowFunc func() time.Time
 }
 
 func validateSubscriberDeps(deps SubscriberDeps) {
@@ -73,24 +70,17 @@ type Subscriber struct {
 	bearer string
 	fwd    ForwardedAuth
 
-	lastRefresh atomic.Int64
-
 	log zerolog.Logger
 
 	userID  string
 	channel string
 	ttl     time.Duration
 
-	now      func() time.Time
 	backoffs []time.Duration
 }
 
 func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 	validateSubscriberDeps(deps)
-	now := deps.NowFunc
-	if now == nil {
-		now = time.Now
-	}
 	backoffs := cfg.Backoffs
 	if backoffs == nil {
 		backoffs = defaultBackoffs
@@ -109,7 +99,7 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 	if userID == "" && cfg.InitialMap != nil {
 		userID = cfg.InitialMap.UserID
 	}
-	s := &Subscriber{
+	return &Subscriber{
 		Sub:      deps.Sub,
 		grant:    cfg.InitialMap,
 		client:   deps.Client,
@@ -119,18 +109,11 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 		userID:   userID,
 		channel:  cfg.Channel,
 		ttl:      ttl,
-		now:      now,
 		backoffs: backoffs,
 	}
-	s.lastRefresh.Store(now().UnixNano())
-	return s
 }
 
 func (s *Subscriber) ID() string { return s.Sub.ID() }
-
-func (s *Subscriber) LastRefresh() time.Time {
-	return time.Unix(0, s.lastRefresh.Load())
-}
 
 func (s *Subscriber) Filter(c wal.Change) (wal.Change, bool) { return s.grant.Filter(c) }
 
@@ -147,7 +130,6 @@ func (s *Subscriber) Recheck(fresh *Whitelist) bool {
 		s.Sub.Drop("grants_changed")
 		return false
 	}
-	s.lastRefresh.Store(s.now().UnixNano())
 	return true
 }
 
@@ -181,33 +163,6 @@ func (s *Subscriber) RefreshLoop(ctx context.Context) {
 	}
 }
 
-type attemptResult int
-
-const (
-	attemptOK          attemptResult = iota // grant confirmed
-	attemptDropped                          // subscriber dropped
-	attemptUnavailable                      // *ErrUnavailable (transient backend failure)
-	attemptFailed                           // other (non-revoked, non-unavailable) error
-)
-
-// applyFetched confirms the grant or drops; transient errors are left to the caller.
-func (s *Subscriber) applyFetched(fresh *Whitelist, err error) attemptResult {
-	if err == nil {
-		if s.Recheck(fresh) {
-			return attemptOK
-		}
-		return attemptDropped
-	}
-	if isRevokedErr(err) {
-		s.Sub.Drop("auth_revoked")
-		return attemptDropped
-	}
-	if _, isUnavailable := err.(*ErrUnavailable); !isUnavailable {
-		return attemptFailed
-	}
-	return attemptUnavailable
-}
-
 // tryRefresh re-opens the session with the client's credentials. Only
 // *ErrUnavailable is retried; every other outcome confirms the grant or drops.
 func (s *Subscriber) tryRefresh(ctx context.Context) {
@@ -219,13 +174,17 @@ func (s *Subscriber) tryRefresh(ctx context.Context) {
 		if err != nil {
 			s.logRefreshError(err, attempt)
 		}
-		switch s.applyFetched(fresh, err) {
-		case attemptOK, attemptDropped:
+		switch err.(type) {
+		case nil:
+			s.Recheck(fresh)
 			return
-		case attemptFailed:
+		case *ErrUnauthorized, *ErrForbidden, *ErrNotFound:
+			s.Sub.Drop("auth_revoked")
+			return
+		case *ErrUnavailable: // retried below
+		default:
 			s.Sub.Drop("auth_unavailable")
 			return
-		case attemptUnavailable:
 		}
 		if attempt == len(s.backoffs) {
 			s.Sub.Drop("auth_unavailable")
@@ -250,14 +209,6 @@ func tableFromChannel(channel string) string {
 		table = suffix
 	}
 	return table
-}
-
-func isRevokedErr(err error) bool {
-	switch err.(type) {
-	case *ErrUnauthorized, *ErrForbidden, *ErrNotFound:
-		return true
-	}
-	return false
 }
 
 func refreshResultLabel(err error) string {

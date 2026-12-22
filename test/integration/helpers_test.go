@@ -49,30 +49,6 @@ func assertAbsentInLogs(t *testing.T, h *Harness, needles ...string) {
 	}
 }
 
-// readTxWithin waits up to d for a tx event without failing the test when none
-// arrives (ok=false). Non-tx frames (heartbeats, initial_data) are skipped. A
-// client error is still fatal.
-func readTxWithin(t *testing.T, events <-chan SSEEvent, errCh <-chan error, d time.Duration) (txEventPayload, bool) {
-	t.Helper()
-	deadline := time.After(d)
-	for {
-		select {
-		case ev, ok := <-events:
-			if !ok {
-				return txEventPayload{}, false
-			}
-			if ev.Type != "tx" {
-				continue
-			}
-			return decodeTxPayload(t, ev.Data), true
-		case err := <-errCh:
-			t.Fatalf("client error while awaiting tx: %v", err)
-		case <-deadline:
-			return txEventPayload{}, false
-		}
-	}
-}
-
 func decodeTxPayload(t *testing.T, data []byte) txEventPayload {
 	t.Helper()
 	var p txEventPayload

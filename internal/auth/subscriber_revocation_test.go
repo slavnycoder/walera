@@ -95,38 +95,8 @@ func TestSubscriber_RefreshReplaysClientCredentials(t *testing.T) {
 	}
 }
 
-func TestSubscriber_RefreshDifferentUserRevokes(t *testing.T) {
-	t.Parallel()
-	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(permissionsBody(t, map[string][]string{"orders": {"id"}})) // user_id "user-1"
-	})
-	c := newSubTestClient(t, srv.srv.URL)
-	s := newTestSubscriber(t, subscriberTestOpts{
-		Client:     c,
-		InitialMap: makeMap(t, "id"),
-		UserID:     "someone-else",
-	})
-
-	s.tryRefresh(context.Background())
-
-	if got := s.Sub.Reason(); got != "auth_revoked" {
-		t.Fatalf("Sub.Reason = %q; want auth_revoked (refresh resolved to another user)", got)
-	}
-}
-
 func TestSubscriber_Recheck(t *testing.T) {
 	t.Parallel()
-	tables := func(m map[string][]string) map[string]map[string]struct{} {
-		out := map[string]map[string]struct{}{}
-		for name, cols := range m {
-			out[name] = map[string]struct{}{}
-			for _, c := range cols {
-				out[name][c] = struct{}{}
-			}
-		}
-		return out
-	}
 	for _, tc := range []struct {
 		name   string
 		user   string
@@ -140,6 +110,7 @@ func TestSubscriber_Recheck(t *testing.T) {
 		{"table_added", "user-1", map[string][]string{"orders": {"id", "email"}, "items": {"id"}}, "grants_changed"},
 		{"anchor_table_lost", "user-1", map[string][]string{"items": {"id"}}, "auth_revoked"},
 		{"other_user", "user-2", map[string][]string{"orders": {"id", "email"}}, "auth_revoked"},
+		{"other_user_and_columns", "user-2", map[string][]string{"orders": {"id"}}, "auth_revoked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,8 +119,12 @@ func TestSubscriber_Recheck(t *testing.T) {
 				Client:     newSubTestClient(t, srv.srv.URL),
 				InitialMap: makeMap(t, "id", "email"),
 			})
-			ok := s.Recheck(&Whitelist{UserID: tc.user, Tables: tables(tc.tables)})
-			if ok != (tc.want == "") {
+			fresh, err := ParseWhitelist(permissionsBody(t, tc.tables))
+			if err != nil {
+				t.Fatalf("ParseWhitelist: %v", err)
+			}
+			fresh.UserID = tc.user
+			if ok := s.Recheck(fresh); ok != (tc.want == "") {
 				t.Errorf("Recheck = %v; want %v", ok, tc.want == "")
 			}
 			if got := s.Sub.Reason(); got != tc.want {
