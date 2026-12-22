@@ -156,6 +156,10 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 		{"other_grant", func(w http.ResponseWriter) {
 			_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id"}}, 60))
 		}, http.StatusServiceUnavailable},
+		// The row was deleted while the stream was opening.
+		{"same_grant_no_snapshot", func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte(`{"user_id":"u1","tables":{"users":["id","name"]},"ttl_seconds":60,"initial_data":null}`))
+		}, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -88,14 +88,15 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	if clean := sub.Activate(sess.Filter); !clean && len(snapshot) > 0 {
 		// The root changed while the backend was reading it. Delivery is on
 		// now, so a second snapshot cannot be older than the stream.
-		snapshot = nil
-		fresh, next, err := h.fetchSession(ctx, cr, channel)
-		if err != nil {
+		var fresh *auth.Whitelist
+		if fresh, snapshot, err = h.fetchSession(ctx, cr, channel); err != nil {
 			h.writeAuthError(w, r, err)
 			return
 		}
-		if sess.Recheck(fresh) {
-			snapshot = next
+		// Without a snapshot the client would never learn of the missed change.
+		if !sess.Recheck(fresh) || snapshot == nil {
+			h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+			return
 		}
 	}
 	select {
