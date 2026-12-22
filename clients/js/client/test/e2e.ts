@@ -25,6 +25,7 @@ const stores = lists.map((list) => {
       list,
       state: status.state,
       reason: status.reason,
+      httpStatus: status.httpStatus,
       titles: [...tables.todo_lists.values()].map((row) => row.title),
       tasks: [...tables.tasks.values()].map((row) => row.title),
     });
@@ -32,9 +33,9 @@ const stores = lists.map((list) => {
   return store;
 });
 
-const input = createInterface({ input: process.stdin });
-input.on("line", async (txId) => {
-  await stores[0]!.synced(txId);
-  print({ synced: txId });
-});
-input.on("close", () => process.exit()); // the test is gone, even if it was killed
+createInterface({ input: process.stdin })
+  .on("line", async (txId) => {
+    await stores[0]!.synced(txId);
+    print({ synced: txId });
+  })
+  .on("close", () => process.exit()); // the test is gone, even if it was killed

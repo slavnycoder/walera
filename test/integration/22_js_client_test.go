@@ -3,11 +3,10 @@
 package integration
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"slices"
@@ -20,12 +19,9 @@ import (
 // jsState is one line of clients/js/client/test/e2e.ts: a store after a change,
 // or the confirmation of synced().
 type jsState struct {
-	List   string
-	State  string
-	Reason string
-	Titles []string
-	Tasks  []string
-	Synced string
+	List, State, Reason, Synced string
+	HTTPStatus                  int
+	Titles, Tasks               []string
 }
 
 // The published client against a real server, through everything that can
@@ -47,7 +43,7 @@ func Test22JSClient(t *testing.T) {
 
 	h := NewHarness(t)
 	grantLists(h.Auth)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// Two transactions: one with both lists would itself be a multi_root.
 	mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (1, 'one')")
@@ -70,39 +66,23 @@ func Test22JSClient(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { cancel(); _ = cmd.Wait() }()
 
-	lines := make(chan jsState, 1000)
-	defer func() {
-		cancel()
-		for range lines { // until the reader is done: it uses t, and Wait closes its pipe
-		}
-		_ = cmd.Wait()
-	}()
-	go func() {
-		defer close(lines)
-		for sc := bufio.NewScanner(stdout); sc.Scan(); {
-			var s jsState
-			if err := json.Unmarshal(sc.Bytes(), &s); err != nil {
-				t.Errorf("bad line %q: %v", sc.Text(), err)
-				return
-			}
-			lines <- s
-		}
-	}()
+	out := json.NewDecoder(stdout)
 	last := map[string]jsState{}
 	// await reads until every condition has held for the latest states at once.
+	// The context kills Node, which ends a blocked read.
 	await := func(what string, done func() bool) {
 		t.Helper()
-		for timeout := time.After(25 * time.Second); !done(); {
-			select {
-			case s, ok := <-lines:
-				if !ok {
-					t.Fatalf("%s: the client exited (test context: %v); last states: %+v; stderr:\n%s", what, ctx.Err(), last, stderr)
-				}
-				last[s.List+s.Synced] = s
-			case <-timeout:
-				t.Fatalf("%s: timed out; last states: %+v; stderr:\n%s", what, last, stderr)
+		for !done() {
+			var s jsState
+			if err := out.Decode(&s); err != nil {
+				ctxErr := ctx.Err() // before our own cancel
+				cancel()
+				_ = cmd.Wait() // for the complete stderr
+				t.Fatalf("%s: reading from the client: %v (test context: %v); last states: %+v; stderr:\n%s", what, err, ctxErr, last, stderr)
 			}
+			last[s.List+s.Synced] = s
 		}
 	}
 	shows := func(list, state string, titles, tasks []string) bool {
@@ -124,7 +104,7 @@ func Test22JSClient(t *testing.T) {
 	if err := conn.QueryRow(ctx, "UPDATE todo_lists SET title = 'renamed' WHERE id = 1 RETURNING pg_current_xact_id()::text").Scan(&txID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(stdin, fmt.Sprintln(txID)); err != nil {
+	if _, err := fmt.Fprintln(stdin, txID); err != nil {
 		t.Fatal(err)
 	}
 	await("synced", func() bool { return last[txID].Synced == txID })
@@ -132,7 +112,19 @@ func Test22JSClient(t *testing.T) {
 		t.Errorf("after synced(): %+v; want the change on screen", last["1"])
 	}
 	if got := h.Auth.OpenCount(); got != snapshots {
-		t.Errorf("synced() took %d snapshots; want the change from the stream", got-snapshots)
+		t.Errorf("synced() took %d snapshots; want the change from the stream (it falls back to a snapshot after 5 s, so the machine may be too slow)", got-snapshots)
+	}
+
+	// A task reaches the list through a transaction that touches the list too.
+	snapshots = h.Auth.OpenCount()
+	mustExec(ctx, t, h.PG, `UPDATE todo_lists SET title = title WHERE id = 1;
+		INSERT INTO tasks (id, todo_list_id, title) VALUES (8, 1, 'added')`)
+	await("inserted task", func() bool { return shows("1", "live", []string{"renamed"}, []string{"task", "added"}) })
+	mustExec(ctx, t, h.PG, `UPDATE todo_lists SET title = title WHERE id = 1;
+		DELETE FROM tasks WHERE id = 8`)
+	await("deleted task", func() bool { return shows("1", "live", []string{"renamed"}, []string{"task"}) })
+	if got := h.Auth.OpenCount(); got != snapshots {
+		t.Errorf("a task inserted and deleted took %d snapshots; want both from the stream", got-snapshots)
 	}
 
 	// Sent as one query, so both statements share a transaction.
@@ -154,4 +146,14 @@ func Test22JSClient(t *testing.T) {
 
 	h.Auth.Revoke("usr")
 	await("revoked", func() bool { return shows("1", "stopped", nil, nil) && shows("2", "stopped", nil, nil) })
+	for _, list := range []string{"1", "2"} {
+		if s := last[list]; s.Reason != "http_error" || s.HTTPStatus != http.StatusUnauthorized {
+			t.Errorf("revoked: %+v; want http_error with status 401", s)
+		}
+	}
+
+	_ = stdin.Close() // the program exits
+	if err := cmd.Wait(); err != nil || stderr.String() != "" {
+		t.Errorf("the client: %v; want a clean exit and nothing on stderr:\n%s", err, stderr)
+	}
 }
