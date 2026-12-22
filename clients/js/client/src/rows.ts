@@ -5,7 +5,7 @@ export interface TableOptions<R> {
   parse?: { [C in keyof R]?: (value: any) => R[C] };
 }
 
-export interface RawChange {
+interface RawChange {
   op: "insert" | "update" | "delete";
   table: string;
   pk: string;

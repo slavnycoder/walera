@@ -2,9 +2,6 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "types": [],
-    "allowImportingTsExtensions": false,
-    "rewriteRelativeImportExtensions": true,
-    "noEmit": false,
     "declaration": true,
     "rootDir": "src",
     "outDir": "dist"

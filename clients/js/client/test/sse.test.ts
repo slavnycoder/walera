@@ -53,3 +53,33 @@ test("abort ends the sequence, also between frames of one chunk", async () => {
   setTimeout(() => silent.abort(), 10);
   for await (const _ of readFrames(new ReadableStream(), silent.signal, () => {})) assert.fail();
 });
+
+test("nothing is yielded once the signal is aborted", async () => {
+  for await (const _ of readFrames(new ReadableStream(), AbortSignal.abort(), () => {})) assert.fail();
+
+  const abort = new AbortController();
+  const late = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode(":\n\n")); // resolves the pending read
+      abort.abort();
+    },
+  });
+  for await (const _ of readFrames(late, abort.signal, () => {})) assert.fail();
+});
+
+test("leaving the loop early releases the body", async () => {
+  let cancelled = false;
+  const open = new ReadableStream<Uint8Array>({
+    start: (c) => c.enqueue(new TextEncoder().encode(":\n\n")),
+    cancel: () => void (cancelled = true),
+  });
+  for await (const _ of readFrames(open, new AbortController().signal, () => {})) break;
+  assert.ok(cancelled);
+});
+
+test("onBytes is called once per chunk", async () => {
+  let calls = 0;
+  const chunks = [":\n", "\n:\n\n:", "\n\n"].map((text) => new TextEncoder().encode(text));
+  for await (const _ of readFrames(body(chunks), new AbortController().signal, () => calls++));
+  assert.equal(calls, 3);
+});
