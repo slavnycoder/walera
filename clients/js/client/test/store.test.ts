@@ -194,6 +194,7 @@ test("a listener may unsubscribe, refresh and close", async (t) => {
   await settle();
   const closed = store.getSnapshot();
   assert.equal(closed.tables.orders.get("42")!.title, "c");
+  assert.ok(server.last.signal.aborted, "the connection is closed");
   await settle();
   assert.equal(store.getSnapshot(), closed);
   assert.equal(seen.length, 4);
