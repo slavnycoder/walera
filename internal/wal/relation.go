@@ -42,6 +42,8 @@ func newRelationCache() *relationCache {
 }
 
 func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
+	// Rows that follow use the new layout, even when it is rejected below.
+	delete(c.m, msg.RelationID)
 
 	var pkCols []*pglogrepl.RelationMessageColumn
 	for _, col := range msg.Columns {

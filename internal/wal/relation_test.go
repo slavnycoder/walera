@@ -257,3 +257,36 @@ func TestRelationCacheGetMiss(t *testing.T) {
 		t.Errorf("expected nil info for unknown OID, got %v", info)
 	}
 }
+
+// A rejected layout must not leave the old one behind: rows decoded by the old
+// positions would put a hidden column's value under an allowed name.
+func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
+	t.Parallel()
+	type cols = []struct {
+		name     string
+		dataType uint32
+		isPK     bool
+	}
+	cache := newRelationCache()
+	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
+		{"id", OIDInt4, true}, {"title", OIDText, false}, {"secret", OIDText, false},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// REPLICA IDENTITY FULL flags every column as key; title is gone.
+	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
+		{"id", OIDInt4, true}, {"secret", OIDText, true},
+	})); err == nil {
+		t.Fatal("the new layout was accepted; want it rejected")
+	}
+
+	b := newTxBuilder()
+	b.HandleBegin(fakeBeginMsg(1, 0x100))
+	row := fakeTupleData([]fakeCol{textCol("1"), textCol("hidden")})
+	_ = b.HandleInsert(&pglogrepl.InsertMessage{RelationID: 600, Tuple: row}, cache)
+	_ = b.HandleUpdate(&pglogrepl.UpdateMessage{RelationID: 600, NewTuple: row}, cache)
+	_ = b.HandleDelete(&pglogrepl.DeleteMessage{RelationID: 600, OldTuple: row}, cache)
+	if tx := b.HandleCommit(fakeCommitMsg(0x100)); len(tx.Changes) != 0 {
+		t.Errorf("changes = %+v; want them skipped", tx.Changes)
+	}
+}
