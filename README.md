@@ -310,7 +310,7 @@ JavaScript client.
 make test                                       # unit tests with -race
 make testbin/cdc-sse && make test-integration   # end-to-end against PostgreSQL in Docker
 make lint                                       # golangci-lint
-(cd clients/js/client && npm ci && npm test)    # JavaScript client
+(cd clients/js && npm ci && npm run build && npm test)   # JavaScript packages
 ```
 
 ## License

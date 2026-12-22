@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "workspaces": ["client"],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm test --workspaces"
+  }
+}

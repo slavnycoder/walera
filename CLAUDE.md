@@ -61,8 +61,8 @@ make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+
 go vet ./... && go vet -tags=integration ./...
 golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # golangci-lint v2.15.0
 make deps-check                                 # one-way internal/ import graph
-# the JavaScript client, Node.js 22.6+
-(cd clients/js/client && npm ci && npm run typecheck && npm test && npm run build)
+# the JavaScript packages, Node.js 22.6+
+(cd clients/js && npm ci && npm run build && npm run typecheck && npm test)
 ```
 
 ## Conventions
