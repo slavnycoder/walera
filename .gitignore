@@ -30,3 +30,7 @@ coverage.html
 __pycache__/
 *.pyc
 *.pyo
+
+# JavaScript packages
+node_modules/
+clients/js/*/dist/

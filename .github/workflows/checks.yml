@@ -11,6 +11,7 @@
 #   - test-race         go test -race -timeout 5m ./... (unit tests; no integration)
 #   - deps-check        make deps-check
 #   - changelog-date-test  scripts/check-changelog-date_test.sh
+#   - js-client         types, tests and build of clients/js/client
 #
 # Relationship to existing workflows:
 #   - publish-image.yml multi-arch image push on `v*` tags; orthogonal.
@@ -166,3 +167,27 @@ jobs:
         # without this job failing. See
         # .github/workflows/release.yml (`Extract CHANGELOG section`).
         run: bash scripts/check-changelog-date_test.sh
+
+  js-client:
+    name: js-client
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: clients/js/client
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/js/client/package-lock.json
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm test
+
+      - run: npm run build

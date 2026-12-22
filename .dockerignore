@@ -10,6 +10,9 @@
 test/
 testbin/
 
+# JavaScript packages: not part of the server.
+clients/
+
 # Documentation — image stays minimal.
 *.md
 README.md
