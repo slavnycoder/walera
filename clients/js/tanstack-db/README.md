@@ -75,13 +75,19 @@ function OrderPage({ id }: { id: number }) {
 - Render the page as `<OrderPage key={id} id={id} />`, so that another `id`
   opens another order.
 - One source is one connection, whatever the number of collections. It opens
-  when a collection is first read and closes about a second after the last
-  reader has left and no write is pending. Creating a source during render is
+  when a collection is first read and closes within one to three seconds after
+  the last reader has left and no write is pending: TanStack DB also waits for
+  the browser to be idle. With `useLiveQuery`, creating a source during render is
   therefore safe.
+- With `useLiveSuspenseQuery`, create the source above the `<Suspense>` boundary,
+  never in the component that suspends: React drops its state on every retry, and
+  each retry would open another connection. TanStack DB keeps such a query for
+  five seconds, so the connection closes that much later.
 - `source.options(table)` returns ordinary collection options. Add others by
   spreading: `createCollection({ ...source.options("items"), onUpdate })`.
-- A longer `gcTime` keeps the stream open after the page is left. A user may
-  have [10 streams](https://github.com/slavnycoder/walera/tree/master/clients/js/client#good-to-know).
+- A longer `gcTime`, or `0`, which turns the cleanup off, keeps the stream open
+  after the page is left. A user may have
+  [10 streams](https://github.com/slavnycoder/walera/tree/master/clients/js/client#good-to-know).
 - Collections are keyed by the primary key as `parse` returns it, a number or a
   string: `items.update(7, …)`. With a `bigint`, or the `NaN` that `Number` makes
   of a uuid, the client keeps reconnecting with `handler_error`.
@@ -118,8 +124,10 @@ stays visible until that write settles.
 The option `onStatus` receives the client's
 [status](https://github.com/slavnycoder/walera/tree/master/clients/js/client#states):
 its `reason` and `httpStatus` say what went wrong, also for failed attempts before
-the first snapshot. `useLiveQuery` has the health of its collections under
-`health.sources`.
+the first snapshot. `useLiveQuery` has the health of the collections it queries
+under `health.sources`; over a derived live query the error is one level deeper
+(`health.sources[0].sources[0].error`), and `useLiveQuery(order.items)` has it at
+`health.error`. On such screens detect a refusal with `onStatus`.
 
 After a login open the page anew, for example by changing its `key`: a
 collection's `reload()` does not revive a live query that failed before its first
