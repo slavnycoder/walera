@@ -7,25 +7,23 @@ import { fakeTime, milk, order, plain, put, settle, setup, show } from "./helper
 async function screen(t: TestContext) {
   const base = setup(t);
   const { server, source, orders, items } = base;
-  let respond!: (txId: string | undefined) => void;
+  let respond!: (txId?: string) => void;
   let refuse!: (error: Error) => void;
+  const reply = new Promise<string | undefined>((resolve, reject) => {
+    respond = resolve;
+    refuse = reject;
+  });
   const addItem = createOptimisticAction<string>({
     onMutate: (title) => {
       items.insert({ id: -1, order_id: 1, title });
       orders.update(1, (draft) => void draft.count++);
     },
-    mutationFn: async () => {
-      const txId = await new Promise<string | undefined>((resolve, reject) => {
-        respond = resolve;
-        refuse = reject;
-      });
-      await source.synced(txId);
-    },
+    mutationFn: async () => source.synced(await reply),
   });
   show(orders);
   show(items);
   await server.live({ orders: [order], items: [milk] });
-  return { ...base, addItem, respond: (txId?: string) => respond(txId), refuse: (error: Error) => refuse(error) };
+  return { ...base, addItem, respond, refuse };
 }
 
 const eggs = { id: 8, order_id: 1, title: "Eggs" };

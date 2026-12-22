@@ -17,7 +17,7 @@ export const milk = { id: 7, order_id: 1, title: "Milk" };
 export const put = (op: string, table: string, data: { id: unknown; [column: string]: unknown }) => ({ op, table, pk: String(data.id), data });
 export const remove = (table: string, id: number) => ({ op: "delete", table, pk: String(id) });
 
-export function setup(t: TestContext) {
+export function setup(t: TestContext, onStatus?: (status: Status) => void) {
   const server = fakeServer();
   const statuses: Status[] = [];
   const source = createSource<Tables>({
@@ -26,7 +26,10 @@ export function setup(t: TestContext) {
     pk: 1,
     fetch: server.fetch,
     tables: { orders: { parse: { id: Number } }, items: { parse: { id: Number, order_id: Number } } },
-    onStatus: (status) => statuses.push(status),
+    onStatus(status) {
+      statuses.push(status);
+      return onStatus?.(status);
+    },
   });
   const orders = createCollection(source.options("orders"));
   const items = createCollection(source.options("items"));

@@ -26,6 +26,7 @@ type Message = Parameters<SyncParams["write"]>[0];
 interface Run {
   table: string;
   params: SyncParams;
+  filled?: boolean; // took a snapshot
 }
 
 /** `commit` and `markReady` rethrow what the application's code throws: a listener, or `compare` while rows are applied. */
@@ -38,7 +39,8 @@ function guard(call: () => void): void {
 }
 
 /** Throws only for a row the collection does not take; it then keeps what it had. */
-function deliver({ params }: Run, messages: Message[], snapshot: boolean): void {
+function deliver(run: Run, messages: Message[], snapshot: boolean): void {
+  const { params } = run;
   params.begin({ snapshot });
   try {
     for (const message of messages) params.write(message);
@@ -49,7 +51,9 @@ function deliver({ params }: Run, messages: Message[], snapshot: boolean): void 
     throw error;
   }
   guard(() => params.commit());
-  if (snapshot) guard(() => params.markReady());
+  if (!snapshot) return;
+  run.filled = true;
+  guard(() => params.markReady());
 }
 
 /** One Walera connection that feeds a collection per table. */
@@ -94,28 +98,22 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
     return { type: old ? "update" : "insert", value };
   }
 
-  function forget(): void {
-    rows = undefined;
-    outage = undefined;
-  }
-
   function close(): void {
     connection?.close();
     connection = undefined;
-    forget();
+    rows = undefined;
+    outage = undefined;
   }
 
   /** Clears what the user may no longer see, then fails every collection. */
   function stop(error: Error): void {
     const stopped = [...runs];
-    const filled = rows !== undefined;
-    forget();
-    // Without rows there may be a reload under way, and an empty snapshot would complete it.
-    if (filled) {
-      for (const { params } of stopped) {
-        params.begin({ snapshot: true });
-        guard(() => params.commit());
-      }
+    rows = undefined;
+    outage = undefined;
+    for (const { params, filled } of stopped) {
+      if (!filled) continue; // an empty snapshot would complete a reload under way
+      params.begin({ snapshot: true });
+      guard(() => params.commit());
     }
     for (const { params } of stopped) params.fail(error);
   }

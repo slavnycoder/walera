@@ -55,5 +55,5 @@ test("a component gets one connection and never half a transaction", async (t) =
 
   root.unmount();
   const { signal } = server.last;
-  if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve));
+  await new Promise((resolve) => signal.addEventListener("abort", resolve));
 });
