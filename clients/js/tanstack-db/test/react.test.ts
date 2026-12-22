@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCollection, eq } from "@tanstack/db";
 import { Window } from "happy-dom";
-import { createSource } from "../src/index.ts";
-import { fakeServer, milk, order, put, settle, type Tables } from "./helpers.ts";
+import { fakeServer, milk, order, put, settle, sourceOf, type Tables } from "./helpers.ts";
 
 const window = new Window();
 Object.assign(globalThis, { window, document: window.document });
@@ -17,13 +16,7 @@ test("a component gets one connection and never half a transaction", async (t) =
   const renders: string[] = [];
 
   function openOrder() {
-    const source = createSource<Tables>({
-      url: "https://live.test",
-      table: "orders",
-      pk: 1,
-      fetch: server.fetch,
-      tables: { orders: {}, items: {} },
-    });
+    const source = sourceOf<Tables>(server, "orders", { orders: {}, items: {} });
     return { orders: createCollection(source.options("orders")), items: createCollection(source.options("items")) };
   }
 

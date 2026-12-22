@@ -58,12 +58,13 @@ function deliver(run: Run, messages: Message[], snapshot: boolean): void {
 
 /** One Walera connection that feeds a collection per table. */
 export function createSource<T extends { [K in keyof T]: object }>(options: SourceOptions<T>): Source<T> {
+  const untyped = options as unknown as SourceOptions<Record<string, Row>>;
   const runs = new Set<Run>();
   let connection: Connection | undefined;
   let rows: Record<string, Map<string, Row>> | undefined; // by the key as text; set by the first snapshot
   let outage: Error | undefined;
 
-  const keyColumn = (table: string): string => options.tables[table as keyof T].key ?? "id";
+  const keyColumn = (table: string): string => untyped.tables[table]!.key ?? "id";
 
   const inserts = (table: string): Message[] =>
     [...rows![table]!.values()].map((value) => ({ type: "insert", value }));
@@ -98,42 +99,31 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
     return { type: old ? "update" : "insert", value };
   }
 
-  function close(): void {
-    connection?.close();
-    connection = undefined;
-    rows = undefined;
-    outage = undefined;
-  }
-
   /** Clears what the user may no longer see, then fails every collection. */
   function stop(error: Error): void {
     const stopped = [...runs];
-    rows = undefined;
-    outage = undefined;
-    for (const { params, filled } of stopped) {
-      if (!filled) continue; // an empty snapshot would complete a reload under way
-      params.begin({ snapshot: true });
-      guard(() => params.commit());
+    rows = outage = undefined;
+    // All are cleared before the first fails: its listener may reload(), which ends these runs.
+    for (const run of stopped) {
+      if (run.filled) deliver(run, [], true); // an empty snapshot would complete a reload under way
     }
     for (const { params } of stopped) params.fail(error);
   }
 
   function open(): void {
-    connection = connect<T>({
-      ...options,
+    connection = connect<Record<string, Row>>({
+      ...untyped,
       onSnapshot(tables) {
-        rows = tables as unknown as typeof rows;
+        rows = tables;
         deliverAll(inserts, true);
       },
       onTx({ changes }) {
-        const messages = new Map<string, Message[]>();
+        const messages: Record<string, Message[]> = Object.create(null); // not {}: a table may be called "constructor"
         for (const change of changes) {
-          const message = apply(change.table, change.key, change.op === "delete" ? undefined : (change.data as Row));
-          if (!message) continue;
-          if (!messages.has(change.table)) messages.set(change.table, []);
-          messages.get(change.table)!.push(message);
+          const message = apply(change.table, change.key, change.op === "delete" ? undefined : change.data);
+          if (message) (messages[change.table] ??= []).push(message);
         }
-        deliverAll((table) => messages.get(table), false);
+        deliverAll((table) => messages[table], false);
       },
       onStatus(status) {
         const { state, reason } = status;
@@ -165,7 +155,9 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
       runs.delete(run);
       // Not at once: reload() cleans up and starts again.
       queueMicrotask(() => {
-        if (runs.size === 0) close();
+        if (runs.size > 0) return;
+        connection?.close();
+        connection = rows = outage = undefined;
       });
     };
   }

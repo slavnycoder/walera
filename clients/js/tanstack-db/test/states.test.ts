@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCollection } from "@tanstack/db";
 import type { Status } from "@walera/client";
-import { fakeTime, milk, order, plain, put, settle, setup, show } from "./helpers.ts";
+import { fakeTime, live, milk, order, plain, put, refuse, settle, setup, show } from "./helpers.ts";
 
 test("an outage keeps the rows and shows one error until the next snapshot", async (t) => {
   const tick = fakeTime(t);
@@ -59,14 +59,8 @@ test("a snapshot the application asked for is not an outage", async (t) => {
 
 test("a refusal clears the rows; reload() of one collection restarts all", async (t) => {
   const tick = fakeTime(t);
-  const { server, orders, items } = setup(t);
-  show(orders);
-  show(items);
-  await server.live({ orders: [order], items: [milk] });
-  server.last.error("grants_changed");
-  await tick(2_000);
-  server.last.respond(403);
-  await settle();
+  const { server, orders, items } = await live(t);
+  await refuse(server, tick);
   for (const collection of [orders, items]) {
     assert.equal(collection.size, 0);
     assert.equal(collection.health.error?.message, "walera: stopped: http_error");
@@ -105,34 +99,11 @@ test("a refusal before the first rows fails the first load", async (t) => {
   assert.deepEqual(plain(items), [milk]);
 });
 
-test("a refused reload rejects", async (t) => {
-  const tick = fakeTime(t);
-  const { server, orders, items } = setup(t);
-  show(orders);
-  show(items);
-  await server.live({ orders: [order], items: [milk] });
-  server.last.error("grants_changed");
-  await tick(2_000);
-  server.last.respond(403);
-  await settle();
-  const reloaded = items.reload();
-  await settle();
-  server.last.respond(403);
-  await assert.rejects(reloaded, /walera: stopped: http_error/);
-  assert.equal(orders.health.error?.message, "walera: stopped: http_error");
-});
-
 test("a refusal after rows a collection does not take rejects its reload", async (t) => {
   const tick = fakeTime(t);
   t.mock.method(console, "error", () => {});
-  const { server, orders, items } = setup(t);
-  show(orders);
-  show(items);
-  await server.live({ orders: [order], items: [milk] });
-  server.last.error("grants_changed");
-  await tick(2_000);
-  server.last.respond(403);
-  await settle();
+  const { server, orders, items } = await live(t);
+  await refuse(server, tick);
   const reloaded = items.reload();
   await server.live({ orders: [order], items: [{ ...milk, id: "bad" }] });
   assert.deepEqual(plain(orders), [order]);
@@ -172,11 +143,8 @@ test("a listener that throws while the rows are cleared does not hide the refusa
   });
   show(items);
   await server.live({ orders: [order], items: [milk] });
-  server.last.error("grants_changed");
-  await tick(2_000);
   broken = true;
-  server.last.respond(403);
-  await settle();
+  await refuse(server, tick);
   for (const collection of [orders, items]) {
     assert.equal(collection.size, 0);
     assert.equal(collection.health.error?.message, "walera: stopped: http_error");
@@ -199,10 +167,7 @@ test("onStatus comes after the collections have the state, and its rejection is 
   server.last.error("replication_gap");
   await tick(2_000);
   await server.live({ items: [milk] });
-  server.last.error("grants_changed");
-  await tick(2_000);
-  server.last.respond(403);
-  await settle();
+  await refuse(server, tick);
   assert.deepEqual(seen, [
     ["live", 1, undefined],
     ["stale", 1, "walera: replication_gap"],

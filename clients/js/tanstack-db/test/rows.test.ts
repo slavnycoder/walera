@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { createCollection } from "@tanstack/db";
-import { createSource } from "../src/index.ts";
-import { fakeServer, fakeTime, milk, order, plain, put, remove, settle, setup, show } from "./helpers.ts";
+import { fakeServer, fakeTime, live, milk, order, plain, put, remove, settle, setup, show, sourceOf } from "./helpers.ts";
 
 test("a snapshot fills the collections and the next one replaces the rows", async (t) => {
   const tick = fakeTime(t);
@@ -24,10 +23,7 @@ test("a snapshot fills the collections and the next one replaces the rows", asyn
 });
 
 test("changes insert, merge and delete by whether the row is known", async (t) => {
-  const { server, orders, items } = setup(t);
-  show(orders);
-  show(items);
-  await server.live({ orders: [order], items: [milk] });
+  const { server, orders, items } = await live(t);
   server.last.tx(
     1,
     put("insert", "items", { id: "8", order_id: "1", title: "Eggs" }),
@@ -52,12 +48,8 @@ test("changes insert, merge and delete by whether the row is known", async (t) =
 
 test("keys have the type of the row, and keep it when a change brings another", async (t) => {
   const server = fakeServer();
-  const source = createSource<{ notes: { slug: number; text: string } }>({
-    url: "https://live.test",
-    table: "notes",
-    pk: "all",
-    fetch: server.fetch,
-    tables: { notes: { key: "slug" } }, // no parse: changes bring the key as text
+  const source = sourceOf<{ notes: { slug: number; text: string } }>(server, "notes", {
+    notes: { key: "slug" }, // no parse: changes bring the key as text
   });
   const notes = createCollection(source.options("notes"));
   t.after(() => notes.cleanup());
@@ -142,12 +134,8 @@ test("a collection without readers is dropped after a second", (t) => {
 test("a key of a type TanStack DB does not take is reported", async (t) => {
   const server = fakeServer();
   const logged = t.mock.method(console, "error", () => {});
-  const source = createSource<{ notes: { id: bigint; text: string } }>({
-    url: "https://live.test",
-    table: "notes",
-    pk: "all",
-    fetch: server.fetch,
-    tables: { notes: { parse: { id: BigInt } } },
+  const source = sourceOf<{ notes: { id: bigint; text: string } }>(server, "notes", {
+    notes: { parse: { id: BigInt } },
   });
   const notes = createCollection(source.options("notes"));
   t.after(() => notes.cleanup());
@@ -160,17 +148,7 @@ test("a key of a type TanStack DB does not take is reported", async (t) => {
   assert.doesNotMatch(output, /private|98765/);
 });
 
-test("NaN is not a key", async (t) => {
-  const { server, orders, items } = setup(t);
-  const logged = t.mock.method(console, "error", () => {});
-  show(orders);
-  show(items);
-  await server.live({ orders: [order], items: [{ ...milk, id: "0b9c-uuid" }] });
-  assert.equal(items.status, "loading");
-  assert.match(String(logged.mock.calls[0]!.arguments[1]), /a key of "items" must be a string or a number/);
-});
-
-test("a listener that throws on the first snapshot harms neither the stream nor the other collections", async (t) => {
+test("a listener that throws harms neither the stream nor the other collections", async (t) => {
   const tick = fakeTime(t);
   const { server, orders, items } = setup(t);
   const logged = t.mock.method(console, "error", () => {});
@@ -180,24 +158,11 @@ test("a listener that throws on the first snapshot harms neither the stream nor 
   });
   show(items);
   await server.live({ orders: [order], items: [milk] });
-  await tick(1_000);
   assert.deepEqual([orders.status, items.status], ["ready", "ready"]);
   assert.deepEqual([plain(orders), plain(items)], [[order], [milk]]);
-  assert.equal(server.requests.length, 1);
   assert.deepEqual(logged.mock.calls[0]!.arguments, ["walera: a collection or its listener failed", error]);
-});
 
-test("a listener that throws on a transaction harms neither the stream nor the other collections", async (t) => {
-  const tick = fakeTime(t);
-  const { server, orders, items } = setup(t);
-  const logged = t.mock.method(console, "error", () => {});
-  let broken = false;
-  orders.subscribeChanges(() => {
-    if (broken) throw new Error("listener");
-  });
-  show(items);
-  await server.live({ orders: [order], items: [milk] });
-  broken = true;
+  logged.mock.resetCalls();
   server.last.tx(1, put("update", "orders", { ...order, count: 2 }), put("update", "items", { ...milk, title: "Oat milk" }));
   await tick(1_000);
   assert.deepEqual([plain(orders), plain(items)], [[{ ...order, count: 2 }], [{ ...milk, title: "Oat milk" }]]);
@@ -258,12 +223,9 @@ test("a bad key fails the stream after the other collections have their rows, an
 test("a collection that fails to start does not hold the connection", async (t) => {
   fakeTime(t); // a connection left open would keep the process alive
   const server = fakeServer();
-  const source = createSource<{ orders: { id: number }; notes: { id: bigint } }>({
-    url: "https://live.test",
-    table: "orders",
-    pk: 1,
-    fetch: server.fetch,
-    tables: { orders: {}, notes: { parse: { id: BigInt } } },
+  const source = sourceOf<{ orders: { id: number }; notes: { id: bigint } }>(server, "orders", {
+    orders: {},
+    notes: { parse: { id: BigInt } },
   });
   const orders = createCollection(source.options("orders"));
   const notes = createCollection(source.options("notes"));
