@@ -43,10 +43,6 @@ type SubscriberConfig struct {
 	StartLSN pglogrepl.LSN
 }
 
-type SubscriberDeps struct {
-	Parent context.Context
-}
-
 type Subscriber struct {
 	id       string
 	kind     Kind
@@ -68,7 +64,7 @@ type Subscriber struct {
 	filter Filter // written once, before state becomes stateLive
 }
 
-func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
+func NewSubscriber(cfg SubscriberConfig) *Subscriber {
 	id := cfg.ID
 	if id == "" {
 		var buf [16]byte
@@ -77,11 +73,7 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 		}
 		id = hex.EncodeToString(buf[:])
 	}
-	parent := deps.Parent
-	if parent == nil {
-		parent = context.Background()
-	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Subscriber{
 		id:       id,
 		kind:     cfg.Kind,

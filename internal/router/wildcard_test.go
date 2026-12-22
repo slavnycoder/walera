@@ -1,7 +1,6 @@
 package router
 
 import (
-	"context"
 	"testing"
 )
 
@@ -13,7 +12,6 @@ func newWildcardTestSubscriber(id string) *Subscriber {
 			Schema: "public",
 			Table:  "users",
 		},
-		SubscriberDeps{Parent: context.Background()},
 	)
 }
 

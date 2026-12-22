@@ -121,7 +121,6 @@ func newRecordedExactSubWithPK(schema, table, pk string, startLSN pglogrepl.LSN,
 			PK:       pk,
 			StartLSN: startLSN,
 		},
-		SubscriberDeps{Parent: context.Background()},
 	)
 	s.Activate(allowAll)
 	rec := &recordedSub{sub: s, limit: limit}
@@ -140,7 +139,6 @@ func newRecordedWildcardSubWithCap(schema, table string, startLSN pglogrepl.LSN,
 			Table:    table,
 			StartLSN: startLSN,
 		},
-		SubscriberDeps{Parent: context.Background()},
 	)
 	s.Activate(allowAll)
 	rec := &recordedSub{sub: s, limit: limit}
@@ -771,7 +769,7 @@ func TestRouteTxFilterPartialKept(t *testing.T) {
 func TestRouteTx_PendingStoresNothing(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42"}, SubscriberDeps{})
+	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42"})
 	sub.WireSendFunc(func([]byte) bool { t.Error("frame sent before the grant"); return true })
 	b.Register(sub)
 
@@ -792,7 +790,7 @@ func TestRouteTx_PendingStoresNothing(t *testing.T) {
 func TestRouteTx_PendingIgnoresOldTx(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x300}, SubscriberDeps{})
+	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x300})
 	b.Register(sub)
 	b.routeTx(mkTx(pglogrepl.LSN(0x300), 3, mkChange(wal.OpUpdate, "public", "users", "42")))
 	if !sub.Activate(allowAll) {

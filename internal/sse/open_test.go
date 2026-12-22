@@ -186,12 +186,15 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 	}
 }
 
-// blockBackend holds every answer until the test ends.
-func blockBackend(t *testing.T, kit *testHandlerKit) {
+// blockBackend runs onCall for a request, then holds the answer until the test ends.
+func blockBackend(t *testing.T, kit *testHandlerKit, onCall func()) {
 	t.Helper()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	kit.backend.SetResp(func(http.ResponseWriter, *http.Request) { <-release })
+	kit.backend.SetResp(func(http.ResponseWriter, *http.Request) {
+		onCall()
+		<-release
+	})
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -207,15 +210,9 @@ func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	bc, _ := routeThrough(t, kit)
-	blockBackend(t, kit)
+	blockBackend(t, kit, func() { bc.DropAll("replication_gap") })
 	srv := newTestServer(t, kit.h)
 
-	go func() {
-		for kit.backend.hits.Load() == 0 {
-			time.Sleep(2 * time.Millisecond)
-		}
-		bc.DropAll("replication_gap")
-	}()
 	start := time.Now()
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
 	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "5" {
@@ -228,29 +225,24 @@ func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 
 func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1})
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1})
 	bc, _ := routeThrough(t, kit)
-	blockBackend(t, kit)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	blockBackend(t, kit, func() {
+		if bc.ExactLen() != 1 {
+			t.Error("not registered while the backend is working")
+		}
+		cancel()
+	})
 	srv := newTestServer(t, kit.h)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(ctx)
-		if resp, err := http.DefaultClient.Do(req); err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	waitFor(t, "backend call", func() bool { return kit.backend.hits.Load() == 1 })
-	if bc.ExactLen() != 1 {
-		t.Error("not registered while the backend is working")
+	if resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(ctx)); err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("status = %d; want the client gone before any answer", resp.StatusCode)
 	}
-	cancel()
-	<-done
 	waitFor(t, "deregistration", func() bool { return bc.ExactLen() == 0 })
 	waitFor(t, "global slot", kit.limits.AcquireGlobal)
-	kit.limits.ReleaseGlobal()
 }
 
 func TestOpen_NoCredentials_NeverRegistered(t *testing.T) {
@@ -287,5 +279,23 @@ func TestOpen_GrantFiltersColumns(t *testing.T) {
 	body := readUntilContains(t, resp.Body, "}]}\n\n") // the whole tx frame
 	if !strings.Contains(body, `"visible"`) || strings.Contains(body, "password") || strings.Contains(body, "hidden") {
 		t.Errorf("body = %q; want the name and no password", body)
+	}
+}
+
+// The grant lives as long as the stream; the raw snapshot must not.
+func TestFetchSession_DetachesSnapshot(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil, nil)
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { writeSession(w, "x") })
+
+	grant, snapshot, err := kit.h.fetchSession(context.Background(), credentials{bearer: "valid"}, "users:42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.InitialData != nil {
+		t.Error("grant still holds the raw snapshot")
+	}
+	if want := "event: initial_data\ndata: {\"users\":[{\"id\":\"42\",\"name\":\"x\"}]}\n\n"; string(snapshot) != want {
+		t.Errorf("snapshot = %q; want %q", snapshot, want)
 	}
 }

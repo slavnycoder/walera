@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -33,7 +32,6 @@ func validSubscriberDeps(t *testing.T) SubscriberDeps {
 			Table:  "orders",
 			PK:     "1",
 		},
-		router.SubscriberDeps{Parent: context.Background()},
 	)
 
 	c := New(Config{

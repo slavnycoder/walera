@@ -13,9 +13,7 @@ import (
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
-	"github.com/rs/zerolog"
 
-	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
 )
 
@@ -224,8 +222,7 @@ func TestStream_NoFramesAfterRevokeErrorFrame(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"},
-		router.SubscriberDeps{Parent: context.Background()})
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
 	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
@@ -324,12 +321,7 @@ func TestStream_OpenAfterBroadcasterShutdown_Gets503(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	validMapBackend(kit.backend)
-	bc := router.New(kit.h.routerCfg, router.Deps{
-		Logger:  zerolog.Nop(),
-		Metrics: metrics.New(),
-		Encoder: kit.h.enc,
-	})
-	kit.h.bc = bc
+	bc, _ := routeThrough(t, kit)
 	srv := newTestServer(t, kit.h)
 
 	bc.Shutdown()
@@ -350,8 +342,7 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"},
-		router.SubscriberDeps{Parent: context.Background()})
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
 	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
@@ -394,25 +385,15 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	<-done
 }
 
-// shutdownBroadcaster mimics a closed router.Broadcaster: Register drops the
-// late registrant with "shutdown".
-type shutdownBroadcaster struct{ fakeBroadcaster }
-
-func (s *shutdownBroadcaster) Register(sub *router.Subscriber) {
-	s.fakeBroadcaster.Register(sub)
-	sub.Drop("shutdown")
-}
-
 // A shutdown too late to be answered with 503 still ends the stream with an
 // explicit frame, not a bare disconnect.
-func TestStream_LateRegistrantGetsShutdownFrame(t *testing.T) {
+func TestStream_LateShutdownGetsShutdownFrame(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
-	kit.h.bc = &shutdownBroadcaster{}
 	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"},
-		router.SubscriberDeps{Parent: context.Background()})
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
+	sub.Drop("shutdown")
 	runTestStream(kit, gw, r, sub)
 
 	body := gw.String()
@@ -428,8 +409,7 @@ func TestStream_LateRegistrantGetsShutdownFrame(t *testing.T) {
 func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"},
-		router.SubscriberDeps{Parent: context.Background()})
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
 	ctx, cancel := context.WithCancel(context.Background())
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil).WithContext(ctx)
 	done := make(chan struct{})

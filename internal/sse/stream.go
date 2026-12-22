@@ -42,9 +42,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 
-	// Not tied to the request context: Done fires only through Drop, so a
-	// reason is always set.
-	sub := router.NewSubscriber(sc, router.SubscriberDeps{})
+	sub := router.NewSubscriber(sc)
 	queue := h.wireQueue(sub)
 	h.bc.Register(sub)
 	defer func() {
@@ -55,8 +53,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	// A dropped subscriber must not wait for a slow backend.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stop := context.AfterFunc(sub.Context(), cancel)
-	defer stop()
+	context.AfterFunc(sub.Context(), cancel)
 
 	grant, snapshot, err := h.fetchSession(ctx, cr, channel)
 	if err != nil {
@@ -76,7 +73,6 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	sess := auth.NewSubscriber(
 		auth.SubscriberConfig{
 			InitialMap: grant,
-			UserID:     grant.UserID,
 			Channel:    channel,
 			DefaultTTL: time.Duration(h.authCfg.DefaultTTLSeconds) * time.Second,
 			Bearer:     cr.bearer,
@@ -99,11 +95,9 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 			return
 		}
 	}
-	select {
-	case <-sub.Done():
+	if sub.Context().Err() != nil {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
-	default:
 	}
 
 	go sess.RefreshLoop(ctx)
@@ -179,8 +173,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 	// Queued frames are discarded on drop: after a revoke they carry the old grant.
 	finish := func() {
 		switch reason = sub.Reason(); reason {
-		case "", "client_closed":
-			reason = "client_closed"
+		case "client_closed": // nobody is left to tell
 		case "shutdown":
 			_ = write(h.enc.EncodeShutdown())
 		default:

@@ -1,7 +1,6 @@
 package router
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -120,8 +119,6 @@ func TestIndexConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(G)
 
-	ctx := context.Background()
-
 	for g := 0; g < G; g++ {
 		g := g
 		go func() {
@@ -136,7 +133,6 @@ func TestIndexConcurrent(t *testing.T) {
 						Table:  "users",
 						PK:     fmt.Sprintf("%d", g*N+i),
 					},
-					SubscriberDeps{Parent: ctx},
 				)
 				idx.Add(key, sub)
 				if got := idx.Lookup(key); len(got) != 1 || got[0] != sub {

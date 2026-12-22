@@ -1455,60 +1455,47 @@ func TestHandler_RawWireBytes(t *testing.T) {
 	_, _ = io.Copy(io.Discard, br)
 }
 
-// The request must not keep a second copy of the credentials refresh replays.
-func TestReadCredentials_ScrubsCredentialsFromRequest(t *testing.T) {
+// The request must not keep a second copy of the credentials refresh replays,
+// even when it is rejected.
+func TestReadCredentials_ScrubsRequest(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.h.authClient = auth.New(auth.Config{
-		BackendURL:       kit.backend.srv.URL,
-		OpenTimeout:      2 * time.Second,
-		ForwardedCookies: []string{"session"},
-		ForwardedHeaders: []string{"X-Api-Key"},
-	}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
+	for _, tc := range []struct {
+		name, requestID string
+		ok              bool
+	}{
+		{"accepted", "", true},
+		{"bad_request_id", "bad id with spaces", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, nil, nil)
+			kit.h.authClient = auth.New(auth.Config{
+				BackendURL:       kit.backend.srv.URL,
+				OpenTimeout:      2 * time.Second,
+				ForwardedCookies: []string{"session"},
+				ForwardedHeaders: []string{"X-Api-Key"},
+			}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
 
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Authorization", "Bearer valid")
-	r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})
-	r.Header.Set("X-Api-Key", "key-123")
-	cr, ok := kit.h.readCredentials(httptest.NewRecorder(), r)
-	if !ok {
-		t.Fatal("readCredentials = false; want true")
-	}
-	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key"} {
-		if v := r.Header.Get(name); v != "" {
-			t.Errorf("request %s = %q; want scrubbed", name, v)
-		}
-	}
-	if cr.bearer != "valid" || cr.fwd.Headers.Get("X-Api-Key") != "key-123" || len(cr.fwd.Cookies) != 1 {
-		t.Errorf("credentials lost: bearer=%q fwd=%+v", cr.bearer, cr.fwd)
-	}
-}
-
-// Early rejections (bad X-Request-ID) must scrub credentials too.
-func TestReadCredentials_ScrubsCredentialsOnEarlyReject(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.h.authClient = auth.New(auth.Config{
-		BackendURL:       kit.backend.srv.URL,
-		OpenTimeout:      2 * time.Second,
-		ForwardedCookies: []string{"session"},
-		ForwardedHeaders: []string{"X-Api-Key"},
-	}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
-
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Authorization", "Bearer valid")
-	r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})
-	r.Header.Set("X-Api-Key", "key-123")
-	r.Header.Set("X-Request-ID", "bad id with spaces")
-	if _, ok := kit.h.readCredentials(httptest.NewRecorder(), r); ok {
-		t.Fatal("readCredentials = true; want rejection for invalid X-Request-ID")
-	}
-	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key"} {
-		if v := r.Header.Get(name); v != "" {
-			t.Errorf("request %s = %q after early reject; want scrubbed", name, v)
-		}
-	}
-	if kit.backend.hits.Load() != 0 {
-		t.Errorf("backend hits = %d; want 0 (rejected before OpenSession)", kit.backend.hits.Load())
+			r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
+			r.Header.Set("Authorization", "Bearer valid")
+			r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})
+			r.Header.Set("X-Api-Key", "key-123")
+			r.Header.Set("X-Request-ID", tc.requestID)
+			cr, ok := kit.h.readCredentials(httptest.NewRecorder(), r)
+			if ok != tc.ok {
+				t.Fatalf("readCredentials = %v; want %v", ok, tc.ok)
+			}
+			for _, name := range []string{"Authorization", "Cookie", "X-Api-Key"} {
+				if v := r.Header.Get(name); v != "" {
+					t.Errorf("request %s = %q; want scrubbed", name, v)
+				}
+			}
+			if ok && (cr.bearer != "valid" || cr.fwd.Headers.Get("X-Api-Key") != "key-123" || len(cr.fwd.Cookies) != 1) {
+				t.Errorf("credentials lost: bearer=%q fwd=%+v", cr.bearer, cr.fwd)
+			}
+			if got := kit.backend.hits.Load(); got != 0 {
+				t.Errorf("backend hits = %d; want 0", got)
+			}
+		})
 	}
 }

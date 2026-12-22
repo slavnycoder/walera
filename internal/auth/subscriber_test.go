@@ -75,7 +75,6 @@ func newTestRouterSub(t *testing.T) *router.Subscriber {
 			Table:  "orders",
 			PK:     "42",
 		},
-		router.SubscriberDeps{Parent: context.Background()},
 	)
 }
 

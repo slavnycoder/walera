@@ -1,7 +1,6 @@
 package router
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
@@ -43,7 +42,6 @@ func newBroadcasterForShutdown(n int) (*Broadcaster, []*Subscriber, *sync.WaitGr
 				Table:  "t",
 				PK:     pkOf(i),
 			},
-			SubscriberDeps{Parent: context.Background()},
 		)
 		b.Register(s)
 		subs[i] = s
@@ -146,7 +144,6 @@ func TestBroadcaster_Shutdown_MixedExactAndWildcard(t *testing.T) {
 				Table:  "t",
 				PK:     pkOf(i),
 			},
-			SubscriberDeps{Parent: context.Background()},
 		)
 		b.Register(es)
 		drainSub(es, wg)
@@ -158,7 +155,6 @@ func TestBroadcaster_Shutdown_MixedExactAndWildcard(t *testing.T) {
 				Schema: "public",
 				Table:  "t",
 			},
-			SubscriberDeps{Parent: context.Background()},
 		)
 		b.Register(ws)
 		drainSub(ws, wg)
@@ -196,7 +192,6 @@ func TestBroadcaster_RegisterAfterShutdown_DropsWithShutdown(t *testing.T) {
 
 	late := NewSubscriber(
 		SubscriberConfig{Kind: KindExact, Schema: "public", Table: "t", PK: "late"},
-		SubscriberDeps{Parent: context.Background()},
 	)
 	b.Register(late)
 

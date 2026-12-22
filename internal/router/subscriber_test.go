@@ -1,7 +1,6 @@
 package router
 
 import (
-	"context"
 	"encoding/hex"
 	"testing"
 	"time"
@@ -17,7 +16,6 @@ func newTestSubscriber() *Subscriber {
 			Table:  "users",
 			PK:     "42",
 		},
-		SubscriberDeps{Parent: context.Background()},
 	)
 }
 
@@ -82,7 +80,6 @@ func TestSubscriber_IDFromOptsIsUsed(t *testing.T) {
 			Table:  "users",
 			PK:     "1",
 		},
-		SubscriberDeps{Parent: context.Background()},
 	)
 	if got, want := sub.ID(), "explicit-id-12345"; got != want {
 		t.Errorf("ID(): got %q; want %q", got, want)
