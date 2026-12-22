@@ -1,0 +1,127 @@
+import type { CollectionConfig } from "@tanstack/db";
+import { connect, type Connection, type Options, type Status } from "@walera/client";
+
+export interface SourceOptions<T> extends Options<T> {
+  /** Every change of the connection's state. */
+  onStatus?(status: Status): void;
+}
+
+export interface Source<T> {
+  /** The options of one table's collection, for `createCollection`. */
+  options<K extends keyof T & string>(table: K): CollectionConfig<T[K] & object, Key>;
+}
+
+type Key = string | number;
+type Row = Record<string, unknown>;
+type SyncParams = Parameters<CollectionConfig<Row, Key>["sync"]["sync"]>[0];
+type Message = Parameters<SyncParams["write"]>[0];
+
+/** One collection between the start of its sync and its cleanup. */
+interface Run {
+  table: string;
+  params: SyncParams;
+}
+
+// TanStack DB's five minutes would hold a user's 10 streams after ten pages.
+const GC_TIME_MS = 1_000;
+
+/** One Walera connection that feeds a collection per table. */
+export function createSource<T extends { [K in keyof T]: object }>(options: SourceOptions<T>): Source<T> {
+  const runs = new Set<Run>();
+  let connection: Connection | undefined;
+  let rows: Record<string, Map<string, Row>> = {}; // by the key as text
+  let loaded = false;
+
+  const keyColumn = (table: string): string => options.tables[table as keyof T].key ?? "id";
+
+  function replace({ table, params }: Run): void {
+    params.begin({ snapshot: true });
+    for (const value of rows[table]?.values() ?? []) params.write({ type: "insert", value });
+    params.commit();
+  }
+
+  /** Applies a change to `rows`; returns what a collection has to do. */
+  function apply(table: string, key: string, data: Row | undefined): Message | undefined {
+    const known = rows[table]!;
+    const old = known.get(key);
+    const column = keyColumn(table);
+    if (!data) {
+      if (!old) return undefined;
+      known.delete(key);
+      return { type: "delete", key: old[column] as Key };
+    }
+    const value = { ...old, ...data };
+    if (old) value[column] = old[column]; // a bigint is a number in many snapshots, text in changes
+    known.set(key, value);
+    return { type: old ? "update" : "insert", value };
+  }
+
+  function forget(): void {
+    rows = {};
+    loaded = false;
+  }
+
+  function close(): void {
+    connection?.close();
+    connection = undefined;
+    forget();
+  }
+
+  function open(): void {
+    connection = connect<T>({
+      ...options,
+      onSnapshot(tables) {
+        rows = tables as unknown as typeof rows;
+        loaded = true;
+        for (const run of [...runs]) {
+          replace(run);
+          run.params.markReady();
+        }
+      },
+      onTx({ changes }) {
+        const messages = new Map<string, Message[]>();
+        for (const change of changes) {
+          const message = apply(change.table, change.key, change.op === "delete" ? undefined : (change.data as Row));
+          if (!message) continue;
+          if (!messages.has(change.table)) messages.set(change.table, []);
+          messages.get(change.table)!.push(message);
+        }
+        for (const { table, params } of [...runs]) {
+          if (!messages.has(table)) continue;
+          params.begin();
+          for (const message of messages.get(table)!) params.write(message);
+          params.commit();
+        }
+      },
+    });
+  }
+
+  function start(run: Run): () => void {
+    if (!connection) open();
+    runs.add(run);
+    if (loaded) {
+      replace(run);
+      run.params.markReady();
+    }
+    return () => {
+      runs.delete(run);
+      // Not at once: reload() cleans up and starts again.
+      queueMicrotask(() => {
+        if (runs.size === 0) close();
+      });
+    };
+  }
+
+  return {
+    options<K extends keyof T & string>(table: K) {
+      if (!Object.hasOwn(options.tables, table)) throw new Error(`walera: "tables" does not list "${table}"`);
+      // No id: two sources of one root would share it, and useLiveQuery refuses that.
+      const config: CollectionConfig<Row, Key> = {
+        getKey: (row) => row[keyColumn(table)] as Key,
+        gcTime: GC_TIME_MS,
+        sync: { rowUpdateMode: "full", sync: (params) => start({ table, params }) },
+      };
+      return config as unknown as CollectionConfig<T[K] & object, Key>;
+    },
+  };
+}

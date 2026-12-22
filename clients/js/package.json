@@ -1,6 +1,6 @@
 {
   "private": true,
-  "workspaces": ["client"],
+  "workspaces": ["client", "tanstack-db"],
   "scripts": {
     "build": "npm run build --workspaces",
     "typecheck": "npm run typecheck --workspaces",

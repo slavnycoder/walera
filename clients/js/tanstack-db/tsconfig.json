@@ -1,0 +1,8 @@
+{
+  "extends": "../client/tsconfig.json",
+  "compilerOptions": {
+    // happy-dom's types do not match those of Node 22.
+    "skipLibCheck": true
+  },
+  "include": ["src", "test"]
+}

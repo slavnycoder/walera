@@ -1,0 +1,43 @@
+{
+  "name": "@walera/tanstack-db",
+  "version": "0.1.0",
+  "description": "TanStack DB collections kept live by Walera, from your own PostgreSQL",
+  "keywords": ["postgresql", "realtime", "sse", "tanstack", "react", "walera"],
+  "homepage": "https://github.com/slavnycoder/walera/tree/master/clients/js/tanstack-db#readme",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slavnycoder/walera.git",
+    "directory": "clients/js/tanstack-db"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "CHANGELOG.md"],
+  "publishConfig": { "access": "public" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\"",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@walera/client": "^0.1.0"
+  },
+  "peerDependencies": {
+    "@tanstack/db": "^1.0.0-rc.1.10"
+  },
+  "devDependencies": {
+    "@tanstack/db": "1.0.0-rc.1.10",
+    "@tanstack/react-db": "1.0.0-rc.1.10",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "happy-dom": "^20.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^7.1.0"
+  }
+}
