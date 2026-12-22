@@ -93,8 +93,13 @@ variable but never print its value.
 `{table}` is a table in the `public` schema (lowercase, `[a-z_][a-z0-9_]*`,
 at most 64 characters); `{pk}` is the primary-key value as text (at most 256
 characters). A row whose primary key is literally `all` cannot be subscribed
-to: that path is the table stream. The table must be in the publication and needs a single-column
-primary key of type `smallint`, `integer`, `bigint`, `uuid` or `text`.
+to: that path is the table stream. The table must be in the publication and
+needs a single-column primary key of type `smallint`, `integer`, `bigint`,
+`uuid` or `text`.
+
+Write `{pk}` exactly as PostgreSQL prints it: `42`, not `042`; UUIDs in lower
+case with hyphens. With another spelling your backend may still find the row
+and send a snapshot, but no change ever arrives.
 
 Request options:
 
@@ -158,15 +163,25 @@ A `tx` frame:
 - `initial_data` is an object: table name → array of rows
   ([format](docs/auth.md#snapshot)). Replace local state with it.
 - Find rows by table and primary key, compared as strings: `pk` is always a
-  string, while a key in the snapshot may be a number.
+  string, while a key in the snapshot may be a number. The client must know
+  which column is each table's primary key: `pk` carries only its value.
 - `insert` and `update` do the same: merge the columns in `data` into the row
   with that key, or create the row if it is absent.
 - `delete` removes the row; an absent row is not an error.
 - If reopening the stream returns `401`, `403` or `404`, clear what the
   client shows.
+- With `EventSource`, `event: error` frames and connection errors reach the
+  same `error` listener; only the frames have `data`.
 
 A change may be in both the snapshot and the stream; these rules make that
-harmless.
+harmless. An older value may show briefly until the frames after it arrive.
+
+If your backend sends no snapshot, the client loads the state from your API
+itself, **every time a stream opens, automatic reconnects included**:
+
+1. Wait for the `200` (the `open` event of `EventSource`).
+2. Load the state, keeping the `tx` frames that arrive meanwhile.
+3. Replace local state with it, then apply the kept frames in order.
 
 ### Error reasons
 
@@ -181,10 +196,12 @@ harmless.
 | `grants_changed` | A permission refresh returned a different set of tables or columns. |
 
 After any of these, or when the connection drops without one, reconnect: a
-new stream starts with a fresh snapshot. A `503` is normal at that point; try
-again after a few seconds. `EventSource` reconnects by itself only until it
+new stream starts with a fresh snapshot, or, if your backend sends none, the
+client [loads the state again](#applying-frames). A `503` is normal at that
+point, and so is a `429` while the old streams are still closing; try again
+after a few seconds. `EventSource` reconnects by itself only until it
 gets an answer other than `200`: then create a new one. It does not show the
-status either, so telling `503` from `401`, `403` or `404` takes a
+status either, so telling `503` or `429` from `401`, `403` or `404` takes a
 fetch-based client.
 
 ### Handshake errors
@@ -206,9 +223,9 @@ fetch-based client.
 - **Complete on open.** A transaction that touches the subscribed row (for a
   table stream, any row of the table) and commits while the backend reads the
   snapshot is in the snapshot, follows it as a `tx` frame, or both. For
-  changes to child rows only, see [rule 2](#writer-side-discipline). If your
-  backend sends no snapshot, open the stream first, keep the `tx` frames that
-  arrive while you load state from your API, then apply them on top.
+  changes to child rows only, see [rule 2](#writer-side-discipline). Without
+  a snapshot, the client gets the same by [loading the state after the stream
+  opens](#applying-frames).
 - **No silent gaps.** Walera stores nothing and has no `Last-Event-ID`
   replay. When it knows a stream missed something, it closes it with
   `replication_gap` or `multi_root`. Not reported:

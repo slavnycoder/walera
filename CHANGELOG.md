@@ -21,11 +21,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `sse subscriber disconnected` (`info`) gives the reason a stream ended. The
   `multi_root` warning now starts with `subscriber dropped:`.
 - `walera_subscribers_active` includes streams still being opened.
+- At most 10 streams can be opening at once with the same credentials; more get
+  `429`. The limit per `user_id` applied only after the backend had answered.
+- `/healthz`, `/readyz` and `walera_pg_connection_status` report healthy only
+  once the replication slot exists. Creating it waits for open write
+  transactions, which is now logged.
 
 ### Added
 
 - Streams are closed with `replication_gap` when Walera starts a new
   replication slot, including the first one.
+
+### Security
+
+- After a table change that Walera rejects (such as `REPLICA IDENTITY FULL`
+  together with a dropped column), a hidden column's value could be sent under
+  the name of an allowed one. The table's changes are now skipped.
+- Decoding errors no longer write the column's value to the log.
 
 ### Fixed
 
@@ -35,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could be missed.
 - `NaN` or `Infinity` in a `real` or `double precision` column emptied the
   whole transaction's frame. They are now sent as strings, as in `to_json`.
+- A row with `infinity` or `-infinity` in a `timestamp` or `timestamptz` column
+  was skipped. They are now sent as strings.
+- A transaction that cannot be encoded ends the stream instead of arriving as
+  an empty frame.
+- `walera_subscriber_disconnects_total` has all its `reason` series from the
+  start, so `increase()` sees the first event.
 - Large frames no longer have to reach the client within 5 s as a whole.
 - An HTTP/2 (h2c) client that stopped reading could hold its connection slot
   indefinitely; its connection is now closed after 5 s.
