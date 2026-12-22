@@ -6,16 +6,17 @@ outcome closes or refuses the stream.
 
 ## When Walera calls it
 
-- **Handshake.** Once per subscription, before the stream opens. The client
-  waits for the answer (2 s timeout).
+- **Handshake.** Before the stream opens. The client waits for the answer
+  (10 s timeout). A second request follows if the data changed meanwhile, see
+  [Snapshot](#snapshot).
 - **Refresh.** While the stream is open, every TTL. The TTL is the
   `ttl_seconds` of the handshake response, or `WALERA_AUTH_TTL` (default
   `60s`) when it is absent or zero. The first refresh is delayed by a random
-  extra 0 – TTL/2 so streams opened together do not refresh together.
+  extra 0 – TTL/2 so streams opened together do not refresh together. The
+  timeout is 2 s.
 
-A refresh is the same request as the handshake, with the same credentials, so
-logout, token expiry and permission changes reach streams that are already
-open.
+A refresh carries the same credentials as the handshake, so logout, token
+expiry and permission changes reach streams that are already open.
 
 ## Request
 
@@ -26,13 +27,15 @@ Content-Type: application/json
 Accept: application/json
 X-Request-ID: 3f2a9c0d1e4b5a6978c0d1e2f3a4b5c6
 
-{"channel":"items:1"}
+{"channel":"items:1","snapshot":true}
 ```
 
 - The URL is `WALERA_AUTH_URL` + `/auth/sessions`; a base path such as
   `https://api.example/internal` is kept. Give the URL without a trailing
   slash.
 - `channel` is `<table>:<pk>`, or `<table>:all` for a table stream.
+- `snapshot` is `true` when a stream opens and `false` on refresh. Read and
+  return `initial_data` only when it is `true`.
 - `Authorization` is the client's own `Authorization: Bearer …` header. It
   is omitted when the client sent none.
 - `X-Request-ID` is the client's header on the handshake (Walera generates
@@ -54,7 +57,10 @@ gets `401` from Walera without a backend call.
     "item_tags": ["id", "item_id", "tag"]
   },
   "ttl_seconds": 60,
-  "initial_data": {"cursor": "abc123"}
+  "initial_data": {
+    "items": [{"id": 1, "title": "buy milk", "done": false}],
+    "item_tags": [{"id": 7, "item_id": 1, "tag": "home"}]
+  }
 }
 ```
 
@@ -63,21 +69,43 @@ gets `401` from Walera without a backend call.
 | `user_id` | Required, non-empty. Used for the per-user limit of 10 streams and in logs. |
 | `tables` | Table name (no schema) → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. |
 | `ttl_seconds` | Optional refresh interval for this stream. Read from the handshake only. |
-| `initial_data` | Optional, any JSON. Sent to the client as the first frame (`event: initial_data`), handshake only. Skipped if the frame would exceed 10 MiB. |
+| `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). Ignored on refresh. |
 
-Walera reads at most 64 KiB of the response body. A body it cannot parse,
-or one without `user_id`, counts as unavailable.
+A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts
+as unavailable.
+
+## Snapshot
+
+Return the full state of the screen as `initial_data`, one array per table,
+with the same column names as in `tx` frames.
+
+- Read it from the primary database while handling the request, never from a
+  cache or a replica, and in one `REPEATABLE READ` transaction when it takes
+  several queries.
+- If the subscribed row (for a table stream, any row of the table) changes
+  before your snapshot arrives, Walera asks once more and sends only the
+  second snapshot. Both requests carry the same `X-Request-ID`: do not
+  deduplicate by it. If the second answer has no snapshot or a different
+  grant, the client gets `503` with `Retry-After: 5`.
+- When the row or list does not exist, return an empty snapshot
+  (`{"items":[]}`) or answer `404`. A `null` or missing `initial_data` means
+  that your backend does not send snapshots: a reconnecting client would keep
+  showing deleted data.
+- Include only columns listed in `tables`: Walera does not check the snapshot.
+- Walera sends `bigint` and `numeric` as strings in `tx` frames. Compare keys
+  as strings.
 
 ## Status codes
 
 | Backend answer | On handshake | On refresh |
 | --- | --- | --- |
-| `200` | Stream opens. | New column set applies to transactions committed from now on. If `user_id` changed or the table is gone from `tables`, the stream ends with `auth_revoked`. |
+| `200` | Stream opens. | The grant must be unchanged. A different set of tables or columns ends the stream with `grants_changed`; a different `user_id` or a missing subscribed table with `auth_revoked`. |
 | `401`, `403`, `404` | Same status to the client, with your response body. | Stream ends with `auth_revoked`. |
 | Anything else, including redirects (never followed), `429`, `5xx`, timeouts, connection errors | `503` with `Retry-After: 5`. | Retried after 1 s, 3 s and 9 s; if all four attempts fail, the stream ends with `auth_unavailable`. |
 
 Deny bodies reach the client verbatim with `Content-Type: application/json`,
-so do not put anything there the client must not see.
+so do not put anything there the client must not see. Keep them short: the
+client has 5 s to receive the whole body.
 
 A revocation therefore takes effect at the next refresh: within one TTL, or
 1.5 TTL for a stream's first refresh. During a backend outage a stream
@@ -128,7 +156,7 @@ otherwise, as the example below does.
 
 A minimal backend for local development, standard library only (Python
 3.9+). It accepts one hard-coded token, grants three columns of `items`, and
-refuses table streams.
+refuses table streams. It has no database, so it sends no snapshot.
 
 ```python
 # Minimal Walera auth backend for local development. Not for production.
@@ -171,7 +199,7 @@ it on a public network. Check it with curl:
 ```bash
 curl -i -X POST localhost:9000/auth/sessions \
   -H "Authorization: Bearer alice-token" -H "Content-Type: application/json" \
-  -d '{"channel":"items:1"}'
+  -d '{"channel":"items:1","snapshot":true}'
 # HTTP/1.0 200 OK ... {"user_id": "alice", "tables": {"items": ["id", "title", "done"]}, "ttl_seconds": 60}
 ```
 

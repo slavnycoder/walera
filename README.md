@@ -120,7 +120,7 @@ The stream starts with `retry: 15000` (reconnect after 15 s). Then:
 
 | Frame | Meaning |
 | --- | --- |
-| `event: initial_data` | Sent first, only if the auth backend returned `initial_data`. Its JSON value, compacted onto one line. |
+| `event: initial_data` | Sent first when the backend returned `initial_data`: that JSON, the full state of the screen. Replace local state with it. |
 | `event: tx` | One committed transaction. `id:` is the PostgreSQL transaction ID. |
 | `event: error` | The stream is ending. `data: {"reason":"…"}`, see below. |
 | `event: shutdown` | Walera is stopping. `data: {"reason":"service_restart"}`. Reconnect. |
@@ -158,6 +158,12 @@ Error reasons:
 | `auth_unavailable` | A permission refresh kept failing after retries. |
 | `slow_consumer` | The client did not keep up (its queue filled up). |
 | `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |
+| `replication_gap` | Walera started a new replication slot; changes committed before it were not streamed. |
+| `multi_root` | A transaction changed two rows of the subscribed table (row streams only). |
+| `grants_changed` | A permission refresh returned a different set of tables or columns. |
+
+After any of these, or when the connection drops without one, reconnect: a
+new stream starts with a fresh snapshot.
 
 ### Handshake errors
 
@@ -168,22 +174,24 @@ Error reasons:
 | `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
 | `404` | The auth backend answered `404` (body passed through). |
 | `429` | The user already has 10 open streams. |
-| `503` | `WALERA_MAX_CONNECTIONS` reached, or the auth backend is unreachable or answered anything else. Sent with `Retry-After: 5`. |
+| `503` | `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
 
 ## Delivery guarantees
 
 - **Atomic.** One `tx` frame per committed transaction, containing all of
   that transaction's changes the subscriber may see — never part of one.
-- **Ordered.** Frames arrive in commit order. Nothing is delivered twice.
-- **No resume.** Walera stores nothing. There is no `Last-Event-ID`
-  replay; changes committed while a client is disconnected are lost to it.
-  After every reconnect, reload state from your API, then apply new frames.
-- **Gaps on replication reconnect.** If the replication connection drops,
-  Walera reconnects with a fresh temporary slot. Transactions committed in
-  between are not delivered, and open streams are not told. Every such
-  reconnect logs `WAL reader: transient error; reconnecting` (warn); alert
-  on that line. `walera_pg_connection_status` is sampled every 5 s and can
-  miss a short reconnect.
+- **Ordered.** Frames arrive in commit order. No transaction is sent twice.
+- **Complete on open.** A transaction committed while the backend reads the
+  snapshot is in the snapshot or follows it as a `tx` frame. It may be in
+  both, so apply changes by primary key, merging columns. If your backend
+  sends no [snapshot](docs/auth.md#snapshot), load state from your API each
+  time a stream opens.
+- **No silent gaps.** Walera stores nothing and has no `Last-Event-ID`
+  replay. When it knows a stream missed something, it closes it with
+  `replication_gap` or `multi_root`. Three things are not reported:
+  `TRUNCATE`; a change that cannot be decoded (logged as `change skipped`);
+  and, with synchronous replication, a transaction streamed just before it
+  became visible to the query that read the snapshot.
 
 A row subscriber receives a transaction when it touches that row. The frame
 then also carries the transaction's other changes in the `public` schema that
@@ -193,17 +201,18 @@ order's subscribers.
 ### Writer-side discipline
 
 1. **One root row per transaction.** A transaction that changes two
-   different rows of the subscribed table (say `orders` 42 and 99) is not
-   delivered to row subscribers of that table at all; Walera logs a
-   `multi_root` warning and keeps the stream open. Table (`/all`)
-   subscribers still receive it.
+   different rows of the subscribed table (say `orders` 42 and 99) closes
+   the streams of both rows with `multi_root`, and their clients reconnect
+   for a fresh snapshot. Table (`/all`) subscribers receive it as usual.
+   Use this to move a child from one root to another: touch both roots in
+   the same transaction.
 2. **Touch the root with its children.** A change to a child row reaches the
    root's subscribers only if the same transaction also changes the root row
    (an `updated_at` trigger on the child table does this).
 3. **Do not mix children of different roots.** Walera does not follow
    foreign keys: in a transaction that touches `orders` 42 and a line item of
    order 99, the line item reaches order 42's subscribers. Split such
-   writes.
+   writes, unless you are moving a child (rule 1).
 
 ## Authorization
 

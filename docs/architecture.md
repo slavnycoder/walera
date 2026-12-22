@@ -44,6 +44,27 @@ PostgreSQL
    It writes queued frames (several at once when they pile up), heartbeats
    when idle, and the final `error` or `shutdown` frame.
 
+## Opening a stream
+
+The subscriber is registered before the backend reads its snapshot, so no
+transaction can fall between the two:
+
+1. Take a connection slot and check that the client sent credentials.
+2. Register with the router, starting at the last processed WAL position.
+   Without a grant the router keeps nothing for the subscriber; it only notes
+   that a matching transaction passed.
+3. Call the auth backend with `snapshot: true`. Check the per-user limit and
+   that the grant contains the table.
+4. `Activate` installs the grant, starts delivery into the queue and tells
+   whether a transaction was missed. If one was and the answer had a snapshot,
+   call the backend again: delivery is on now, so the second snapshot cannot
+   be older than the stream.
+5. Send the headers and the snapshot, release it, and start the stream loop
+   and the refresh.
+
+If the subscriber is dropped before step 5, the backend call is cancelled and
+the client gets `503`, so shutdown does not wait for a slow backend.
+
 ## One owner for the replication connection
 
 `pgconn.PgConn` is not safe for concurrent use, so only the reader goroutine
@@ -55,7 +76,10 @@ reading instead of losing the connection.
 
 If the connection fails, the reader reconnects with backoff (1 s up to 30 s)
 and a new temporary slot. Transactions committed in between are not
-replayed.
+replayed, so after creating any slot, including the first, and before
+starting replication it closes every registered subscriber with
+`replication_gap`. Whoever registers later reads a snapshot newer than the
+slot.
 
 ## Filtering
 
@@ -67,8 +91,8 @@ subscriber and transaction the router:
 - drops an update left with no allowed column besides the key;
 - sends nothing unless the subscriber's own row (or, for table streams, a
   row of its table) survived filtering;
-- for row subscribers, sends nothing when the transaction changed two
-  different rows of the subscribed table (`multi_root`), because the
+- for row subscribers, closes the stream with `multi_root` when the
+  transaction changed two different rows of the subscribed table, because the
   other row's children would otherwise reach this subscriber.
 
 Each subscriber gets its own filtered copy; one subscriber's grant never
@@ -76,22 +100,26 @@ shapes another's frame.
 
 ## Refresh
 
-Every TTL, each stream replays its handshake request with the client's
-stored credentials. A successful answer replaces the whitelist; it applies
-to transactions committed after the swap, while transactions already read
-keep the previous grant. A denial, a different `user_id` or the table missing
-from the grant ends the stream with `auth_revoked`. Transport failures are
-retried three times (1 s, 3 s, 9 s) and then end it with `auth_unavailable`.
-Frames still queued when a stream ends are discarded, so nothing sent under
-an old grant leaks after a revocation.
+Every TTL, each stream asks the auth backend again with the client's stored
+credentials and `snapshot: false`. The whitelist never changes during a
+stream, because a client cannot patch its state to a different grant: other
+tables or columns end the stream with `grants_changed`. A denial, a different
+`user_id` or the subscribed table missing from the grant ends it with
+`auth_revoked`. Transport failures are retried three times (1 s, 3 s, 9 s)
+and then end it with `auth_unavailable`. Frames still queued when a stream
+ends are discarded, so nothing sent under an old grant leaks after a
+revocation.
 
 ## Slow consumers
 
 A client gets a bounded queue (64 frames for a row stream, 512 for a table
-stream) and a 5 s deadline for each write. A full queue or a missed deadline
-ends that stream with `slow_consumer`. Nothing else waits for it: the router
-never blocks on a client, and the WAL reader never waits on a single
-subscriber.
+stream) and a 5 s deadline for every 256 KiB written, so a large snapshot can
+reach a slow but live client. A full queue or a missed deadline ends that
+stream with `slow_consumer`. On HTTP/2 a stream's deadline cannot free a
+connection whose client stopped reading, so the server also closes any
+connection that accepts no bytes for 5 s. Nothing else waits for a slow
+client: the router never blocks on it, and the WAL reader never waits on a
+single subscriber.
 
 ## Shutdown
 

@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: `multi_root` closes the row stream** instead of skipping the
+  transaction; the client reconnects for a fresh snapshot.
+- **Breaking: a changed grant ends the stream** with `grants_changed`. Column
+  changes used to apply mid-stream.
+- **Breaking: the backend request carries `snapshot`**, `true` on open and
+  `false` on refresh. Opening may call the backend twice.
+- Opening a stream allows the backend 10 s (was 2 s) and a 10 MiB response
+  (was 64 KiB).
+- `subscriber registered` and `subscriber deregistered` are logged at `debug`;
+  `sse subscriber disconnected` (`info`) gives the reason a stream ended. The
+  `multi_root` warning now starts with `subscriber dropped:`.
+- `walera_subscribers_active` includes streams still being opened.
+
+### Added
+
+- Streams are closed with `replication_gap` when Walera starts a new
+  replication slot, including the first one.
+
+### Fixed
+
+- A change committed while the backend was reading `initial_data` could be
+  missing from both the snapshot and the stream.
+- A transaction committed exactly at the start of a new replication slot
+  could be missed.
+- Large frames no longer have to reach the client within 5 s as a whole.
+- An HTTP/2 (h2c) client that stopped reading could hold its connection slot
+  indefinitely; its connection is now closed after 5 s.
+
 ## [4.0.0] - 2026-10-29
 
 ### Security

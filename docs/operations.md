@@ -25,7 +25,8 @@ sender) and serves only its own subscribers.
 The listener speaks HTTP/1.1 and unencrypted HTTP/2 (h2c) and has no TLS.
 Put a reverse proxy in front for TLS, and disable response buffering for
 `/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). Keep the
-proxy's read timeout above the 15 s heartbeat interval.
+proxy's read timeout above 20 s: opening a stream can take two auth backend
+calls of up to 10 s each. An open stream sends a heartbeat every 15 s.
 
 Two flags exist besides the environment:
 
@@ -57,6 +58,13 @@ When the replication connection drops, Walera reconnects by itself with
 backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
 meanwhile.
 
+Changes committed before the new replication slot are not streamed, so
+Walera closes every stream with `replication_gap` each time it creates a
+slot, at startup and on every reconnect attempt, even if replication then
+fails to start. All clients then reconnect at once, and the auth backend has
+to serve a snapshot for each stream; repeated failures repeat this at the
+backoff interval.
+
 ## Metrics
 
 `GET /metrics` serves these, plus the standard Go runtime and process
@@ -64,9 +72,9 @@ collectors:
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` |
+| `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` — includes streams still being opened |
 | `walera_events_sent_total` | counter | `type`: `exact`, `wildcard` — `tx` frames written |
-| `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable` |
+| `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` |
 | `walera_auth_requests_total` | counter | `result`: `ok`, `unauthorized`, `forbidden`, `not_found`, `unavailable` (handshakes and refreshes) |
 | `walera_pg_connection_status` | gauge | `1` connected, `0` disconnected (updated every 5 s) |
 
@@ -112,7 +120,8 @@ On `SIGTERM` or `SIGINT`, at the same time:
 - the HTTP server stops accepting connections and waits up to 9 s for open
   streams to finish;
 - every stream gets `event: shutdown` (`{"reason":"service_restart"}`) and
-  closes, so clients reconnect elsewhere or later.
+  closes, so clients reconnect elsewhere or later (for a stream in the middle
+  of a large frame, see [Fixed limits](#fixed-limits)).
 
 Finally the admin connection to PostgreSQL is closed. This normally takes well under a second. If it is not done after 10 s,
 Walera exits with status 1. Give the container at least 10 s to stop (the
@@ -128,15 +137,22 @@ Only `WALERA_MAX_CONNECTIONS` is configurable.
 | Streams per `user_id` | 10 | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
-| Time to write a frame to a client | 5 s | stream ends with `slow_consumer` |
+| Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |
+| HTTP/2 connection accepting no bytes | 5 s | connection closed with all its streams |
 | Changes per transaction, per subscriber (after filtering) | 10,000 | stream ends with `tx_too_large` |
-| Frame size | 10 MiB | stream ends with `tx_too_large`; an oversized `initial_data` is skipped |
+| `tx` frame size | 10 MiB | stream ends with `tx_too_large` |
 | Heartbeat interval | 15 s | |
-| Auth backend timeout | 2 s | handshake `503`; refresh retried |
-| Auth response body | 64 KiB | treated as unavailable |
+| Auth backend timeout | 10 s to open, 2 s to refresh | handshake `503`; refresh retried |
+| Auth response body | 10 MiB | treated as unavailable |
 | Auth refresh retries | 1 s, 3 s, 9 s | stream ends with `auth_unavailable` |
 | Request headers | 16 KiB | `431` |
 | Shutdown | 10 s | exit status 1 |
+
+A stream that misses the write limit, or is closed in the middle of a large
+frame, ends without a final `error` or `shutdown` frame.
+
+Memory peaks at about three copies of a snapshot per stream being opened;
+nothing of it stays after it is sent.
 
 ## Logs
 
@@ -146,22 +162,27 @@ header values or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
-| `WAL reader: transient error; reconnecting` | warn | Replication connection lost. Changes until it is back are not delivered. |
+| `WAL reader: transient error; reconnecting` | warn | Replication connection lost. Streams are closed with `replication_gap` once it is back. |
+| `replication gap: subscribers dropped` | warn | A new replication slot was created; `subscribers` streams were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
 | `relation skipped: PK constraint not met` | warn | A published table has no usable primary key (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. |
 | `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of the line above. |
 | `subscriber dropped: slow_consumer` | warn | A client's queue filled up. |
 | `subscriber dropped: tx_too_large` | warn | Too many changes in one transaction for this subscriber. |
 | `subscriber dropped: tx_too_large (payload cap)` | warn | Frame over 10 MiB. |
-| `subscriber tx dropped: multi_root (writer-side discipline violation)` | warn | A transaction touched two rows of a subscribed table; row subscribers skip it (see the [README](../README.md#writer-side-discipline)). |
+| `subscriber dropped: multi_root (writer-side discipline violation)` | warn | A transaction changed two rows of a subscribed table; the row stream was closed (see the [README](../README.md#writer-side-discipline)). |
 | `auth permission refresh failed` | warn | A refresh attempt failed; `result` says how. |
 | `auth: unexpected backend status` | warn | The auth backend answered something other than 200/401/403/404. |
 | `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out. |
+| `auth: response too large` | warn | A response body was over 10 MiB. |
 | `auth: response parse failed` | warn | A `200` body was not valid JSON or had no `user_id`. |
 | `bootstrap: publication membership differs from WALERA_TABLES; reconcile manually via ALTER PUBLICATION` | warn | The publication and `WALERA_TABLES` disagree. |
 | `WARNING: low replication slot headroom — risk of slot exhaustion` | warn | Fewer than 2 free replication slots at startup. |
 | `shutdown: hard cap reached; forced exit` | error | Shutdown took longer than 10 s. |
 
-`WALERA_LOG_LEVEL=debug` adds notes on ignored WAL messages (type, origin,
-truncate) and cancelled standby updates; `info` (default) logs
-each subscriber's connect and disconnect.
+`info` (default) logs `sse subscriber connected` and
+`sse subscriber disconnected` (with its `reason`) for every opened stream.
+`WALERA_LOG_LEVEL=debug` adds `subscriber registered` and
+`subscriber deregistered`, which include streams refused while opening, and
+notes on ignored WAL messages (type, origin, truncate) and cancelled standby
+updates.
