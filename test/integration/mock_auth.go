@@ -18,6 +18,8 @@ type permissionResponse struct {
 	UserID     string              `json:"user_id"`
 	Tables     map[string][]string `json:"tables"`
 	TTLSeconds int                 `json:"ttl_seconds"`
+
+	InitialData json.RawMessage `json:"initial_data,omitempty"`
 }
 
 type MockAuth struct {
@@ -38,6 +40,9 @@ type MockAuth struct {
 	// reached the backend and non-allowlisted ones were stripped.
 	lastOpenCookies []*http.Cookie
 	lastOpenHeaders http.Header
+
+	snapshot func(channel string, open int64) json.RawMessage
+	opens    atomic.Int64
 
 	failMode    atomic.Bool
 	openDelayNs atomic.Int64
@@ -161,6 +166,35 @@ func (m *MockAuth) SetOpenDelay(d time.Duration) { m.openDelayNs.Store(int64(d))
 
 func (m *MockAuth) RequestCount() int64 { return m.requests.Load() }
 
+// SetSnapshot supplies initial_data for snapshot requests. open is the running
+// number of such requests, starting at 1.
+func (m *MockAuth) SetSnapshot(fn func(channel string, open int64) json.RawMessage) {
+	m.mu.Lock()
+	m.snapshot = fn
+	m.mu.Unlock()
+}
+
+// OpenCount is the number of requests that asked for a snapshot.
+func (m *MockAuth) OpenCount() int64 { return m.opens.Load() }
+
+func (m *MockAuth) snapshotFor(r *http.Request) json.RawMessage {
+	var body struct {
+		Channel  string `json:"channel"`
+		Snapshot bool   `json:"snapshot"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body.Snapshot {
+		return nil
+	}
+	n := m.opens.Add(1)
+	m.mu.RLock()
+	fn := m.snapshot
+	m.mu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(body.Channel, n)
+}
+
 func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 	m.requests.Add(1)
 
@@ -207,6 +241,7 @@ func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		resp.InitialData = m.snapshotFor(r)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(mustJSON(resp))
@@ -231,6 +266,7 @@ func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	resp.InitialData = m.snapshotFor(r)
 	body := mustJSON(resp)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

@@ -49,6 +49,21 @@ func assertAbsentInLogs(t *testing.T, h *Harness, needles ...string) {
 	}
 }
 
+// waitForRefresh blocks until the mock auth has served at least n more
+// /auth/sessions requests than base.
+func waitForRefresh(t *testing.T, h *Harness, base, n int64, deadline time.Duration) {
+	t.Helper()
+	end := time.Now().Add(deadline)
+	for time.Now().Before(end) {
+		if h.Auth.RequestCount()-base >= n {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("auth refresh did not advance by %d within %v (delta=%d)",
+		n, deadline, h.Auth.RequestCount()-base)
+}
+
 func decodeTxPayload(t *testing.T, data []byte) txEventPayload {
 	t.Helper()
 	var p txEventPayload

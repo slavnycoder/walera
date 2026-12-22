@@ -161,7 +161,7 @@ func readSSE(r io.ReadCloser, events chan<- SSEEvent, errCh chan<- error, done c
 	scanner := bufio.NewScanner(r)
 
 	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
+	scanner.Buffer(buf, 16<<20)
 
 	var (
 		curType string

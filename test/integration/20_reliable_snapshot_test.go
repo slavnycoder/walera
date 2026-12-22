@@ -1,0 +1,174 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// listSnapshot reads a list and its tasks in one statement, so in one snapshot.
+// It runs on the mock's goroutine and must not call t.Fatal.
+func listSnapshot(t *testing.T, pg *PG, channel string) json.RawMessage {
+	t.Helper()
+	_, id, _ := strings.Cut(channel, ":")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, pg.DSN)
+	if err != nil {
+		t.Errorf("snapshot: connect: %v", err)
+		return nil
+	}
+	defer conn.Close(ctx) //nolint:errcheck
+	var out []byte
+	if err := conn.QueryRow(ctx, `SELECT json_build_object(
+		'todo_lists', (SELECT coalesce(json_agg(l), '[]') FROM todo_lists l WHERE l.id = $1::text::bigint),
+		'tasks', (SELECT coalesce(json_agg(k), '[]') FROM tasks k WHERE k.todo_list_id = $1::text::bigint))`,
+		id).Scan(&out); err != nil {
+		t.Errorf("snapshot: query: %v", err)
+		return nil
+	}
+	return out
+}
+
+func grantLists(a *MockAuth) {
+	a.SetMap("tok", "usr", []string{"todo_lists", "tasks"}, map[string][]string{
+		"todo_lists": {"id", "title"},
+		"tasks":      {"id", "todo_list_id", "title"},
+	})
+}
+
+func mustExec(ctx context.Context, t *testing.T, pg *PG, sql string, args ...any) {
+	t.Helper()
+	if err := pg.Exec(ctx, sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Test20ReliableSnapshot(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ChangeWhileBackendAnswers", func(t *testing.T) {
+		t.Parallel()
+		h := NewHarness(t)
+		grantLists(h.Auth)
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (1, 'old')")
+
+		// Transactions are routed in order: once the witness has the row written
+		// after the update, the update itself has been routed.
+		_, _, closeWitness := h.Client.Connect(ctx, "todo_lists/2", "tok")
+		defer closeWitness()
+		h.Auth.SetSnapshot(func(ch string, open int64) json.RawMessage {
+			snap := listSnapshot(t, h.PG, ch)
+			if open == 2 { // 1 was the witness
+				for _, sql := range []string{
+					"UPDATE todo_lists SET title = 'new' WHERE id = 1",
+					"INSERT INTO todo_lists (id, title) VALUES (2, 'witness')",
+				} {
+					if err := h.PG.Exec(ctx, sql); err != nil {
+						t.Errorf("%s: %v", sql, err)
+					}
+				}
+				if _, err := waitForMetric(ctx, t, h.Binary.BaseURL()+"/metrics", "walera_events_sent_total",
+					func(v float64) bool { return v >= 1 }, 8*time.Second, 20*time.Millisecond); err != nil {
+					t.Error(err)
+				}
+			}
+			return snap
+		})
+
+		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
+		defer closeFn()
+		ev := awaitEvent(t, events, errCh, "initial_data", 15*time.Second)
+		if !strings.Contains(string(ev.Data), `"new"`) {
+			t.Errorf("initial_data = %s; want the change made during the handshake", ev.Data)
+		}
+		if got := h.Auth.OpenCount(); got != 3 {
+			t.Errorf("snapshot requests = %d; want 3: the witness and two for the stream", got)
+		}
+	})
+
+	t.Run("QuietRootThenRefreshes", func(t *testing.T) {
+		t.Parallel()
+		h := NewHarness(t)
+		grantLists(h.Auth)
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		h.Auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, h.PG, ch) })
+
+		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
+		defer closeFn()
+		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
+		waitForRefresh(t, h, h.Auth.RequestCount(), 2, 10*time.Second)
+		if got := h.Auth.OpenCount(); got != 1 {
+			t.Errorf("snapshot requests = %d; want 1, refreshes must not ask for one", got)
+		}
+	})
+
+	t.Run("MoveBetweenLists", func(t *testing.T) {
+		t.Parallel()
+		h := NewHarness(t)
+		grantLists(h.Auth)
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		// Two transactions: one with both lists would itself be a multi_root.
+		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (1, 'a')")
+		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (2, 'b')")
+		mustExec(ctx, t, h.PG, "INSERT INTO tasks (id, todo_list_id, title) VALUES (7, 1, 'moved-task')")
+		h.Auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, h.PG, ch) })
+
+		ev1, err1, close1 := h.Client.Connect(ctx, "todo_lists/1", "tok")
+		defer close1()
+		ev2, err2, close2 := h.Client.Connect(ctx, "todo_lists/2", "tok")
+		defer close2()
+		awaitEvent(t, ev1, err1, "initial_data", 10*time.Second)
+		awaitEvent(t, ev2, err2, "initial_data", 10*time.Second)
+
+		if err := h.PG.ExecBatch(ctx, []string{
+			"UPDATE tasks SET todo_list_id = 2 WHERE id = 7",
+			"UPDATE todo_lists SET title = title WHERE id IN (1, 2)",
+		}, [][]any{nil, nil}); err != nil {
+			t.Fatal(err)
+		}
+		for i, s := range []struct {
+			ev  <-chan SSEEvent
+			err <-chan error
+		}{{ev1, err1}, {ev2, err2}} {
+			if ev := awaitEvent(t, s.ev, s.err, "error", 10*time.Second); !strings.Contains(string(ev.Data), "multi_root") {
+				t.Errorf("list %d: error = %s; want multi_root", i+1, ev.Data)
+			}
+		}
+		for list, want := range map[string]bool{"todo_lists/1": false, "todo_lists/2": true} {
+			ev, errCh, closeFn := h.Client.Connect(ctx, list, "tok")
+			snap := awaitEvent(t, ev, errCh, "initial_data", 10*time.Second)
+			closeFn()
+			if got := strings.Contains(string(snap.Data), "moved-task"); got != want {
+				t.Errorf("%s has the task = %v; want %v (%s)", list, got, want, snap.Data)
+			}
+		}
+	})
+
+	t.Run("LargeSnapshot", func(t *testing.T) {
+		t.Parallel()
+		h := NewHarness(t)
+		grantLists(h.Auth)
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		blob, _ := json.Marshal(strings.Repeat("x", 5<<20))
+		h.Auth.SetSnapshot(func(string, int64) json.RawMessage { return blob })
+
+		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
+		defer closeFn()
+		ev := awaitEvent(t, events, errCh, "initial_data", 20*time.Second)
+		if len(ev.Data) != len(blob) {
+			t.Errorf("initial_data = %d bytes; want %d", len(ev.Data), len(blob))
+		}
+	})
+}
