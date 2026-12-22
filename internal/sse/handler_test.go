@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -1372,25 +1371,7 @@ func TestHandler_RawWireBytes(t *testing.T) {
 	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 
-	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("net.Dial: %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatalf("SetDeadline: %v", err)
-	}
-
-	host := srv.Listener.Addr().String()
-	req := "GET /sse/v1/users/42 HTTP/1.1\r\n" +
-		"Host: " + host + "\r\n" +
-		"Authorization: Bearer valid\r\n" +
-		"\r\n"
-	if _, err := conn.Write([]byte(req)); err != nil {
-		t.Fatalf("write request: %v", err)
-	}
-
+	conn := dialRaw(t, srv.Listener.Addr().String(), rawRequest)
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
 	if err != nil {

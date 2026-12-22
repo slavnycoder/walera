@@ -31,8 +31,6 @@ var preludeFrame = []byte("retry: 15000\n\n")
 // writeChunk is how much a client must take per WriteTimeout.
 const writeChunk = 256 << 10
 
-var errDropped = errors.New("sse: subscriber dropped mid-frame")
-
 // serveStream runs one subscription end to end. The subscriber is registered
 // before the backend reads its snapshot, so no change can fall between the two.
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
@@ -153,12 +151,8 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 		for _, f := range frames {
 			for sent := 0; sent < len(f); {
 				if left == 0 {
-					if sent > 0 {
-						select {
-						case <-sub.Done():
-							return errDropped
-						default:
-						}
+					if err := sub.Context().Err(); sent > 0 && err != nil {
+						return err // dropped mid-frame: abandon the rest
 					}
 					_ = rc.SetWriteDeadline(time.Now().Add(h.cfg.WriteTimeout))
 					left = writeChunk
@@ -179,26 +173,21 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 		return nil
 	}
 
-	reason := "client_closed"
 	defer func() {
+		sub.Drop("client_closed") // the first drop wins
+		reason := sub.Reason()
 		h.metrics.SubscriberDisconnects(reason).Inc()
 		h.logger.Info().Str("subscriber_id", sub.ID()).Str("reason", reason).Msg("sse subscriber disconnected")
 	}()
 
-	// The first drop wins: a write can fail because the stream was already ending.
-	fail := func(err error) {
-		sub.Drop(writeFailureReason(err))
-		reason = sub.Reason()
-	}
-
 	if err := write(preludeFrame, snapshot); err != nil {
-		fail(err)
+		sub.Drop(writeFailureReason(err))
 		return
 	}
 
 	// Queued frames are discarded on drop: after a revoke they carry the old grant.
 	finish := func() {
-		switch reason = sub.Reason(); reason {
+		switch reason := sub.Reason(); reason {
 		case "client_closed": // nobody is left to tell
 		case "shutdown":
 			_ = write(h.enc.EncodeShutdown())
@@ -229,18 +218,17 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 			default:
 			}
 			if err := write(frames...); err != nil {
-				fail(err)
+				sub.Drop(writeFailureReason(err))
 				return
 			}
 			h.metrics.EventsSent(kind).Add(float64(len(frames)))
 			hb.Reset(h.cfg.HeartbeatInterval)
 		case <-hb.C:
 			if err := write(h.enc.EncodeHeartbeat()); err != nil {
-				fail(err)
+				sub.Drop(writeFailureReason(err))
 				return
 			}
 		case <-r.Context().Done():
-			sub.Drop(reason)
 			return
 		case <-sub.Done():
 			finish()

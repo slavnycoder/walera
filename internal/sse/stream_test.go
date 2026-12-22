@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,12 +85,7 @@ func TestStream_SlowClientDoesNotStallOthers(t *testing.T) {
 	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 
-	slow, err := net.Dial("tcp", srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	t.Cleanup(func() { _ = slow.Close() })
-	_, _ = slow.Write([]byte("GET /sse/v1/users/1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer valid\r\n\r\n"))
+	dialRaw(t, srv.Listener.Addr().String(), rawRequest)
 	slowSub := kit.bc.waitSubs(t, 1)[0]
 
 	fastResp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/2")
@@ -421,25 +416,31 @@ func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	if got := sub.Reason(); got != "client_closed" {
 		t.Fatalf("Reason = %q; want client_closed", got)
 	}
+	wantOneDisconnect(t, kit, "client_closed")
+}
+
+func wantOneDisconnect(t *testing.T, kit *testHandlerKit, reason string) {
+	t.Helper()
 	var m dto.Metric
-	if err := kit.h.metrics.SubscriberDisconnects("client_closed").Write(&m); err != nil {
+	if err := kit.h.metrics.SubscriberDisconnects(reason).Write(&m); err != nil {
 		t.Fatal(err)
 	}
 	if v := m.GetCounter().GetValue(); v != 1 {
-		t.Fatalf("disconnects{client_closed} = %v; want 1", v)
+		t.Errorf("disconnects{%s} = %v; want 1", reason, v)
 	}
 }
 
-// deadlineWriter counts deadline renewals and can run a hook on each write.
+// deadlineWriter records the bytes written under each deadline and can run a
+// hook on each write.
 type deadlineWriter struct {
 	gatedWriter
-	renewed int
+	spans   []int
 	onWrite func()
 }
 
 func (d *deadlineWriter) SetWriteDeadline(at time.Time) error {
 	if !at.IsZero() {
-		d.renewed++
+		d.spans = append(d.spans, 0)
 	}
 	return nil
 }
@@ -448,42 +449,56 @@ func (d *deadlineWriter) Write(p []byte) (int, error) {
 	if d.onWrite != nil {
 		d.onWrite()
 	}
+	d.spans[len(d.spans)-1] += len(p)
 	return d.gatedWriter.Write(p)
 }
 
-func streamSnapshot(t *testing.T, w http.ResponseWriter, sub *router.Subscriber, size int) {
-	t.Helper()
-	kit := newTestHandler(t, nil, nil)
-	queue := kit.h.wireQueue(sub)
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	kit.h.stream(w, r, sub, queue, []byte(strings.Repeat("x", size)))
-}
-
-func TestStream_LargeFrameRenewsDeadlinePerChunk(t *testing.T) {
+func TestStream_DeadlineCovers256KiB(t *testing.T) {
 	t.Parallel()
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
-	dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}}
-	go func() {
-		for dw.flushCount() == 0 { // the snapshot goes out with the first flush
-			time.Sleep(time.Millisecond)
-		}
-		sub.Drop("test")
-	}()
-	streamSnapshot(t, dw, sub, 1<<20)
-	if got := strings.Count(dw.String(), "x"); got != 1<<20 {
-		t.Errorf("delivered %d bytes; want the whole snapshot", got)
-	}
-	if dw.renewed < 4 {
-		t.Errorf("deadline renewals = %d; want at least one per 256 KiB", dw.renewed)
+	small := []byte(strings.Repeat("x", 100<<10))
+	for _, tc := range []struct {
+		name     string
+		snapshot []byte
+		queued   int // small frames, sent as one batch
+		want     int
+	}{
+		{"one_large_frame", []byte(strings.Repeat("x", 1<<20)), 0, 1 << 20},
+		{"batch_of_small_frames", nil, 8, 8 * len(small)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, nil, nil)
+			sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+			defer sub.Drop("test")
+			queue := kit.h.wireQueue(sub)
+			for range tc.queued {
+				sub.Send(small)
+			}
+			dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				kit.h.stream(dw, httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil), sub, queue, tc.snapshot)
+			}()
+			waitFor(t, "all the data", func() bool { return strings.Count(dw.String(), "x") == tc.want })
+			sub.Drop("test")
+			<-done
+			// Less would mean a renewal per frame, more a chunk without one.
+			if got := slices.Max(dw.spans); got != 256<<10 {
+				t.Errorf("most bytes under one deadline = %d; want 256 KiB", got)
+			}
+		})
 	}
 }
 
 // Shutdown must not wait for a slow client to finish a large snapshot.
 func TestStream_DropStopsLargeFrameMidway(t *testing.T) {
 	t.Parallel()
+	kit := newTestHandler(t, nil, nil)
 	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
 	dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}, onWrite: func() { sub.Drop("shutdown") }}
-	streamSnapshot(t, dw, sub, 8<<20)
+	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
+	kit.h.stream(dw, r, sub, kit.h.wireQueue(sub), make([]byte, 8<<20))
 	body := dw.String()
 	if len(body) > 1<<20 {
 		t.Errorf("wrote %d bytes after the drop; want the rest abandoned", len(body))
@@ -491,6 +506,7 @@ func TestStream_DropStopsLargeFrameMidway(t *testing.T) {
 	if strings.Contains(body, "event:") {
 		t.Error("frame written into the middle of an unfinished one")
 	}
+	wantOneDisconnect(t, kit, "shutdown")
 }
 
 // Not parallel: it measures the heap.

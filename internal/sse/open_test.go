@@ -317,7 +317,7 @@ func dialRaw(t *testing.T, addr, request string) net.Conn {
 	return conn
 }
 
-const refusedRequest = "GET /sse/v1/users/42 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer valid\r\n\r\n"
+const rawRequest = "GET /sse/v1/users/42 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer valid\r\n\r\n"
 
 func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 	t.Parallel()
@@ -331,7 +331,7 @@ func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 				_, _ = w.Write(make([]byte, 10<<20))
 			})
 			srv := newTestServer(t, kit.h)
-			dialRaw(t, srv.Listener.Addr().String(), refusedRequest)
+			dialRaw(t, srv.Listener.Addr().String(), rawRequest)
 			waitFor(t, "the backend call", func() bool { return kit.backend.hits.Load() == 1 })
 			waitFor(t, "global slot", kit.limits.AcquireGlobal)
 		})
@@ -347,7 +347,7 @@ func TestOpen_RefusalDeadlineDoesNotOutliveResponse(t *testing.T) {
 		_, _ = io.WriteString(w, `{"reason":"no"}`)
 	})
 	srv := newTestServer(t, kit.h)
-	conn := dialRaw(t, srv.Listener.Addr().String(), refusedRequest)
+	conn := dialRaw(t, srv.Listener.Addr().String(), rawRequest)
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
