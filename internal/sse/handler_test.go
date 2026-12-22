@@ -1455,49 +1455,37 @@ func TestHandler_RawWireBytes(t *testing.T) {
 	_, _ = io.Copy(io.Discard, br)
 }
 
-// TestAuthenticate_ScrubsCredentialsFromRequest: after OpenSession the request
-// no longer carries Authorization, Cookie or forwarded headers (success and
-// failure), while the handshake result keeps the copies refresh replays.
-func TestAuthenticate_ScrubsCredentialsFromRequest(t *testing.T) {
+// The request must not keep a second copy of the credentials refresh replays.
+func TestReadCredentials_ScrubsCredentialsFromRequest(t *testing.T) {
 	t.Parallel()
-	for _, ok := range []bool{true, false} {
-		kit := newTestHandler(t, nil, nil)
-		if ok {
-			validMapBackend(kit.backend)
-		} else {
-			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusUnauthorized)
-			})
-		}
-		kit.h.authClient = auth.New(auth.Config{
-			BackendURL:       kit.backend.srv.URL,
-			OpenTimeout:      2 * time.Second,
-			ForwardedCookies: []string{"session"},
-			ForwardedHeaders: []string{"X-Api-Key"},
-		}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
+	kit := newTestHandler(t, nil, nil)
+	kit.h.authClient = auth.New(auth.Config{
+		BackendURL:       kit.backend.srv.URL,
+		OpenTimeout:      2 * time.Second,
+		ForwardedCookies: []string{"session"},
+		ForwardedHeaders: []string{"X-Api-Key"},
+	}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
 
-		r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-		r.Header.Set("Authorization", "Bearer valid")
-		r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})
-		r.Header.Set("X-Api-Key", "key-123")
-		var res handshakeResult
-		got := kit.h.authenticate(httptest.NewRecorder(), r, "users:42", &res)
-		if got != ok {
-			t.Fatalf("ok=%v: authenticate = %v", ok, got)
+	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
+	r.Header.Set("Authorization", "Bearer valid")
+	r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})
+	r.Header.Set("X-Api-Key", "key-123")
+	cr, ok := kit.h.readCredentials(httptest.NewRecorder(), r)
+	if !ok {
+		t.Fatal("readCredentials = false; want true")
+	}
+	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key"} {
+		if v := r.Header.Get(name); v != "" {
+			t.Errorf("request %s = %q; want scrubbed", name, v)
 		}
-		for _, name := range []string{"Authorization", "Cookie", "X-Api-Key"} {
-			if v := r.Header.Get(name); v != "" {
-				t.Errorf("ok=%v: request %s = %q after handshake; want scrubbed", ok, name, v)
-			}
-		}
-		if ok && (res.bearer != "valid" || res.fwd.Headers.Get("X-Api-Key") != "key-123" || len(res.fwd.Cookies) != 1) {
-			t.Errorf("handshake result lost credentials: bearer=%q fwd=%+v", res.bearer, res.fwd)
-		}
+	}
+	if cr.bearer != "valid" || cr.fwd.Headers.Get("X-Api-Key") != "key-123" || len(cr.fwd.Cookies) != 1 {
+		t.Errorf("credentials lost: bearer=%q fwd=%+v", cr.bearer, cr.fwd)
 	}
 }
 
 // Early rejections (bad X-Request-ID) must scrub credentials too.
-func TestAuthenticate_ScrubsCredentialsOnEarlyReject(t *testing.T) {
+func TestReadCredentials_ScrubsCredentialsOnEarlyReject(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	kit.h.authClient = auth.New(auth.Config{
@@ -1512,9 +1500,8 @@ func TestAuthenticate_ScrubsCredentialsOnEarlyReject(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})
 	r.Header.Set("X-Api-Key", "key-123")
 	r.Header.Set("X-Request-ID", "bad id with spaces")
-	var res handshakeResult
-	if kit.h.authenticate(httptest.NewRecorder(), r, "users:42", &res) {
-		t.Fatal("authenticate = true; want rejection for invalid X-Request-ID")
+	if _, ok := kit.h.readCredentials(httptest.NewRecorder(), r); ok {
+		t.Fatal("readCredentials = true; want rejection for invalid X-Request-ID")
 	}
 	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key"} {
 		if v := r.Header.Get(name); v != "" {
@@ -1523,32 +1510,5 @@ func TestAuthenticate_ScrubsCredentialsOnEarlyReject(t *testing.T) {
 	}
 	if kit.backend.hits.Load() != 0 {
 		t.Errorf("backend hits = %d; want 0 (rejected before OpenSession)", kit.backend.hits.Load())
-	}
-}
-
-// The subscriber's Done must close only through Drop, so Reason is always set
-// once Done fires — even when the request context is cancelled first.
-func TestHeadersAndPreamble_SubscriberOutlivesRequestContext(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil).WithContext(ctx)
-	hs := handshakeResult{
-		authMap: &auth.Whitelist{UserID: "u1", Tables: map[string]map[string]struct{}{"users": {"id": {}}}},
-		userID:  "u1",
-	}
-	sub, err := kit.h.headersAndPreamble(httptest.NewRecorder(), r, "users", "42", "users:42", router.KindExact, 0, hs)
-	if err != nil {
-		t.Fatalf("headersAndPreamble: %v", err)
-	}
-	cancel()
-	select {
-	case <-sub.Done():
-		t.Fatalf("Done closed by request cancellation (Reason=%q); want it closed only by Drop", sub.Reason())
-	default:
-	}
-	sub.Drop("client_closed")
-	if got := sub.Reason(); got != "client_closed" {
-		t.Fatalf("Reason = %q; want client_closed", got)
 	}
 }

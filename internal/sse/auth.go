@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -87,88 +88,48 @@ func (h *Handler) writeJSONReason(w http.ResponseWriter, r *http.Request, status
 	_ = json.NewEncoder(w).Encode(reasonBody{Reason: reason})
 }
 
-type handshakeResult struct {
-	authMap         *auth.Whitelist
-	requestID       string
-	bearer          string
-	fwd             auth.ForwardedAuth
-	clientIP        string
-	userID          string
-	globalAcquired  bool
-	perUserAcquired bool
+// credentials are the client's own; they are replayed on every refresh.
+type credentials struct {
+	requestID string
+	bearer    string
+	fwd       auth.ForwardedAuth
 }
 
-// authenticate writes the error response on failure. Admission limits and table
-// authorization are the caller's job.
-func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, channelStr string, res *handshakeResult) bool {
-	authHdr := r.Header.Get("Authorization")
-	token := ""
-	if t, ok := strings.CutPrefix(authHdr, "Bearer "); ok {
-		token = t
+// readCredentials writes the error response on failure. It strips the
+// credentials from the request so only the returned copy stays in memory.
+func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (credentials, bool) {
+	var cr credentials
+	if t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		cr.bearer = t
 	}
-	fwd := h.authClient.ForwardedFromRequest(r)
-	// The subscriber holds the copies it replays; the request should not keep
-	// a second copy, whichever way the handshake ends.
-	defer func() {
-		r.Header.Del("Authorization")
-		r.Header.Del("Cookie")
-		for name := range fwd.Headers {
-			r.Header.Del(name)
-		}
-	}()
-	if token == "" && fwd.Empty() {
-
+	cr.fwd = h.authClient.ForwardedFromRequest(r)
+	r.Header.Del("Authorization")
+	r.Header.Del("Cookie")
+	for name := range cr.fwd.Headers {
+		r.Header.Del(name)
+	}
+	if cr.bearer == "" && cr.fwd.Empty() {
 		h.writeStatusOnlyError(w, r, http.StatusUnauthorized, 0)
-		return false
+		return cr, false
 	}
-	requestID := r.Header.Get("X-Request-ID")
-	if requestID == "" {
-		requestID = newRequestID()
-	} else if !validRequestID(requestID) {
-
+	cr.requestID = r.Header.Get("X-Request-ID")
+	if cr.requestID == "" {
+		cr.requestID = newRequestID()
+	} else if !validRequestID(cr.requestID) {
 		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_request_id")
-		return false
+		return cr, false
 	}
-
-	authMap, err := h.authClient.OpenSession(r.Context(), token, fwd, channelStr, requestID)
-	if err != nil {
-		h.writeAuthError(w, r, err)
-		return false
-	}
-	res.authMap = authMap
-	res.requestID = requestID
-	res.bearer = token
-	res.fwd = fwd
-	return true
+	return cr, true
 }
 
-func (h *Handler) runHandshake(w http.ResponseWriter, r *http.Request, table, channelStr string) (handshakeResult, bool) {
-	var res handshakeResult
-
-	if !h.limits.AcquireGlobal() {
-		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
-		return res, false
+// fetchSession returns the grant and the ready-to-send snapshot frame. The raw
+// snapshot is detached: the grant lives as long as the stream.
+func (h *Handler) fetchSession(ctx context.Context, cr credentials, channel string) (*auth.Whitelist, []byte, error) {
+	grant, err := h.authClient.OpenSession(ctx, cr.bearer, cr.fwd, channel, cr.requestID)
+	if err != nil {
+		return nil, nil, err
 	}
-	res.globalAcquired = true
-
-	ip := h.clientIP(r)
-	res.clientIP = ip
-
-	if !h.authenticate(w, r, channelStr, &res) {
-		return res, false
-	}
-
-	userID := res.authMap.UserID
-	res.userID = userID
-	if ok, _ := h.limits.AcquirePerUser(userID); !ok {
-		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
-		return res, false
-	}
-	res.perUserAcquired = true
-
-	if _, ok := res.authMap.Tables[table]; !ok {
-		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
-		return res, false
-	}
-	return res, true
+	snapshot := h.enc.EncodeInitialData(grant.InitialData)
+	grant.InitialData = nil
+	return grant, snapshot, nil
 }

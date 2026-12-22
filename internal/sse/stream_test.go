@@ -51,6 +51,12 @@ func openStream(t *testing.T, client *http.Client, url string) *http.Response {
 	return resp
 }
 
+func runTestStream(kit *testHandlerKit, w http.ResponseWriter, r *http.Request, sub *router.Subscriber) {
+	queue := kit.h.wireQueue(sub)
+	kit.h.bc.Register(sub)
+	kit.h.stream(w, r, sub, queue, nil)
+}
+
 const testPrelude = "retry: 15000\n\n"
 
 func TestStream_DeliversSentFrame(t *testing.T) {
@@ -222,7 +228,7 @@ func TestStream_NoFramesAfterRevokeErrorFrame(t *testing.T) {
 		router.SubscriberDeps{Parent: context.Background()})
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
-	go func() { defer close(done); kit.h.stream(gw, r, sub, nil) }()
+	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
 	kit.bc.firstSub(t)
 
 	gate := make(chan struct{})
@@ -314,7 +320,7 @@ func TestStream_ServerShutdownCompletesAfterDrop(t *testing.T) {
 }
 
 // A stream registering after Broadcaster.Shutdown's snapshot must still be released.
-func TestStream_OpenAfterBroadcasterShutdown_GetsShutdownFrame(t *testing.T) {
+func TestStream_OpenAfterBroadcasterShutdown_Gets503(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	validMapBackend(kit.backend)
@@ -329,9 +335,8 @@ func TestStream_OpenAfterBroadcasterShutdown_GetsShutdownFrame(t *testing.T) {
 	bc.Shutdown()
 
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "event: shutdown") {
-		t.Fatalf("body = %q; want shutdown frame", body)
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "5" {
+		t.Fatalf("status = %d, Retry-After = %q; want 503 and 5", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -349,7 +354,7 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 		router.SubscriberDeps{Parent: context.Background()})
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
-	go func() { defer close(done); kit.h.stream(gw, r, sub, nil) }()
+	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
 	kit.bc.firstSub(t)
 
 	gate := make(chan struct{})
@@ -389,31 +394,6 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	<-done
 }
 
-// Once the client has the response, it must already be routable: a row it
-// writes right after connecting is never missed.
-func TestStream_RegistersBeforeFirstWrite(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	gate := make(chan struct{})
-	gw := &gatedWriter{hdr: http.Header{}, gate: gate, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"},
-		router.SubscriberDeps{Parent: context.Background()})
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	done := make(chan struct{})
-	go func() { defer close(done); kit.h.stream(gw, r, sub, nil) }()
-
-	<-gw.blocked // the first write is parked: nothing has reached the client yet
-	kit.bc.mu.Lock()
-	registered := len(kit.bc.subs)
-	kit.bc.mu.Unlock()
-	close(gate)
-	sub.Drop("test")
-	<-done
-	if registered != 1 {
-		t.Fatalf("registered subscribers at first write = %d; want 1", registered)
-	}
-}
-
 // shutdownBroadcaster mimics a closed router.Broadcaster: Register drops the
 // late registrant with "shutdown".
 type shutdownBroadcaster struct{ fakeBroadcaster }
@@ -423,8 +403,8 @@ func (s *shutdownBroadcaster) Register(sub *router.Subscriber) {
 	sub.Drop("shutdown")
 }
 
-// A handshake racing service shutdown still gets the prelude and then an
-// explicit shutdown frame, not a bare disconnect.
+// A shutdown too late to be answered with 503 still ends the stream with an
+// explicit frame, not a bare disconnect.
 func TestStream_LateRegistrantGetsShutdownFrame(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
@@ -433,7 +413,7 @@ func TestStream_LateRegistrantGetsShutdownFrame(t *testing.T) {
 	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"},
 		router.SubscriberDeps{Parent: context.Background()})
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	kit.h.stream(gw, r, sub, nil)
+	runTestStream(kit, gw, r, sub)
 
 	body := gw.String()
 	if !strings.HasPrefix(body, testPrelude) {
@@ -453,7 +433,7 @@ func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil).WithContext(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); kit.h.stream(httptest.NewRecorder(), r, sub, nil) }()
+	go func() { defer close(done); runTestStream(kit, httptest.NewRecorder(), r, sub) }()
 	kit.bc.firstSub(t)
 	cancel()
 	<-done

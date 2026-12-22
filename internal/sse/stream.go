@@ -8,8 +8,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/jackc/pglogrepl"
-
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/router"
 )
@@ -30,105 +28,108 @@ func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
 
 var preludeFrame = []byte("retry: 15000\n\n")
 
-func (h *Handler) runWriter(
-	w http.ResponseWriter,
-	r *http.Request,
-	table, pk, channelStr string,
-	kind router.Kind,
-	startLSN pglogrepl.LSN,
-	hs handshakeResult,
-) {
-	sub, err := h.headersAndPreamble(w, r, table, pk, channelStr, kind, startLSN, hs)
-	if err != nil {
+// serveStream runs one subscription end to end. The subscriber is registered
+// before the backend reads its snapshot, so no change can fall between the two.
+func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
+	if !h.limits.AcquireGlobal() {
+		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+		return
+	}
+	defer h.limits.ReleaseGlobal()
+
+	cr, ok := h.readCredentials(w, r)
+	if !ok {
 		return
 	}
 
-	var initialFrame []byte
-	if len(hs.authMap.InitialData) > 0 {
-		frame, overflow := h.enc.EncodeInitialData(hs.authMap.InitialData)
-		if overflow {
-			h.logger.Warn().
-				Str("subscriber_id", sub.ID()).
-				Int("initial_data_bytes", len(hs.authMap.InitialData)).
-				Msg("sse initial_data exceeds max_payload_bytes; skipping")
-		} else {
-			initialFrame = frame
+	// Not tied to the request context: Done fires only through Drop, so a
+	// reason is always set.
+	sub := router.NewSubscriber(sc, router.SubscriberDeps{})
+	queue := h.wireQueue(sub)
+	h.bc.Register(sub)
+	defer func() {
+		sub.Drop("client_closed")
+		h.bc.Deregister(sub)
+	}()
+
+	// A dropped subscriber must not wait for a slow backend.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(sub.Context(), cancel)
+	defer stop()
+
+	grant, snapshot, err := h.fetchSession(ctx, cr, channel)
+	if err != nil {
+		h.writeAuthError(w, r, err)
+		return
+	}
+	if ok, _ := h.limits.AcquirePerUser(grant.UserID); !ok {
+		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
+		return
+	}
+	defer h.limits.ReleasePerUser(grant.UserID)
+	if _, ok := grant.Tables[sc.Table]; !ok {
+		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
+		return
+	}
+
+	sess := auth.NewSubscriber(
+		auth.SubscriberConfig{
+			InitialMap: grant,
+			UserID:     grant.UserID,
+			Channel:    channel,
+			DefaultTTL: time.Duration(h.authCfg.DefaultTTLSeconds) * time.Second,
+			Bearer:     cr.bearer,
+			Forwarded:  cr.fwd,
+		},
+		auth.SubscriberDeps{Sub: sub, Client: h.authClient, Logger: h.logger},
+	)
+
+	if clean := sub.Activate(sess.Filter); !clean && len(snapshot) > 0 {
+		// The root changed while the backend was reading it. Delivery is on
+		// now, so a second snapshot cannot be older than the stream.
+		snapshot = nil
+		fresh, next, err := h.fetchSession(ctx, cr, channel)
+		if err != nil {
+			h.writeAuthError(w, r, err)
+			return
+		}
+		if sess.Recheck(fresh) {
+			snapshot = next
 		}
 	}
+	select {
+	case <-sub.Done():
+		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+		return
+	default:
+	}
 
-	h.stream(w, r, sub, initialFrame)
-}
-
-func (h *Handler) headersAndPreamble(
-	w http.ResponseWriter,
-	r *http.Request,
-	table, pk, channelStr string,
-	kind router.Kind,
-	startLSN pglogrepl.LSN,
-	hs handshakeResult,
-) (sub *router.Subscriber, err error) {
-	sub = router.NewSubscriber(
-		router.SubscriberConfig{
-			Kind:     kind,
-			Schema:   "public",
-			Table:    table,
-			PK:       pk,
-			StartLSN: startLSN,
-		},
-		// Not tied to the request: stream drops the subscriber itself when the
-		// client goes away, so Done never fires without a Reason.
-		router.SubscriberDeps{Parent: context.WithoutCancel(r.Context())},
-	)
-
-	ttl := time.Duration(h.authCfg.DefaultTTLSeconds) * time.Second
-	authSub := auth.NewSubscriber(
-		auth.SubscriberConfig{
-			InitialMap: hs.authMap,
-			UserID:     hs.userID,
-			Channel:    channelStr,
-			DefaultTTL: ttl,
-			Bearer:     hs.bearer,
-			Forwarded:  hs.fwd,
-		},
-		auth.SubscriberDeps{
-			Sub:    sub,
-			Client: h.authClient,
-			Logger: h.logger,
-		},
-	)
-	sub.Activate(authSub.Filter)
-
-	go authSub.RefreshLoop(r.Context())
+	go sess.RefreshLoop(ctx)
 
 	h.writeSSEHeaders(w, r)
-
 	h.logger.Info().
 		Str("subscriber_id", sub.ID()).
-		Str("kind", string(kind)).
-		Str("channel", channelStr).
-		Str("table", table).
-		Str("pk", pk).
-		Str("start_lsn", startLSN.String()).
-		Str("user_id", hs.authMap.UserID).
-		Str("auth_request_id", hs.requestID).
-		Str("client_ip", hs.clientIP).
+		Str("kind", sub.KindString()).
+		Str("channel", channel).
+		Str("table", sc.Table).
+		Str("pk", sc.PK).
+		Str("start_lsn", sc.StartLSN.String()).
+		Str("user_id", grant.UserID).
+		Str("auth_request_id", cr.requestID).
+		Str("client_ip", h.clientIP(r)).
 		Msg("sse subscriber connected")
 
-	return sub, nil
+	h.stream(w, r, sub, queue, snapshot)
 }
 
-// stream owns the response on the handler's goroutine for the subscriber's
-// lifetime. The router only enqueues (non-blocking), so a slow client stalls
-// nobody but itself and is dropped by the write deadline.
-func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Subscriber, initialFrame []byte) {
-	rc := http.NewResponseController(w)
-	kind := sub.KindString()
-
-	queueCap := h.routerCfg.ExactBuffer
+// wireQueue connects the router to the stream loop. The router only enqueues.
+func (h *Handler) wireQueue(sub *router.Subscriber) chan []byte {
+	size := h.routerCfg.ExactBuffer
 	if sub.Kind() == router.KindWildcard {
-		queueCap = h.routerCfg.WildcardBuffer
+		size = h.routerCfg.WildcardBuffer
 	}
-	queue := make(chan []byte, queueCap)
+	queue := make(chan []byte, size)
 	sub.WireSendFunc(func(frame []byte) bool {
 		select {
 		case queue <- frame:
@@ -137,6 +138,15 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 			return false
 		}
 	})
+	return queue
+}
+
+// stream owns the response on the handler's goroutine for the subscriber's
+// lifetime. The router only enqueues (non-blocking), so a slow client stalls
+// nobody but itself and is dropped by the write deadline.
+func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Subscriber, queue chan []byte, snapshot []byte) {
+	rc := http.NewResponseController(w)
+	kind := sub.KindString()
 
 	write := func(frames ...[]byte) error {
 		_ = rc.SetWriteDeadline(time.Now().Add(h.cfg.WriteTimeout))
@@ -154,13 +164,12 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 	}
 
 	reason := "client_closed"
-	defer func() { h.metrics.SubscriberDisconnects(reason).Inc() }()
+	defer func() {
+		h.metrics.SubscriberDisconnects(reason).Inc()
+		h.logger.Info().Str("subscriber_id", sub.ID()).Str("reason", reason).Msg("sse subscriber disconnected")
+	}()
 
-	// Registered before the first flush: once the client sees the response,
-	// rows written after that moment reach it.
-	h.bc.Register(sub)
-	defer h.bc.Deregister(sub)
-	if err := write(preludeFrame, initialFrame); err != nil {
+	if err := write(preludeFrame, snapshot); err != nil {
 		reason = writeFailureReason(err)
 		sub.Drop(reason)
 		return
@@ -185,7 +194,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 		case frame := <-queue:
 			frames := [][]byte{frame}
 		batch:
-			for len(frames) < queueCap {
+			for len(frames) < cap(queue) {
 				select {
 				case f := <-queue:
 					frames = append(frames, f)

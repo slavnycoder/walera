@@ -130,8 +130,9 @@ func (h *Handler) serveExact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channelStr := table + ":" + pk
-	h.runHandshakeAndWriter(w, r, table, pk, channelStr, router.KindExact, startLSN)
+	h.serveStream(w, r, router.SubscriberConfig{
+		Kind: router.KindExact, Schema: "public", Table: table, PK: pk, StartLSN: startLSN,
+	}, table+":"+pk)
 }
 
 func (h *Handler) serveWildcard(w http.ResponseWriter, r *http.Request) {
@@ -147,35 +148,9 @@ func (h *Handler) serveWildcard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channelStr := table + ":all"
-	h.runHandshakeAndWriter(w, r, table, "", channelStr, router.KindWildcard, startLSN)
-}
-
-func (h *Handler) runHandshakeAndWriter(
-	w http.ResponseWriter,
-	r *http.Request,
-	table, pk, channelStr string,
-	kind router.Kind,
-	startLSN pglogrepl.LSN,
-) {
-
-	var hs handshakeResult
-	defer func() {
-		if hs.globalAcquired {
-			h.limits.ReleaseGlobal()
-		}
-		if hs.perUserAcquired {
-			h.limits.ReleasePerUser(hs.userID)
-		}
-	}()
-
-	res, ok := h.runHandshake(w, r, table, channelStr)
-	hs = res
-	if !ok {
-		return
-	}
-
-	h.runWriter(w, r, table, pk, channelStr, kind, startLSN, hs)
+	h.serveStream(w, r, router.SubscriberConfig{
+		Kind: router.KindWildcard, Schema: "public", Table: table, StartLSN: startLSN,
+	}, table+":all")
 }
 
 func (h *Handler) parseSinceLSN(w http.ResponseWriter, r *http.Request) (pglogrepl.LSN, bool) {

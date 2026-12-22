@@ -129,40 +129,22 @@ func (e *Encoder) EncodeError(reason string) []byte {
 	return out
 }
 
-// EncodeInitialData emits the auth-supplied startup payload as a single
-// `event: initial_data` SSE frame. The raw JSON is compacted to strip any
-// embedded whitespace/newlines that would otherwise break SSE framing.
-// Returns (nil, false) when raw is empty or the JSON literal `null`, so
-// the caller can skip the write without special-casing absent payloads.
-// Returns (nil, true) when the encoded frame exceeds maxPayloadBytes.
-func (e *Encoder) EncodeInitialData(raw json.RawMessage) ([]byte, bool) {
-	if len(raw) == 0 {
-		return nil, false
+// EncodeInitialData emits the backend's snapshot as one `event: initial_data`
+// frame, compacted because raw newlines would break SSE framing. It returns
+// nil when there is nothing to send. The auth client bounds the size; the
+// buffer stays out of the pool so a large snapshot is not kept alive there.
+func (e *Encoder) EncodeInitialData(raw json.RawMessage) []byte {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
 	}
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, false
-	}
-
-	buf := e.bufPool.Get().(*bytes.Buffer)
-	defer func() {
-		buf.Reset()
-		e.bufPool.Put(buf)
-	}()
-
-	buf.WriteString("event: initial_data\ndata: ")
+	const prefix, suffix = "event: initial_data\ndata: ", "\n\n"
+	buf := bytes.NewBuffer(make([]byte, 0, len(prefix)+len(raw)+len(suffix)))
+	buf.WriteString(prefix)
 	if err := json.Compact(buf, raw); err != nil {
-
-		return nil, false
+		return nil
 	}
-	buf.WriteString("\n\n")
-
-	if e.maxPayloadBytes > 0 && buf.Len() > e.maxPayloadBytes {
-		return nil, true
-	}
-
-	out := make([]byte, buf.Len())
-	copy(out, buf.Bytes())
-	return out, false
+	buf.WriteString(suffix)
+	return buf.Bytes()
 }
 
 func (e *Encoder) EncodeHeartbeat() []byte {
