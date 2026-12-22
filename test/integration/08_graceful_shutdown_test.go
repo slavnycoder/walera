@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"syscall"
@@ -125,6 +127,46 @@ func Test08GracefulShutdown(t *testing.T) {
 		t.Errorf("binary stderr missing 'shutdown' log entries; stderr:\n%s", stderr)
 	}
 
+}
+
+// Shutdown must not wait for a backend that is still preparing its answer.
+func Test08ShutdownWhileOpening(t *testing.T) {
+	t.Parallel()
+	h := NewHarness(t)
+	grantLists(h.Auth)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	asked, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h.Auth.SetSnapshot(func(string, int64) json.RawMessage {
+		close(asked)
+		<-release
+		return nil
+	})
+	status := make(chan int, 1)
+	go func() {
+		code, _ := rawHandshake(ctx, h.Binary.BaseURL(), "todo_lists/1", "tok")
+		status <- code
+	}()
+	select {
+	case <-asked:
+	case <-ctx.Done():
+		t.Fatal("the backend was never asked")
+	}
+
+	if err := h.Binary.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM: %v", err)
+	}
+	select {
+	case code := <-status:
+		if code != http.StatusServiceUnavailable {
+			t.Errorf("status = %d; want 503", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("no answer within 3s of SIGTERM")
+	}
+	h.Binary.WaitForStderr(t, "shutdown complete", 3*time.Second)
 }
 
 func itoa(n int) string {
