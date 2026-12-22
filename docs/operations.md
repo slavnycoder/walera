@@ -26,7 +26,7 @@ The listener speaks HTTP/1.1 and unencrypted HTTP/2 (h2c) and has no TLS.
 Put a reverse proxy in front for TLS, and disable response buffering for
 `/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). Keep the
 proxy's read timeout above 20 s: opening a stream can take two auth backend
-calls of up to 10 s each. An open stream sends a heartbeat every 15 s.
+calls of up to 10 s each.
 
 Two flags exist besides the environment:
 
@@ -58,12 +58,10 @@ When the replication connection drops, Walera reconnects by itself with
 backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
 meanwhile.
 
-Changes committed before the new replication slot are not streamed, so
-Walera closes every stream with `replication_gap` each time it creates a
-slot, at startup and on every reconnect attempt, even if replication then
-fails to start. All clients then reconnect at once, and the auth backend has
-to serve a snapshot for each stream; repeated failures repeat this at the
-backoff interval.
+Walera closes every stream with `replication_gap` each time it creates a slot,
+at startup and on every reconnect attempt, even if replication then fails to
+start. All clients then reconnect at once, and the auth backend has to serve a
+snapshot for each stream.
 
 ## Metrics
 
@@ -74,7 +72,7 @@ collectors:
 | --- | --- | --- |
 | `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` — includes streams still being opened |
 | `walera_events_sent_total` | counter | `type`: `exact`, `wildcard` — `tx` frames written |
-| `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` |
+| `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` — opened streams only |
 | `walera_auth_requests_total` | counter | `result`: `ok`, `unauthorized`, `forbidden`, `not_found`, `unavailable` (handshakes and refreshes) |
 | `walera_pg_connection_status` | gauge | `1` connected, `0` disconnected (updated every 5 s) |
 
@@ -109,6 +107,14 @@ groups:
         expr: increase(walera_subscriber_disconnects_total{reason="slow_consumer"}[15m]) > 10
         annotations:
           summary: Clients are being dropped for not keeping up.
+      - alert: WaleraReplicationGap
+        # The series appears with the first gap, which increase() alone misses.
+        expr: |
+          increase(walera_subscriber_disconnects_total{reason="replication_gap"}[15m]) > 0
+            or walera_subscriber_disconnects_total{reason="replication_gap"}
+              unless walera_subscriber_disconnects_total{reason="replication_gap"} offset 15m
+        annotations:
+          summary: Replication was interrupted; all streams were closed for a fresh snapshot.
 ```
 
 ## Shutdown
@@ -119,9 +125,9 @@ On `SIGTERM` or `SIGINT`, at the same time:
   the temporary slot; no further transactions are routed;
 - the HTTP server stops accepting connections and waits up to 9 s for open
   streams to finish;
-- every stream gets `event: shutdown` (`{"reason":"service_restart"}`) and
-  closes, so clients reconnect elsewhere or later (for a stream in the middle
-  of a large frame, see [Fixed limits](#fixed-limits)).
+- every open stream gets `event: shutdown` (`{"reason":"service_restart"}`),
+  unless it is in the middle of a large frame, and closes; streams still
+  opening get `503`. Clients reconnect elsewhere or later.
 
 Finally the admin connection to PostgreSQL is closed. This normally takes well under a second. If it is not done after 10 s,
 Walera exits with status 1. Give the container at least 10 s to stop (the
@@ -163,7 +169,7 @@ header values or `initial_data`. Messages worth watching:
 | Message | Level | Meaning |
 | --- | --- | --- |
 | `WAL reader: transient error; reconnecting` | warn | Replication connection lost. Streams are closed with `replication_gap` once it is back. |
-| `replication gap: subscribers dropped` | warn | A new replication slot was created; `subscribers` streams were closed (see [Health and readiness](#health-and-readiness)). |
+| `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
 | `relation skipped: PK constraint not met` | warn | A published table has no usable primary key (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. |
 | `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of the line above. |
@@ -174,6 +180,7 @@ header values or `initial_data`. Messages worth watching:
 | `auth permission refresh failed` | warn | A refresh attempt failed; `result` says how. |
 | `auth: unexpected backend status` | warn | The auth backend answered something other than 200/401/403/404. |
 | `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out. |
+| `auth: response body read failed` | warn | The connection broke or the timeout passed in the middle of the answer, for example a large snapshot. |
 | `auth: response too large` | warn | A response body was over 10 MiB. |
 | `auth: response parse failed` | warn | A `200` body was not valid JSON or had no `user_id`. |
 | `bootstrap: publication membership differs from WALERA_TABLES; reconcile manually via ALTER PUBLICATION` | warn | The publication and `WALERA_TABLES` disagree. |
@@ -181,8 +188,7 @@ header values or `initial_data`. Messages worth watching:
 | `shutdown: hard cap reached; forced exit` | error | Shutdown took longer than 10 s. |
 
 `info` (default) logs `sse subscriber connected` and
-`sse subscriber disconnected` (with its `reason`) for every opened stream.
-`WALERA_LOG_LEVEL=debug` adds `subscriber registered` and
-`subscriber deregistered`, which include streams refused while opening, and
-notes on ignored WAL messages (type, origin, truncate) and cancelled standby
+`sse subscriber disconnected` (with its `reason`). `WALERA_LOG_LEVEL=debug`
+adds `subscriber registered` and `subscriber deregistered` (refused streams
+too), ignored WAL messages (type, origin, truncate) and cancelled standby
 updates.

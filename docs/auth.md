@@ -69,7 +69,7 @@ gets `401` from Walera without a backend call.
 | `user_id` | Required, non-empty. Used for the per-user limit of 10 streams and in logs. |
 | `tables` | Table name (no schema) → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. |
 | `ttl_seconds` | Optional refresh interval for this stream. Read from the handshake only. |
-| `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). Ignored on refresh. |
+| `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |
 
 A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts
 as unavailable.
@@ -77,7 +77,8 @@ as unavailable.
 ## Snapshot
 
 Return the full state of the screen as `initial_data`, one array per table,
-with the same column names as in `tx` frames.
+with the same column names and [value formats](../README.md#frames) as in
+`tx` frames; `bigint` and `numeric`, for example, are strings there.
 
 - Read it from the primary database while handling the request, never from a
   cache or a replica, and in one `REPEATABLE READ` transaction when it takes
@@ -88,12 +89,10 @@ with the same column names as in `tx` frames.
   deduplicate by it. If the second answer has no snapshot or a different
   grant, the client gets `503` with `Retry-After: 5`.
 - When the row or list does not exist, return an empty snapshot
-  (`{"items":[]}`) or answer `404`. A `null` or missing `initial_data` means
-  that your backend does not send snapshots: a reconnecting client would keep
-  showing deleted data.
-- Include only columns listed in `tables`: Walera does not check the snapshot.
-- Walera sends `bigint` and `numeric` as strings in `tx` frames. Compare keys
-  as strings.
+  (`{"items":[]}`) or answer `404`. With a `null` or missing `initial_data`, a
+  reconnecting client would keep showing deleted data.
+- Include the primary key of every row, and otherwise only columns listed in
+  `tables`: Walera does not check the snapshot.
 
 ## Status codes
 
@@ -104,8 +103,7 @@ with the same column names as in `tx` frames.
 | Anything else, including redirects (never followed), `429`, `5xx`, timeouts, connection errors | `503` with `Retry-After: 5`. | Retried after 1 s, 3 s and 9 s; if all four attempts fail, the stream ends with `auth_unavailable`. |
 
 Deny bodies reach the client verbatim with `Content-Type: application/json`,
-so do not put anything there the client must not see. Keep them short: the
-client has 5 s to receive the whole body.
+so do not put anything there the client must not see.
 
 A revocation therefore takes effect at the next refresh: within one TTL, or
 1.5 TTL for a stream's first refresh. During a backend outage a stream

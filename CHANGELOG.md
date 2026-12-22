@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes used to apply mid-stream.
 - **Breaking: the backend request carries `snapshot`**, `true` on open and
   `false` on refresh. Opening may call the backend twice.
-- Opening a stream allows the backend 10 s (was 2 s) and a 10 MiB response
-  (was 64 KiB).
+- Opening a stream allows the backend 10 s (was 2 s). Every backend response,
+  on open and on refresh, may be up to 10 MiB (was 64 KiB).
 - `subscriber registered` and `subscriber deregistered` are logged at `debug`;
   `sse subscriber disconnected` (`info`) gives the reason a stream ended. The
   `multi_root` warning now starts with `subscriber dropped:`.

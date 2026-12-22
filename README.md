@@ -105,7 +105,9 @@ Request options:
   forwarded to the auth backend. Walera generates one when absent.
 - `?since_lsn=16/B374D848` — skip transactions committed at or before this
   WAL position. Default: the last position Walera has processed. It filters
-  only; it cannot replay older changes.
+  only; it cannot replay older changes. A value ahead of the database's
+  current position hides new changes, and the stream may then miss what its
+  snapshot does not have.
 - CORS: origins listed in `WALERA_CORS_ORIGINS` get
   `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`.
   `OPTIONS` preflights are answered for both endpoints.
@@ -120,7 +122,7 @@ The stream starts with `retry: 15000` (reconnect after 15 s). Then:
 
 | Frame | Meaning |
 | --- | --- |
-| `event: initial_data` | Sent first when the backend returned `initial_data`: that JSON, the full state of the screen. Replace local state with it. |
+| `event: initial_data` | Sent first when the backend returned `initial_data`: the full state of the screen. |
 | `event: tx` | One committed transaction. `id:` is the PostgreSQL transaction ID. |
 | `event: error` | The stream is ending. `data: {"reason":"…"}`, see below. |
 | `event: shutdown` | Walera is stopping. `data: {"reason":"service_restart"}`. Reconnect. |
@@ -151,7 +153,22 @@ A `tx` frame:
 - An `update` that leaves no allowed column besides the primary key is not
   sent.
 
-Error reasons:
+### Applying frames
+
+- `initial_data` is an object: table name → array of rows
+  ([format](docs/auth.md#snapshot)). Replace local state with it.
+- Find rows by table and primary key, compared as strings: `pk` is always a
+  string, while a key in the snapshot may be a number.
+- `insert` and `update` do the same: merge the columns in `data` into the row
+  with that key, or create the row if it is absent.
+- `delete` removes the row; an absent row is not an error.
+- If reopening the stream returns `401`, `403` or `404`, clear what the
+  client shows.
+
+A change may be in both the snapshot and the stream; these rules make that
+harmless.
+
+### Error reasons
 
 | Reason | Cause |
 | --- | --- |
@@ -159,12 +176,16 @@ Error reasons:
 | `auth_unavailable` | A permission refresh kept failing after retries. |
 | `slow_consumer` | The client did not keep up (its queue filled up). |
 | `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |
-| `replication_gap` | Walera started a new replication slot; changes committed before it were not streamed. |
+| `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. While the connection is down, streams stay open and carry only heartbeats. |
 | `multi_root` | A transaction changed two rows of the subscribed table (row streams only). |
 | `grants_changed` | A permission refresh returned a different set of tables or columns. |
 
 After any of these, or when the connection drops without one, reconnect: a
-new stream starts with a fresh snapshot.
+new stream starts with a fresh snapshot. A `503` is normal at that point; try
+again after a few seconds. `EventSource` reconnects by itself only until it
+gets an answer other than `200`: then create a new one. It does not show the
+status either, so telling `503` from `401`, `403` or `404` takes a
+fetch-based client.
 
 ### Handshake errors
 
@@ -182,17 +203,21 @@ new stream starts with a fresh snapshot.
 - **Atomic.** One `tx` frame per committed transaction, containing all of
   that transaction's changes the subscriber may see — never part of one.
 - **Ordered.** Frames arrive in commit order. No transaction is sent twice.
-- **Complete on open.** A transaction committed while the backend reads the
-  snapshot is in the snapshot or follows it as a `tx` frame. It may be in
-  both, so apply changes by primary key, merging columns. If your backend
-  sends no [snapshot](docs/auth.md#snapshot), load state from your API each
-  time a stream opens.
+- **Complete on open.** A transaction that touches the subscribed row (for a
+  table stream, any row of the table) and commits while the backend reads the
+  snapshot is in the snapshot, follows it as a `tx` frame, or both. For
+  changes to child rows only, see [rule 2](#writer-side-discipline). If your
+  backend sends no snapshot, open the stream first, keep the `tx` frames that
+  arrive while you load state from your API, then apply them on top.
 - **No silent gaps.** Walera stores nothing and has no `Last-Event-ID`
   replay. When it knows a stream missed something, it closes it with
-  `replication_gap` or `multi_root`. Three things are not reported:
-  `TRUNCATE`; a change that cannot be decoded (logged as `change skipped`);
-  and, with synchronous replication, a transaction streamed just before it
-  became visible to the query that read the snapshot.
+  `replication_gap` or `multi_root`. Not reported:
+  - `TRUNCATE`;
+  - a changed primary key: the stream of the old row gets nothing, and a
+    table stream gets an `update` with the new key but no `delete` of the old;
+  - a change that cannot be decoded (logged as `change skipped`);
+  - with synchronous replication, a transaction streamed just before it
+    became visible to the query that read the snapshot.
 
 A row subscriber receives a transaction when it touches that row. The frame
 then also carries the transaction's other changes in the `public` schema that
@@ -201,12 +226,11 @@ order's subscribers.
 
 ### Writer-side discipline
 
-1. **One root row per transaction.** A transaction that changes two
-   different rows of the subscribed table (say `orders` 42 and 99) closes
-   the streams of both rows with `multi_root`, and their clients reconnect
-   for a fresh snapshot. Table (`/all`) subscribers receive it as usual.
-   Use this to move a child from one root to another: touch both roots in
-   the same transaction.
+1. **One root row per transaction.** A transaction that changes two different
+   rows of the subscribed table (say `orders` 42 and 99) closes the streams of
+   both rows with `multi_root`; table (`/all`) subscribers receive it as
+   usual. To move a child between roots, touch both in one transaction: both
+   rows' clients then get a fresh snapshot.
 2. **Touch the root with its children.** A change to a child row reaches the
    root's subscribers only if the same transaction also changes the root row
    (an `updated_at` trigger on the child table does this).

@@ -102,13 +102,10 @@ shapes another's frame.
 
 Every TTL, each stream asks the auth backend again with the client's stored
 credentials and `snapshot: false`. The whitelist never changes during a
-stream, because a client cannot patch its state to a different grant: other
-tables or columns end the stream with `grants_changed`. A denial, a different
-`user_id` or the subscribed table missing from the grant ends it with
-`auth_revoked`. Transport failures are retried three times (1 s, 3 s, 9 s)
-and then end it with `auth_unavailable`. Frames still queued when a stream
-ends are discarded, so nothing sent under an old grant leaks after a
-revocation.
+stream, because a client cannot patch its state to a different grant: a
+changed or denied grant ends the stream (reasons and retries:
+[docs/auth.md](auth.md#status-codes)). Frames still queued when a stream ends
+are discarded, so nothing sent under an old grant leaks after a revocation.
 
 ## Slow consumers
 
@@ -117,9 +114,8 @@ stream) and a 5 s deadline for every 256 KiB written, so a large snapshot can
 reach a slow but live client. A full queue or a missed deadline ends that
 stream with `slow_consumer`. On HTTP/2 a stream's deadline cannot free a
 connection whose client stopped reading, so the server also closes any
-connection that accepts no bytes for 5 s. Nothing else waits for a slow
-client: the router never blocks on it, and the WAL reader never waits on a
-single subscriber.
+connection that accepts no bytes for 5 s. Neither the router nor the WAL
+reader ever waits for a client.
 
 ## Shutdown
 
