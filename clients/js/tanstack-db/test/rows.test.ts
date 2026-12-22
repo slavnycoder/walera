@@ -184,7 +184,7 @@ test("a listener that throws on the first snapshot harms neither the stream nor 
   assert.deepEqual([orders.status, items.status], ["ready", "ready"]);
   assert.deepEqual([plain(orders), plain(items)], [[order], [milk]]);
   assert.equal(server.requests.length, 1);
-  assert.deepEqual(logged.mock.calls[0]!.arguments, ["walera: a listener of a collection failed", error]);
+  assert.deepEqual(logged.mock.calls[0]!.arguments, ["walera: a collection or its listener failed", error]);
 });
 
 test("a listener that throws on a transaction harms neither the stream nor the other collections", async (t) => {
@@ -218,7 +218,7 @@ test("a listener that throws while a collection starts leaves it live", async (t
   await items.reload();
   broken = false;
   assert.equal(items.status, "ready");
-  assert.equal(logged.mock.calls[0]!.arguments[0], "walera: a listener of a collection failed");
+  assert.equal(logged.mock.calls[0]!.arguments[0], "walera: a collection or its listener failed");
   server.last.tx(1, put("update", "items", { ...milk, title: "Oat milk" }));
   await settle();
   assert.deepEqual(plain(items), [{ ...milk, title: "Oat milk" }]);

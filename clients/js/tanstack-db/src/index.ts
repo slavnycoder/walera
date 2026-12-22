@@ -2,13 +2,19 @@ import type { CollectionConfig } from "@tanstack/db";
 import { connect, type Connection, type Options, type Status } from "@walera/client";
 
 export interface SourceOptions<T> extends Options<T> {
-  /** Every change of the connection's state. */
+  /** Every change of the connection's state, after the collections have it. */
   onStatus?(status: Status): void;
 }
 
 export interface Source<T> {
   /** The options of one table's collection, for `createCollection`. */
   options<K extends keyof T & string>(table: K): CollectionConfig<T[K] & object, Key>;
+  /**
+   * Resolves once the write is in the collections, or when there is nothing
+   * left to wait for: the write itself has succeeded. Without an id it takes a
+   * snapshot.
+   */
+  synced(txId?: string | number | bigint | null): Promise<void>;
 }
 
 type Key = string | number;
@@ -22,12 +28,12 @@ interface Run {
   params: SyncParams;
 }
 
-/** `commit` and `markReady` rethrow what the application's listeners throw, after doing their work. */
+/** `commit` and `markReady` rethrow what the application's code throws: a listener, or `compare` while rows are applied. */
 function guard(call: () => void): void {
   try {
     call();
   } catch (error) {
-    console.error("walera: a listener of a collection failed", error);
+    console.error("walera: a collection or its listener failed", error);
   }
 }
 
@@ -51,6 +57,7 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
   const runs = new Set<Run>();
   let connection: Connection | undefined;
   let rows: Record<string, Map<string, Row>> | undefined; // by the key as text; set by the first snapshot
+  let outage: Error | undefined;
 
   const keyColumn = (table: string): string => options.tables[table as keyof T].key ?? "id";
 
@@ -59,17 +66,17 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
 
   /** A bad row fails the stream, but only after the other collections have theirs. */
   function deliverAll(messagesOf: (table: string) => Message[] | undefined, snapshot: boolean): void {
-    let failure: unknown;
+    const errors: unknown[] = [];
     for (const run of [...runs]) {
       const messages = messagesOf(run.table);
       if (!messages) continue;
       try {
         deliver(run, messages, snapshot);
       } catch (error) {
-        failure ??= error;
+        errors.push(error);
       }
     }
-    if (failure) throw failure;
+    if (errors.length > 0) throw errors[0];
   }
 
   /** Applies a change to `rows`; returns what a collection has to do. */
@@ -87,10 +94,30 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
     return { type: old ? "update" : "insert", value };
   }
 
+  function forget(): void {
+    rows = undefined;
+    outage = undefined;
+  }
+
   function close(): void {
     connection?.close();
     connection = undefined;
-    rows = undefined;
+    forget();
+  }
+
+  /** Clears what the user may no longer see, then fails every collection. */
+  function stop(error: Error): void {
+    const stopped = [...runs];
+    const filled = rows !== undefined;
+    forget();
+    // Without rows there may be a reload under way, and an empty snapshot would complete it.
+    if (filled) {
+      for (const { params } of stopped) {
+        params.begin({ snapshot: true });
+        guard(() => params.commit());
+      }
+    }
+    for (const { params } of stopped) params.fail(error);
   }
 
   function open(): void {
@@ -110,12 +137,31 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
         }
         deliverAll((table) => messages.get(table), false);
       },
+      onStatus(status) {
+        const { state, reason } = status;
+        if (state === "live") {
+          outage = undefined;
+          for (const { params } of [...runs]) params.reportHealthy();
+        } else if (state === "stale" && reason !== "refresh") {
+          // One error per outage: TanStack DB lists every distinct one.
+          outage ??= new Error(`walera: ${reason}`, { cause: status });
+          for (const { params } of [...runs]) params.reportError(outage);
+        } else if (state === "stopped") {
+          stop(new Error(`walera: stopped: ${reason}`, { cause: status }));
+        } else if (state === "connecting" && !reason) {
+          // Restarted after a stop: only a reload takes a collection out of its failure.
+          for (const { params } of [...runs]) params.collection.reload().catch(() => {}); // the collection has the error
+        }
+        return options.onStatus?.(status); // returned: the client logs a rejection
+      },
     });
   }
 
   function start(run: Run): () => void {
     if (!connection) open();
+    else if (connection.status.state === "stopped") connection.refresh();
     if (rows) deliver(run, inserts(run.table), true);
+    if (outage) run.params.reportError(outage);
     runs.add(run); // last: a start that throws gets no cleanup
     return () => {
       runs.delete(run);
@@ -143,6 +189,12 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
         sync: { rowUpdateMode: "full", sync: (params) => start({ table, params }) },
       };
       return config as unknown as CollectionConfig<T[K] & object, Key>;
+    },
+
+    async synced(txId) {
+      if (txId != null) BigInt(txId); // a malformed id is the caller's bug: throw
+      // Rejecting would roll a saved write back on the screen.
+      await connection?.synced(txId).catch(() => {});
     },
   };
 }
