@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/walera/walera/internal/auth"
 )
@@ -56,28 +57,25 @@ func (h *Handler) writeStatusOnlyError(w http.ResponseWriter, r *http.Request, s
 func (h *Handler) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	switch e := err.(type) {
 	case *auth.ErrUnauthorized:
-		handleCORS(w, r, h.cfg.CORSOrigins)
-		writeNoSniff(w)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write(e.Body)
+		h.relayRefusal(w, r, http.StatusUnauthorized, e.Body)
 	case *auth.ErrForbidden:
-		handleCORS(w, r, h.cfg.CORSOrigins)
-		writeNoSniff(w)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write(e.Body)
+		h.relayRefusal(w, r, http.StatusForbidden, e.Body)
 	case *auth.ErrNotFound:
-		handleCORS(w, r, h.cfg.CORSOrigins)
-		writeNoSniff(w)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write(e.Body)
+		h.relayRefusal(w, r, http.StatusNotFound, e.Body)
 	default:
-
-		_ = e
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 	}
+}
+
+// relayRefusal bounds the write: the body may be large, and the request holds a
+// global slot meanwhile. net/http clears the deadline once the response is flushed.
+func (h *Handler) relayRefusal(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.cfg.WriteTimeout))
+	handleCORS(w, r, h.cfg.CORSOrigins)
+	writeNoSniff(w)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
 }
 
 func (h *Handler) writeJSONReason(w http.ResponseWriter, r *http.Request, status int, reason string) {

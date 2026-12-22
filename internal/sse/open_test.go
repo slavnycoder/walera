@@ -1,8 +1,10 @@
 package sse
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -297,5 +299,72 @@ func TestFetchSession_DetachesSnapshot(t *testing.T) {
 	}
 	if want := "event: initial_data\ndata: {\"users\":[{\"id\":\"42\",\"name\":\"x\"}]}\n\n"; string(snapshot) != want {
 		t.Errorf("snapshot = %q; want %q", snapshot, want)
+	}
+}
+
+func dialRaw(t *testing.T, addr, request string) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.(*net.TCPConn).SetReadBuffer(4 << 10) // or loopback may absorb the whole body
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+const refusedRequest = "GET /sse/v1/users/42 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer valid\r\n\r\n"
+
+func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1})
+			kit.h.cfg.WriteTimeout = 300 * time.Millisecond
+			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write(make([]byte, 10<<20))
+			})
+			srv := newTestServer(t, kit.h)
+			dialRaw(t, srv.Listener.Addr().String(), refusedRequest)
+			waitFor(t, "the backend call", func() bool { return kit.backend.hits.Load() == 1 })
+			waitFor(t, "global slot", kit.limits.AcquireGlobal)
+		})
+	}
+}
+
+func TestOpen_RefusalDeadlineDoesNotOutliveResponse(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil, nil)
+	kit.h.cfg.WriteTimeout = 100 * time.Millisecond
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"reason":"no"}`)
+	})
+	srv := newTestServer(t, kit.h)
+	conn := dialRaw(t, srv.Listener.Addr().String(), refusedRequest)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != `{"reason":"no"}` {
+		t.Fatalf("body = %q, err = %v; want the backend's body", body, err)
+	}
+
+	time.Sleep(300 * time.Millisecond)
+	// Answered without a deadline of its own, so a leftover one would show.
+	_, _ = io.WriteString(conn, "GET /sse/v1/users/42 HTTP/1.1\r\nHost: x\r\n\r\n")
+	resp, err = http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("second response on the same connection: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("status = %d; want 401", resp.StatusCode)
 	}
 }
