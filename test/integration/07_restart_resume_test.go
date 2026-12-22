@@ -4,7 +4,6 @@ package integration
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 )
@@ -72,7 +71,7 @@ func Test07RestartResume(t *testing.T) {
 	); err != nil {
 		t.Fatalf("walera_pg_connection_status never reached 0 within 30s: %v; stderr:\n%s", err, h.Binary.Stderr())
 	}
-	waitForStderr(t, h, "reconnect", 30*time.Second)
+	h.Binary.WaitForStderr(t, "reconnect", 30*time.Second)
 
 	for _, s := range subscribers {
 		expectNoTxWithin(t, s.events, s.errCh, 2*time.Second)
@@ -84,18 +83,6 @@ func Test07RestartResume(t *testing.T) {
 	}
 	if subsActive < 3 {
 		t.Fatalf("walera_subscribers_active{type=exact} = %v; want >= 3 (subscribers were killed during reconnect)", subsActive)
-	}
-}
-
-// waitForStderr polls the binary's stderr until it contains substr.
-func waitForStderr(t *testing.T, h *Harness, substr string, d time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(d)
-	for !strings.Contains(h.Binary.Stderr(), substr) {
-		if time.Now().After(deadline) {
-			t.Fatalf("stderr never contained %q within %v; stderr:\n%s", substr, d, h.Binary.Stderr())
-		}
-		time.Sleep(200 * time.Millisecond)
 	}
 }
 

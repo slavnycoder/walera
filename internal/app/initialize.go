@@ -16,7 +16,6 @@ import (
 )
 
 type coreWiring struct {
-	Registry  *metrics.Registry
 	WalReader *wal.Reader
 	TxCh      <-chan wal.Tx
 }
@@ -42,13 +41,13 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.Admin
 	registry := metrics.New()
 	aw := wireAuth(cfg, logger, registry)
 	dp := wireDataPlane(cfg, logger, registry, aw)
-	cw := wireCore(cfg, logger, registry, dp.Broadcaster)
-	hw := wireHTTP(cfg, logger, cw, aw, dp.Handler)
+	cw := wireCore(cfg, logger, dp.Broadcaster)
+	hw := wireHTTP(cfg, logger, registry, cw, aw, dp.Handler)
 
 	a := &App{
 		Config:       &cfg,
 		Logger:       logger,
-		Metrics:      cw.Registry,
+		Metrics:      registry,
 		AdminConn:    adminConn,
 		WalReader:    cw.WalReader,
 		TxCh:         cw.TxCh,
@@ -64,7 +63,7 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.Admin
 	return a, func() {}, nil
 }
 
-func wireCore(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, bc *router.Broadcaster) coreWiring {
+func wireCore(cfg AppConfig, logger zerolog.Logger, bc *router.Broadcaster) coreWiring {
 	walReader, txCh := wal.New(cfg.WAL, wal.Deps{
 		Logger: logger,
 		OnSlotCreated: func() {
@@ -75,7 +74,6 @@ func wireCore(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, 
 	})
 
 	return coreWiring{
-		Registry:  registry,
 		WalReader: walReader,
 		TxCh:      txCh,
 	}
@@ -132,11 +130,11 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 	}
 }
 
-func wireHTTP(cfg AppConfig, logger zerolog.Logger, cw coreWiring, aw authWiring, handler *sse.Handler) httpWiring {
+func wireHTTP(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, cw coreWiring, aw authWiring, handler *sse.Handler) httpWiring {
 	healthSrv := health.New(cfg.Health, health.Deps{
 		Logger:    logger,
 		PgChecker: cw.WalReader,
-		Metrics:   cw.Registry,
+		Metrics:   registry,
 	})
 	healthSrv.SetCORSOrigins(cfg.HTTP.CORSOrigins)
 

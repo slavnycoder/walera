@@ -80,14 +80,11 @@ type Deps struct {
 
 	// OnSlotCreated runs on the reader goroutine after each new slot, before
 	// streaming starts. Changes committed before it are not streamed, so
-	// whoever was listening must start over. Optional.
+	// whoever was listening must start over.
 	OnSlotCreated func()
 }
 
 func New(cfg Config, deps Deps) (*Reader, <-chan Tx) {
-	if deps.OnSlotCreated == nil {
-		deps.OnSlotCreated = func() {}
-	}
 	txCh := make(chan Tx, 128)
 	r := &Reader{
 		cfg:  cfg,

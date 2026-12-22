@@ -226,11 +226,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close(ctx) //nolint:errcheck
-		blocker, err := conn.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := blocker.Exec(ctx, "SELECT pg_current_xact_id()"); err != nil {
+		if _, err := conn.Exec(ctx, "BEGIN; SELECT pg_current_xact_id()"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -238,7 +234,7 @@ func Test20ReliableSnapshot(t *testing.T) {
 		events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
 		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
-		if err := blocker.Rollback(ctx); err != nil {
+		if _, err := conn.Exec(ctx, "ROLLBACK"); err != nil {
 			t.Fatal(err)
 		}
 		if ev := awaitEvent(t, events, errCh, "error", 20*time.Second); !strings.Contains(string(ev.Data), "replication_gap") {

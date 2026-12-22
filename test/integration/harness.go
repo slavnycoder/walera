@@ -117,15 +117,22 @@ func (b *Binary) BaseURL() string { return b.addr }
 
 func (b *Binary) Stderr() string { return b.stderrBuf.String() }
 
-// WaitForReplication blocks until Walera streams from its slot. Streams opened
-// earlier are dropped with replication_gap.
-func (b *Binary) WaitForReplication(t *testing.T, d time.Duration) {
+// WaitForStderr polls the binary's stderr until it contains substr.
+func (b *Binary) WaitForStderr(t *testing.T, substr string, d time.Duration) {
 	t.Helper()
-	for deadline := time.Now().Add(d); !strings.Contains(b.Stderr(), "replication started"); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(d); !strings.Contains(b.Stderr(), substr); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("replication did not start within %v; stderr:\n%s", d, b.Stderr())
+			t.Fatalf("stderr never contained %q within %v; stderr:\n%s", substr, d, b.Stderr())
 		}
 	}
+}
+
+// WaitForReplication blocks until Walera streams from its first slot. Streams
+// opened earlier are dropped with replication_gap. It cannot wait for a
+// reconnect: the first start's log line would satisfy it at once.
+func (b *Binary) WaitForReplication(t *testing.T, d time.Duration) {
+	t.Helper()
+	b.WaitForStderr(t, "replication started", d)
 }
 
 func (b *Binary) Signal(sig syscall.Signal) error {
