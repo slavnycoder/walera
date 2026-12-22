@@ -74,6 +74,9 @@ func newMainHTTPServer(cfg AppConfig, mux *http.ServeMux, logger zerolog.Logger)
 		p.SetHTTP1(true)
 		p.SetUnencryptedHTTP2(true)
 		srv.Protocols = p
+		// A handler's write deadline only queues RST_STREAM, which cannot leave
+		// while the client is not reading TCP. This closes the connection.
+		srv.HTTP2 = &http.HTTP2Config{WriteByteTimeout: cfg.HTTP.WriteTimeout}
 		logger.Info().Msg("h2c enabled on SSE listener")
 	}
 	return srv
