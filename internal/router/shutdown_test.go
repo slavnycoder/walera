@@ -209,3 +209,21 @@ func TestBroadcaster_RegisterAfterShutdown_DropsWithShutdown(t *testing.T) {
 		t.Fatalf("Reason = %q; want shutdown", got)
 	}
 }
+
+func TestBroadcaster_DropAll_KeepsAcceptingNew(t *testing.T) {
+	t.Parallel()
+	b, subs, _ := newBroadcasterForShutdown(3)
+	if n := b.DropAll("replication_gap"); n != 3 {
+		t.Errorf("DropAll = %d; want 3", n)
+	}
+	for i, s := range subs {
+		if got := s.Reason(); got != "replication_gap" {
+			t.Errorf("sub %d Reason = %q; want replication_gap", i, got)
+		}
+	}
+	late := newTestSubscriber()
+	b.Register(late)
+	if got := late.Reason(); got != "" {
+		t.Errorf("new subscriber dropped with %q; want alive", got)
+	}
+}

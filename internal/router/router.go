@@ -66,7 +66,7 @@ func (b *Broadcaster) Register(sub *Subscriber) {
 		key := sub.Schema() + "." + sub.Table() + ":" + sub.PK()
 		b.exact.Add(key, sub)
 		b.metrics.SubscribersActive(string(KindExact)).Inc()
-		b.log.Info().
+		b.log.Debug().
 			Str("subscriber_id", sub.ID()).
 			Str("kind", string(KindExact)).
 			Str("channel", key).
@@ -76,7 +76,7 @@ func (b *Broadcaster) Register(sub *Subscriber) {
 		key := sub.Schema() + "." + sub.Table()
 		b.wildcard.Add(key, sub)
 		b.metrics.SubscribersActive(string(KindWildcard)).Inc()
-		b.log.Info().
+		b.log.Debug().
 			Str("subscriber_id", sub.ID()).
 			Str("kind", string(KindWildcard)).
 			Str("channel", key).
@@ -92,7 +92,7 @@ func (b *Broadcaster) Deregister(sub *Subscriber) {
 		key := sub.Schema() + "." + sub.Table() + ":" + sub.PK()
 		b.exact.Remove(key, sub)
 		b.metrics.SubscribersActive(string(KindExact)).Dec()
-		b.log.Info().
+		b.log.Debug().
 			Str("subscriber_id", sub.ID()).
 			Str("kind", string(KindExact)).
 			Str("channel", key).
@@ -102,7 +102,7 @@ func (b *Broadcaster) Deregister(sub *Subscriber) {
 		key := sub.Schema() + "." + sub.Table()
 		b.wildcard.Remove(key, sub)
 		b.metrics.SubscribersActive(string(KindWildcard)).Dec()
-		b.log.Info().
+		b.log.Debug().
 			Str("subscriber_id", sub.ID()).
 			Str("kind", string(KindWildcard)).
 			Str("channel", key).
@@ -203,8 +203,7 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
 	default:
 	}
 
-	// No filter means no grant: never deliver unfiltered rows.
-	if sub.Filter == nil {
+	if !sub.admit() {
 		return
 	}
 
@@ -219,7 +218,8 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
 			Str("subscriber_id", sub.ID()).
 			Str("channel", subChannelKey(sub)).
 			Str("commit_lsn", tx.CommitLSN.String()).
-			Msg("subscriber tx dropped: multi_root (writer-side discipline violation)")
+			Msg("subscriber dropped: multi_root (writer-side discipline violation)")
+		sub.Drop("multi_root")
 		return
 	}
 
@@ -231,7 +231,7 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
 			continue
 		}
 		rawAnchor := matchesAnchor(sub, raw)
-		ch, drop := sub.Filter(raw, tx.CommitLSN)
+		ch, drop := sub.filter(raw)
 		if drop {
 			continue
 		}
@@ -316,15 +316,20 @@ func (b *Broadcaster) ExactLen() int { return b.exact.Len() }
 
 func (b *Broadcaster) WildcardLen() int { return b.wildcard.Len() }
 
+// DropAll ends every current stream with reason and returns their number.
+func (b *Broadcaster) DropAll(reason string) int {
+	subs := append(b.exact.Snapshot(), b.wildcard.Snapshot()...)
+	for _, s := range subs {
+		s.Drop(reason)
+	}
+	return len(subs)
+}
+
 // Shutdown drops every subscriber with "shutdown"; Register drops any that
 // arrive later. Handlers write the shutdown frame and exit on their own.
 func (b *Broadcaster) Shutdown() {
 	b.closed.Store(true)
-	subs := append(b.exact.Snapshot(), b.wildcard.Snapshot()...)
-	for _, s := range subs {
-		s.Drop("shutdown")
-	}
 	b.log.Info().
-		Int("subscribers", len(subs)).
+		Int("subscribers", b.DropAll("shutdown")).
 		Msg("broadcaster shutdown: subscribers dropped")
 }

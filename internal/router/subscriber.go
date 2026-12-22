@@ -20,6 +20,15 @@ const (
 	KindWildcard Kind = "wildcard"
 )
 
+// Filter reduces a change to what the subscriber may see; drop hides it.
+type Filter func(c wal.Change) (out wal.Change, drop bool)
+
+const (
+	statePending int32 = iota // no grant yet: matching transactions are noted, not kept
+	stateMissed               // a matching transaction passed while pending
+	stateLive
+)
+
 type SubscriberConfig struct {
 	ID string
 
@@ -55,7 +64,8 @@ type Subscriber struct {
 
 	reasonPtr atomic.Pointer[string]
 
-	Filter func(c wal.Change, txCommitLSN pglogrepl.LSN) (wal.Change, bool)
+	state  atomic.Int32
+	filter Filter // written once, before state becomes stateLive
 }
 
 func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
@@ -83,6 +93,30 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 		cancel:   cancel,
 	}
 }
+
+// Activate installs the grant and starts delivery. It returns false when a
+// matching transaction passed before the call: a snapshot read earlier may be stale.
+func (s *Subscriber) Activate(f Filter) (clean bool) {
+	s.filter = f
+	if s.state.CompareAndSwap(statePending, stateLive) {
+		return true
+	}
+	s.state.Store(stateLive)
+	return false
+}
+
+// admit reports whether a matching transaction may be delivered, and records
+// it as missed when the grant is not in yet.
+func (s *Subscriber) admit() bool {
+	if s.state.Load() == stateLive {
+		return true
+	}
+	// A failed swap means "already missed" or "went live just now".
+	return !s.state.CompareAndSwap(statePending, stateMissed) && s.state.Load() == stateLive
+}
+
+// Context is done once the subscriber is dropped.
+func (s *Subscriber) Context() context.Context { return s.ctx }
 
 func (s *Subscriber) ID() string { return s.id }
 

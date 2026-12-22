@@ -290,9 +290,6 @@ func TestHandler_ExactRoute_Headers(t *testing.T) {
 	if sub.PK() != "42" {
 		t.Errorf("sub.PK = %q; want %q", sub.PK(), "42")
 	}
-	if sub.Filter == nil {
-		t.Error("router.Subscriber.Filter is nil; expected the grant filter to be wired")
-	}
 	sub.Drop("test")
 
 	closed := make(chan struct{})
@@ -903,33 +900,6 @@ func TestHandshake_TableNotInWhitelistReturns403(t *testing.T) {
 	if string(body) != `{"reason":"not_allowed"}`+"\n" {
 		t.Errorf("body = %q; want %q", body, `{"reason":"not_allowed"}`+"\n")
 	}
-}
-
-func TestHandshake_HappyPath_SetsFilter(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d; want 200", resp.StatusCode)
-	}
-
-	sub := kit.bc.firstSub(t)
-	if sub.Filter == nil {
-		t.Error("sub.Filter is nil after registration")
-	}
-	sub.Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
 func TestHandshake_HappyPathReleasesLimitsOnExit(t *testing.T) {

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -225,7 +226,7 @@ func Test16TxScopedDelivery(t *testing.T) {
 	// Sub-scenario 4: multiple matches collapse into a single ordered event.
 	// A wildcard subscriber on todo_lists/all matched by multiple changes
 	// for the SAME root row receives exactly ONE event with all changes in
-	// commit order. (Multi-PK shapes are tested by MultiRootSameTableDropped.)
+	// commit order. (Multi-PK shapes are tested by MultiRootClosesStream.)
 	t.Run("MultipleMatchesSingleEvent", func(t *testing.T) {
 		t.Parallel()
 		h := NewHarness(t)
@@ -289,13 +290,12 @@ func Test16TxScopedDelivery(t *testing.T) {
 		}
 	})
 
-	// Sub-scenario 6: writer-side discipline — multi-root drop.
+	// Sub-scenario 6: writer-side discipline — multi-root closes the stream.
 	// A transaction that touches two different root rows of the subscriber's
 	// anchor table violates the one-root-per-tx discipline (README
-	// "Writer-side discipline"). The broker must drop the tx for the
-	// subscriber — no event is delivered — but MUST NOT disconnect the
-	// subscriber. A subsequent well-formed tx is delivered normally.
-	t.Run("MultiRootSameTableDropped", func(t *testing.T) {
+	// "Writer-side discipline"). It cannot be delivered, so the server ends the
+	// stream and the client reconnects for a fresh snapshot.
+	t.Run("MultiRootClosesStream", func(t *testing.T) {
 		t.Parallel()
 		h := NewHarness(t)
 		h.Auth.SetMap(
@@ -339,20 +339,9 @@ func Test16TxScopedDelivery(t *testing.T) {
 			t.Fatalf("multi-root tx: %v", err)
 		}
 
-		// No tx event from the bad tx, and the subscriber stays connected.
-		expectNoTxWithin(t, events, errCh, 3*time.Second)
-
-		// Follow-up well-formed tx is delivered normally — confirms the
-		// connection survived the drop.
-		if err := h.PG.Exec(ctx,
-			"UPDATE todo_lists SET title = $1 WHERE id = $2",
-			"after-violation", 46,
-		); err != nil {
-			t.Fatalf("post-violation update: %v", err)
-		}
-		post := readTxEvent(ctx, t, h, events, errCh)
-		if len(post.Changes) != 1 || post.Changes[0].PK != "46" {
-			t.Fatalf("post-violation event mismatch: %+v", post.Changes)
+		ev := awaitEvent(t, events, errCh, "error", 10*time.Second)
+		if !strings.Contains(string(ev.Data), "multi_root") {
+			t.Fatalf("error event = %s; want multi_root", ev.Data)
 		}
 	})
 

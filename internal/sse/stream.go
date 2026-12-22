@@ -12,7 +12,6 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +96,7 @@ func (h *Handler) headersAndPreamble(
 			Logger: h.logger,
 		},
 	)
-	sub.Filter = func(c wal.Change, _ pglogrepl.LSN) (wal.Change, bool) { return authSub.Filter(c) }
+	sub.Activate(authSub.Filter)
 
 	go authSub.RefreshLoop(r.Context())
 
