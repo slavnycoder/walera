@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -426,5 +427,100 @@ func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	}
 	if v := m.GetCounter().GetValue(); v != 1 {
 		t.Fatalf("disconnects{client_closed} = %v; want 1", v)
+	}
+}
+
+// deadlineWriter counts deadline renewals and can run a hook on each write.
+type deadlineWriter struct {
+	gatedWriter
+	renewed int
+	onWrite func()
+}
+
+func (d *deadlineWriter) SetWriteDeadline(at time.Time) error {
+	if !at.IsZero() {
+		d.renewed++
+	}
+	return nil
+}
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	if d.onWrite != nil {
+		d.onWrite()
+	}
+	return d.gatedWriter.Write(p)
+}
+
+func streamSnapshot(t *testing.T, w http.ResponseWriter, sub *router.Subscriber, size int) {
+	t.Helper()
+	kit := newTestHandler(t, nil, nil)
+	queue := kit.h.wireQueue(sub)
+	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
+	kit.h.stream(w, r, sub, queue, []byte(strings.Repeat("x", size)))
+}
+
+func TestStream_LargeFrameRenewsDeadlinePerChunk(t *testing.T) {
+	t.Parallel()
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+	dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}}
+	go func() {
+		for dw.flushCount() == 0 { // the snapshot goes out with the first flush
+			time.Sleep(time.Millisecond)
+		}
+		sub.Drop("test")
+	}()
+	streamSnapshot(t, dw, sub, 1<<20)
+	if got := strings.Count(dw.String(), "x"); got != 1<<20 {
+		t.Errorf("delivered %d bytes; want the whole snapshot", got)
+	}
+	if dw.renewed < 4 {
+		t.Errorf("deadline renewals = %d; want at least one per 256 KiB", dw.renewed)
+	}
+}
+
+// Shutdown must not wait for a slow client to finish a large snapshot.
+func TestStream_DropStopsLargeFrameMidway(t *testing.T) {
+	t.Parallel()
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+	dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}, onWrite: func() { sub.Drop("shutdown") }}
+	streamSnapshot(t, dw, sub, 8<<20)
+	body := dw.String()
+	if len(body) > 1<<20 {
+		t.Errorf("wrote %d bytes after the drop; want the rest abandoned", len(body))
+	}
+	if strings.Contains(body, "event:") {
+		t.Error("frame written into the middle of an unfinished one")
+	}
+}
+
+// Not parallel: it measures the heap.
+func TestStream_SnapshotIsReleasedAfterSend(t *testing.T) {
+	const size, streams = 4 << 20, 8
+	kit := newTestHandler(t, nil, nil)
+	body := []byte(`{"user_id":"u1","tables":{"users":["id"]},"ttl_seconds":60,"initial_data":"` +
+		strings.Repeat("x", size) + `"}`)
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+	srv := newTestServer(t, kit.h)
+
+	heap := func() uint64 {
+		runtime.GC()
+		runtime.GC() // the second pass empties sync.Pool victims
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := heap()
+	for range streams {
+		resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+		if _, err := io.CopyN(io.Discard, resp.Body, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sub := range kit.bc.waitSubs(t, streams) {
+		defer sub.Drop("test")
+	}
+	time.Sleep(100 * time.Millisecond) // let the handlers reach their loop
+	if after := heap(); after > before+size*streams/2 {
+		t.Errorf("heap grew by %d MiB with %d idle streams; want snapshots freed", (after-before)>>20, streams)
 	}
 }
