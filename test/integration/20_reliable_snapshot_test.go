@@ -178,4 +178,71 @@ func Test20ReliableSnapshot(t *testing.T) {
 			t.Errorf("initial_data (%d bytes) differs from the snapshot sent (%d bytes)", len(ev.Data), len(blob))
 		}
 	})
+
+	t.Run("ReplicationGap", func(t *testing.T) {
+		t.Parallel()
+		h := NewHarness(t)
+		grantLists(h.Auth)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (1, 'before')")
+		h.Auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, h.PG, ch) })
+
+		events, errCh, closeFn := h.Client.Connect(ctx, "todo_lists/1", "tok")
+		defer closeFn()
+		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
+
+		mustExec(ctx, t, h.PG, "SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots WHERE slot_name LIKE 'walera%'")
+		mustExec(ctx, t, h.PG, "UPDATE todo_lists SET title = 'missed' WHERE id = 1")
+
+		if ev := awaitEvent(t, events, errCh, "error", 20*time.Second); !strings.Contains(string(ev.Data), "replication_gap") {
+			t.Fatalf("error = %s; want replication_gap", ev.Data)
+		}
+		again, errCh2, close2 := h.Client.Connect(ctx, "todo_lists/1", "tok")
+		defer close2()
+		if ev := awaitEvent(t, again, errCh2, "initial_data", 10*time.Second); !strings.Contains(string(ev.Data), "missed") {
+			t.Errorf("initial_data = %s; want the change made during the gap", ev.Data)
+		}
+		mustExec(ctx, t, h.PG, "UPDATE todo_lists SET title = 'live-again' WHERE id = 1")
+		if ev := awaitEvent(t, again, errCh2, "tx", 10*time.Second); !strings.Contains(string(ev.Data), "live-again") {
+			t.Errorf("tx = %s; want the next change delivered", ev.Data)
+		}
+	})
+
+	// Walera listens before its first slot exists; such a stream has a gap too.
+	t.Run("SubscribedBeforeFirstSlot", func(t *testing.T) {
+		t.Parallel()
+		pg := NewPG(t)
+		auth := NewMockAuth(t)
+		grantLists(auth)
+		auth.SetSnapshot(func(ch string, _ int64) json.RawMessage { return listSnapshot(t, pg, ch) })
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'before')")
+
+		// Slot creation waits for running transactions that hold an xid.
+		conn, err := pgx.Connect(ctx, pg.DSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx) //nolint:errcheck
+		blocker, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := blocker.Exec(ctx, "SELECT pg_current_xact_id()"); err != nil {
+			t.Fatal(err)
+		}
+
+		bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
+		events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
+		defer closeFn()
+		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
+		if err := blocker.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if ev := awaitEvent(t, events, errCh, "error", 20*time.Second); !strings.Contains(string(ev.Data), "replication_gap") {
+			t.Fatalf("error = %s; want replication_gap", ev.Data)
+		}
+	})
 }

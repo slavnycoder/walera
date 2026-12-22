@@ -124,7 +124,7 @@ func Test14SlotLifecycle(t *testing.T) {
 		// With the publication dropped, WALERA_TABLES makes Walera recreate it
 		// FOR TABLE — the auto-recreate path this subtest is named for.
 		bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL(), WithBootstrapAuto("public.users"))
-		pg.WaitForActiveSlot(t, "walera", 15*time.Second)
+		bin.WaitForReplication(t, 15*time.Second)
 		client := NewClient(bin.BaseURL())
 
 		events, errCh, closeFn := client.Connect(ctx, "users/200", "test-token")

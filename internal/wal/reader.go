@@ -71,13 +71,23 @@ type Reader struct {
 	runOnceFn func(context.Context) error
 
 	computeBackoffFn func(attempt int) time.Duration
+
+	onSlotCreated func()
 }
 
 type Deps struct {
 	Logger zerolog.Logger
+
+	// OnSlotCreated runs on the reader goroutine after each new slot, before
+	// streaming starts. Changes committed before it are not streamed, so
+	// whoever was listening must start over. Optional.
+	OnSlotCreated func()
 }
 
 func New(cfg Config, deps Deps) (*Reader, <-chan Tx) {
+	if deps.OnSlotCreated == nil {
+		deps.OnSlotCreated = func() {}
+	}
 	txCh := make(chan Tx, 128)
 	r := &Reader{
 		cfg:  cfg,
@@ -85,6 +95,8 @@ func New(cfg Config, deps Deps) (*Reader, <-chan Tx) {
 		txCh: txCh,
 
 		rng: mathrand.New(mathrand.NewPCG(uint64(time.Now().UnixNano()), uint64(os.Getpid()))), //nolint:gosec // G404: reconnect backoff jitter, not security-sensitive
+
+		onSlotCreated: deps.OnSlotCreated,
 	}
 	r.runOnceFn = r.runOnce
 	r.computeBackoffFn = r.computeBackoff
@@ -188,7 +200,7 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	r.connected.Store(true)
 
-	slotName, _, err := bootstrapSlot(ctx, pgConn, r.cfg, r.log)
+	slotName, _, err := bootstrapSlot(ctx, pgConn, r.cfg, r.log, r.onSlotCreated)
 	if err != nil {
 		return err
 	}

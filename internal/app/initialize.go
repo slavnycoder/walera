@@ -39,9 +39,10 @@ type httpWiring struct {
 }
 
 func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.AdminConn) (*App, func(), error) {
-	cw := wireCore(cfg, logger)
-	aw := wireAuth(cfg, logger, cw.Registry)
-	dp := wireDataPlane(cfg, logger, cw.Registry, aw)
+	registry := metrics.New()
+	aw := wireAuth(cfg, logger, registry)
+	dp := wireDataPlane(cfg, logger, registry, aw)
+	cw := wireCore(cfg, logger, registry, dp.Broadcaster)
 	hw := wireHTTP(cfg, logger, cw, aw, dp.Handler)
 
 	a := &App{
@@ -63,10 +64,15 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.Admin
 	return a, func() {}, nil
 }
 
-func wireCore(cfg AppConfig, logger zerolog.Logger) coreWiring {
-	registry := metrics.New()
-
-	walReader, txCh := wal.New(cfg.WAL, wal.Deps{Logger: logger})
+func wireCore(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, bc *router.Broadcaster) coreWiring {
+	walReader, txCh := wal.New(cfg.WAL, wal.Deps{
+		Logger: logger,
+		OnSlotCreated: func() {
+			if n := bc.DropAll("replication_gap"); n > 0 {
+				logger.Warn().Int("subscribers", n).Msg("replication gap: subscribers dropped")
+			}
+		},
+	})
 
 	return coreWiring{
 		Registry:  registry,

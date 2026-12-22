@@ -15,6 +15,7 @@ func bootstrapSlot(
 	pgConn *pgconn.PgConn,
 	cfg Config,
 	log zerolog.Logger,
+	onCreated func(),
 ) (slotName string, startLSN pglogrepl.LSN, err error) {
 
 	hostname, hostErr := os.Hostname()
@@ -43,6 +44,7 @@ func bootstrapSlot(
 	}
 	setLSN(startLSN)
 	log.Info().Str("start_lsn", startLSN.String()).Str("slot", slotName).Msg("replication slot created")
+	onCreated()
 
 	err = pglogrepl.StartReplication(ctx, pgConn, string(typedSlotName), startLSN,
 		pglogrepl.StartReplicationOptions{

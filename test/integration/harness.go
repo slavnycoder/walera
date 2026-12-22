@@ -79,7 +79,7 @@ func NewHarness(t *testing.T, opts ...SpawnBinaryOption) *Harness {
 	pg := NewPG(t)
 	auth := NewMockAuth(t)
 	bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL(), opts...)
-	pg.WaitForActiveSlot(t, "walera", 15*time.Second)
+	bin.WaitForReplication(t, 15*time.Second)
 	client := NewClient(bin.BaseURL())
 
 	return &Harness{
@@ -116,6 +116,17 @@ type Binary struct {
 func (b *Binary) BaseURL() string { return b.addr }
 
 func (b *Binary) Stderr() string { return b.stderrBuf.String() }
+
+// WaitForReplication blocks until Walera streams from its slot. Streams opened
+// earlier are dropped with replication_gap.
+func (b *Binary) WaitForReplication(t *testing.T, d time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(d); !strings.Contains(b.Stderr(), "replication started"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("replication did not start within %v; stderr:\n%s", d, b.Stderr())
+		}
+	}
+}
 
 func (b *Binary) Signal(sig syscall.Signal) error {
 	if b.cmd == nil || b.cmd.Process == nil {
