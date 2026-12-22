@@ -2,6 +2,7 @@ package wal
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -92,7 +93,14 @@ func TestMapValue(t *testing.T) {
 			want: "2026-05-14T08:23:45Z",
 		},
 
+		{name: "timestamp_infinity", oid: OIDTimestamp, raw: []byte("infinity"), want: "infinity"},
+		{name: "timestamp_neg_infinity", oid: OIDTimestamp, raw: []byte("-infinity"), want: "-infinity"},
+		{name: "timestamptz_infinity", oid: OIDTimestampTZ, raw: []byte("infinity"), want: "infinity"},
+		{name: "timestamptz_neg_infinity", oid: OIDTimestampTZ, raw: []byte("-infinity"), want: "-infinity"},
+
 		{name: "date", oid: OIDDate, raw: []byte("2026-05-14"), want: "2026-05-14"},
+		{name: "date_infinity", oid: OIDDate, raw: []byte("infinity"), want: "infinity"},
+		{name: "interval_neg_infinity", oid: OIDInterval, raw: []byte("-infinity"), want: "-infinity"},
 
 		{name: "time_plain", oid: OIDTime, raw: []byte("10:23:45"), want: "10:23:45"},
 		{name: "time_frac", oid: OIDTime, raw: []byte("10:23:45.123456"), want: "10:23:45.123456"},
@@ -157,6 +165,37 @@ func TestMapValue(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			assertDeepEqual(t, tc.want, got)
+		})
+	}
+}
+
+// The errors are logged, and row data never is.
+func TestMapValueErrorsDoNotQuoteTheValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		oid  uint32
+		raw  string
+	}{
+		{"int", OIDInt4, "s3cret"},
+		{"float", OIDFloat8, "s3cret"},
+		{"bool", OIDBool, "s3cret"},
+		{"timestamp", OIDTimestamp, "s3cret"},
+		{"timestamptz", OIDTimestampTZ, "s3cret"},
+		{"json", OIDJSONB, "{s3cret"},
+		{"bytea_prefix", OIDBytea, "s3cret"},
+		{"bytea_hex", OIDBytea, `\xs3cret`},
+		{"array", OIDInt4Array, "{1,s3cret}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := mapValue(tc.oid, []byte(tc.raw), false)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if msg := err.Error(); strings.Contains(msg, "s3cret") || strings.Contains(msg, "'s'") {
+				t.Errorf("error quotes the value: %s", msg)
+			}
 		})
 	}
 }

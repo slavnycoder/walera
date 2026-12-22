@@ -147,8 +147,8 @@ A `tx` frame:
 - Value types: `smallint`/`integer`/`real`/`double precision` become JSON
   numbers (but `"NaN"`, `"Infinity"` and `"-Infinity"` are strings),
   `boolean` becomes a boolean, `json`/`jsonb` are embedded as JSON,
-  timestamps become RFC 3339 UTC strings, `bytea` becomes base64, supported
-  arrays become JSON arrays, and everything else (including `bigint` and
+  timestamps become RFC 3339 UTC strings (or `"infinity"` and `"-infinity"`),
+  `bytea` becomes base64, supported arrays become JSON arrays, and everything else (including `bigint` and
   `numeric`, to keep precision) is a string.
 - An `update` that leaves no allowed column besides the primary key is not
   sent.
@@ -215,7 +215,8 @@ fetch-based client.
   - `TRUNCATE`;
   - a changed primary key: the stream of the old row gets nothing, and a
     table stream gets an `update` with the new key but no `delete` of the old;
-  - a change that cannot be decoded (logged as `change skipped`);
+  - a change that cannot be decoded, such as a timestamp BC or after the year
+    9999 (logged as `change skipped`);
   - with synchronous replication, a transaction streamed just before it
     became visible to the query that read the snapshot.
 

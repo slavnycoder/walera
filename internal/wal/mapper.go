@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -98,6 +99,8 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 	return valueMapper{naiveTimestampAssumeUTC: defaultNaiveTimestampAssumeUTC}.mapValue(oid, raw, isNull)
 }
 
+// mapValue's errors are logged, so they never carry the value, nor wrap an
+// error that quotes it.
 func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 	if isNull {
 		return nil, nil
@@ -109,7 +112,7 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 	case OIDInt2, OIDInt4:
 		n, err := strconv.Atoi(s)
 		if err != nil {
-			return nil, fmt.Errorf("wal: OID %d: parse int %q: %w", oid, s, err)
+			return nil, fmt.Errorf("wal: OID %d: not an integer", oid)
 		}
 		return n, nil
 
@@ -120,7 +123,7 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 	case OIDFloat4, OIDFloat8:
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil {
-			return nil, fmt.Errorf("wal: OID %d: parse float %q: %w", oid, s, err)
+			return nil, fmt.Errorf("wal: OID %d: not a float", oid)
 		}
 		// JSON has no such numbers; to_json sends them as strings too.
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -135,7 +138,7 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 		case "f", "false":
 			return false, nil
 		default:
-			return nil, fmt.Errorf("wal: OID 16 (bool): unexpected value %q", s)
+			return nil, errors.New("wal: OID 16 (bool): unexpected value")
 		}
 
 	case OIDText, OIDVarchar, OIDBpchar:
@@ -149,6 +152,9 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 		return s, nil
 
 	case OIDTimestamp:
+		if isInfinity(s) {
+			return s, nil
+		}
 		t, err := m.parseNaiveTimestamp(s)
 		if err != nil {
 			return nil, fmt.Errorf("wal: OID 1114 (timestamp): %w", err)
@@ -156,6 +162,9 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 		return t.UTC().Format(time.RFC3339Nano), nil
 
 	case OIDTimestampTZ:
+		if isInfinity(s) {
+			return s, nil
+		}
 		t, err := parseTimestampTZ(s)
 		if err != nil {
 			return nil, fmt.Errorf("wal: OID 1184 (timestamptz): %w", err)
@@ -179,7 +188,7 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 
 	case OIDJSONB, OIDJSON:
 		if !json.Valid(raw) {
-			return nil, fmt.Errorf("wal: OID %d (json/jsonb): invalid JSON: %q", oid, s)
+			return nil, fmt.Errorf("wal: OID %d (json/jsonb): invalid JSON", oid)
 		}
 
 		return json.RawMessage(raw), nil
@@ -188,7 +197,7 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 
 		const maxByteaSize = 64 * 1024 * 1024
 		if !strings.HasPrefix(s, `\x`) {
-			return nil, fmt.Errorf("wal: OID 17 (bytea): expected \\x prefix, got %q", s)
+			return nil, errors.New("wal: OID 17 (bytea): expected \\x prefix")
 		}
 		hexStr := s[2:]
 		if len(hexStr)/2 > maxByteaSize {
@@ -196,7 +205,7 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 		}
 		decoded, err := hex.DecodeString(hexStr)
 		if err != nil {
-			return nil, fmt.Errorf("wal: OID 17 (bytea): hex decode: %w", err)
+			return nil, errors.New("wal: OID 17 (bytea): invalid hex")
 		}
 		return base64.StdEncoding.EncodeToString(decoded), nil
 
@@ -215,6 +224,10 @@ func (m valueMapper) mapValue(oid uint32, raw []byte, isNull bool) (any, error) 
 	}
 }
 
+// isInfinity reports a timestamp without a calendar value; to_json sends these
+// as strings too.
+func isInfinity(s string) bool { return s == "infinity" || s == "-infinity" }
+
 func parseNaiveTimestamp(s string) (time.Time, error) {
 	return valueMapper{naiveTimestampAssumeUTC: defaultNaiveTimestampAssumeUTC}.parseNaiveTimestamp(s)
 }
@@ -230,7 +243,7 @@ func (m valueMapper) parseNaiveTimestamp(s string) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("unrecognized timestamp format: %q", s)
+	return time.Time{}, errors.New("unrecognized timestamp format")
 }
 
 func parseTimestampTZ(s string) (time.Time, error) {
@@ -247,7 +260,7 @@ func parseTimestampTZ(s string) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("unrecognized timestamptz format: %q", s)
+	return time.Time{}, errors.New("unrecognized timestamptz format")
 }
 
 func normalizeOffset(s string) string {
@@ -408,7 +421,7 @@ func (m valueMapper) parseArray(s string, elemOID uint32) (any, error) {
 		}
 		v, err := m.mapValue(elemOID, []byte(elem), false)
 		if err != nil {
-			return nil, fmt.Errorf("wal: parse array element %q: %w", elem, err)
+			return nil, fmt.Errorf("wal: parse array element: %w", err)
 		}
 		result = append(result, v)
 	}
