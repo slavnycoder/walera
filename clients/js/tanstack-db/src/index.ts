@@ -22,33 +22,64 @@ interface Run {
   params: SyncParams;
 }
 
-// TanStack DB's five minutes would hold a user's 10 streams after ten pages.
-const GC_TIME_MS = 1_000;
+/** `commit` and `markReady` rethrow what the application's listeners throw, after doing their work. */
+function guard(call: () => void): void {
+  try {
+    call();
+  } catch (error) {
+    console.error("walera: a listener of a collection failed", error);
+  }
+}
+
+/** Throws only for a row the collection does not take; it then keeps what it had. */
+function deliver({ params }: Run, messages: Message[], snapshot: boolean): void {
+  params.begin({ snapshot });
+  try {
+    for (const message of messages) params.write(message);
+  } catch (error) {
+    const cancel = new AbortController(); // not AbortSignal.abort(): old React Native does not have it
+    cancel.abort();
+    guard(() => params.commit(cancel.signal));
+    throw error;
+  }
+  guard(() => params.commit());
+  if (snapshot) guard(() => params.markReady());
+}
 
 /** One Walera connection that feeds a collection per table. */
 export function createSource<T extends { [K in keyof T]: object }>(options: SourceOptions<T>): Source<T> {
   const runs = new Set<Run>();
   let connection: Connection | undefined;
-  let rows: Record<string, Map<string, Row>> = {}; // by the key as text
-  let loaded = false;
+  let rows: Record<string, Map<string, Row>> | undefined; // by the key as text; set by the first snapshot
 
   const keyColumn = (table: string): string => options.tables[table as keyof T].key ?? "id";
 
-  function replace({ table, params }: Run): void {
-    params.begin({ snapshot: true });
-    for (const value of rows[table]?.values() ?? []) params.write({ type: "insert", value });
-    params.commit();
+  const inserts = (table: string): Message[] =>
+    [...rows![table]!.values()].map((value) => ({ type: "insert", value }));
+
+  /** A bad row fails the stream, but only after the other collections have theirs. */
+  function deliverAll(messagesOf: (table: string) => Message[] | undefined, snapshot: boolean): void {
+    let failure: unknown;
+    for (const run of [...runs]) {
+      const messages = messagesOf(run.table);
+      if (!messages) continue;
+      try {
+        deliver(run, messages, snapshot);
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure) throw failure;
   }
 
   /** Applies a change to `rows`; returns what a collection has to do. */
   function apply(table: string, key: string, data: Row | undefined): Message | undefined {
-    const known = rows[table]!;
+    const known = rows![table]!;
     const old = known.get(key);
     const column = keyColumn(table);
     if (!data) {
-      if (!old) return undefined;
       known.delete(key);
-      return { type: "delete", key: old[column] as Key };
+      return old && { type: "delete", value: old };
     }
     const value = { ...old, ...data };
     if (old) value[column] = old[column]; // a bigint is a number in many snapshots, text in changes
@@ -56,15 +87,10 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
     return { type: old ? "update" : "insert", value };
   }
 
-  function forget(): void {
-    rows = {};
-    loaded = false;
-  }
-
   function close(): void {
     connection?.close();
     connection = undefined;
-    forget();
+    rows = undefined;
   }
 
   function open(): void {
@@ -72,11 +98,7 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
       ...options,
       onSnapshot(tables) {
         rows = tables as unknown as typeof rows;
-        loaded = true;
-        for (const run of [...runs]) {
-          replace(run);
-          run.params.markReady();
-        }
+        deliverAll(inserts, true);
       },
       onTx({ changes }) {
         const messages = new Map<string, Message[]>();
@@ -86,22 +108,14 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
           if (!messages.has(change.table)) messages.set(change.table, []);
           messages.get(change.table)!.push(message);
         }
-        for (const { table, params } of [...runs]) {
-          if (!messages.has(table)) continue;
-          params.begin();
-          for (const message of messages.get(table)!) params.write(message);
-          params.commit();
-        }
+        deliverAll((table) => messages.get(table), false);
       },
     });
   }
 
   function start(run: Run): () => void {
     if (!connection) open();
-    if (loaded) {
-      replace(run);
-      run.params.markReady();
-    }
+    if (rows) deliver(run, inserts(run.table), true);
     runs.add(run); // last: a start that throws gets no cleanup
     return () => {
       runs.delete(run);
@@ -120,12 +134,12 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
         getKey(row) {
           const key = row[keyColumn(table)];
           // TanStack DB checks too, but its error quotes the row.
-          if (typeof key !== "string" && typeof key !== "number") {
+          if ((typeof key !== "string" && typeof key !== "number") || Number.isNaN(key)) {
             throw new Error(`walera: a key of "${table}" must be a string or a number after "parse"`);
           }
           return key;
         },
-        gcTime: GC_TIME_MS,
+        gcTime: 1_000, // TanStack DB's five minutes would hold a user's 10 streams after ten pages
         sync: { rowUpdateMode: "full", sync: (params) => start({ table, params }) },
       };
       return config as unknown as CollectionConfig<T[K] & object, Key>;

@@ -31,9 +31,9 @@ test("changes insert, merge and delete by whether the row is known", async (t) =
   server.last.tx(
     1,
     put("insert", "items", { id: "8", order_id: "1", title: "Eggs" }),
-    { op: "update", table: "items", pk: "7", data: { id: "7", title: "Oat milk" } },
-    { op: "insert", table: "orders", pk: "1", data: { id: "1", count: 2 } }, // already in the snapshot
-    { op: "update", table: "items", pk: "9", data: { id: "9", title: "Bread" } }, // unknown here
+    put("update", "items", { id: "7", title: "Oat milk" }),
+    put("insert", "orders", { id: "1", count: 2 }), // already in the snapshot
+    put("update", "items", { id: "9", title: "Bread" }), // unknown here
     remove("items", 100),
   );
   await settle();
@@ -158,6 +158,101 @@ test("a key of a type TanStack DB does not take is reported", async (t) => {
   const output = inspect(logged.mock.calls.map((call) => call.arguments), { depth: Infinity, showHidden: true });
   assert.match(output, /a key of "notes" must be a string or a number after "parse"/);
   assert.doesNotMatch(output, /private|98765/);
+});
+
+test("NaN is not a key", async (t) => {
+  const { server, orders, items } = setup(t);
+  const logged = t.mock.method(console, "error", () => {});
+  show(orders);
+  show(items);
+  await server.live({ orders: [order], items: [{ ...milk, id: "0b9c-uuid" }] });
+  assert.equal(items.status, "loading");
+  assert.match(String(logged.mock.calls[0]!.arguments[1]), /a key of "items" must be a string or a number/);
+});
+
+test("a listener that throws on the first snapshot harms neither the stream nor the other collections", async (t) => {
+  const tick = fakeTime(t);
+  const { server, orders, items } = setup(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const error = new Error("listener");
+  orders.subscribeChanges(() => {
+    throw error;
+  });
+  show(items);
+  await server.live({ orders: [order], items: [milk] });
+  await tick(1_000);
+  assert.deepEqual([orders.status, items.status], ["ready", "ready"]);
+  assert.deepEqual([plain(orders), plain(items)], [[order], [milk]]);
+  assert.equal(server.requests.length, 1);
+  assert.deepEqual(logged.mock.calls[0]!.arguments, ["walera: a listener of a collection failed", error]);
+});
+
+test("a listener that throws on a transaction harms neither the stream nor the other collections", async (t) => {
+  const tick = fakeTime(t);
+  const { server, orders, items } = setup(t);
+  const logged = t.mock.method(console, "error", () => {});
+  let broken = false;
+  orders.subscribeChanges(() => {
+    if (broken) throw new Error("listener");
+  });
+  show(items);
+  await server.live({ orders: [order], items: [milk] });
+  broken = true;
+  server.last.tx(1, put("update", "orders", { ...order, count: 2 }), put("update", "items", { ...milk, title: "Oat milk" }));
+  await tick(1_000);
+  assert.deepEqual([plain(orders), plain(items)], [[{ ...order, count: 2 }], [{ ...milk, title: "Oat milk" }]]);
+  assert.equal(server.requests.length, 1);
+  assert.equal(logged.mock.calls.length, 1);
+});
+
+test("a listener that throws while a collection starts leaves it live", async (t) => {
+  const { server, orders, items } = setup(t);
+  const logged = t.mock.method(console, "error", () => {});
+  let broken = false;
+  show(orders);
+  items.subscribeChanges(() => {
+    if (broken) throw new Error("listener");
+  });
+  await server.live({ orders: [order], items: [milk] });
+  broken = true;
+  await items.reload();
+  broken = false;
+  assert.equal(items.status, "ready");
+  assert.equal(logged.mock.calls[0]!.arguments[0], "walera: a listener of a collection failed");
+  server.last.tx(1, put("update", "items", { ...milk, title: "Oat milk" }));
+  await settle();
+  assert.deepEqual(plain(items), [{ ...milk, title: "Oat milk" }]);
+  assert.equal(server.requests.length, 1);
+});
+
+test("a bad key fails the stream after the other collections have their rows, and leaves nothing behind", async (t) => {
+  const tick = fakeTime(t);
+  const { server, statuses, orders, items } = setup(t);
+  t.mock.method(console, "error", () => {});
+  show(items); // first, so that its failure comes before the delivery to orders
+  show(orders);
+  const bad = { ...milk, id: "bad" };
+  await server.live({ orders: [order], items: [milk, bad] });
+  assert.deepEqual([orders.status, items.status], ["ready", "loading"]);
+  assert.deepEqual(plain(orders), [order]);
+  assert.equal(statuses.at(-1)!.reason, "handler_error");
+
+  await tick(1_000);
+  await server.live({ orders: [order], items: [milk] });
+  const eggs = { id: 8, order_id: 1, title: "Eggs" };
+  server.last.tx(1, put("insert", "items", eggs), put("insert", "items", bad), put("update", "orders", { ...order, count: 2 }));
+  await settle();
+  assert.deepEqual(plain(orders), [{ ...order, count: 2 }]);
+  assert.deepEqual(plain(items), [milk]);
+  assert.equal(statuses.at(-1)!.reason, "handler_error");
+
+  await tick(2_000);
+  await server.live({ orders: [order], items: [milk] });
+  assert.deepEqual(plain(items), [milk]);
+  server.last.tx(2, put("insert", "items", { ...eggs, title: "Six eggs" }));
+  await settle();
+  assert.deepEqual(plain(items), [milk, { ...eggs, title: "Six eggs" }]);
+  assert.equal(statuses.at(-1)!.state, "live");
 });
 
 test("a collection that fails to start does not hold the connection", async (t) => {
