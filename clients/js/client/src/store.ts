@@ -1,8 +1,8 @@
 import { connect, type Connection, type Options, type Status } from "./connect.ts";
 
 export interface StoreSnapshot<T> {
-  status: Status;
-  tables: { [K in keyof T]: ReadonlyMap<string, T[K]> };
+  readonly status: Status;
+  readonly tables: { readonly [K in keyof T]: ReadonlyMap<string, T[K]> };
 }
 
 export interface Store<T> extends Connection {
@@ -17,13 +17,13 @@ export function createStore<T extends { [K in keyof T]: object }>(options: Optio
   type Tables = Record<string, Map<string, object>>;
   const empty = (): Tables => Object.fromEntries(Object.keys(options.tables).map((name) => [name, new Map()]));
 
-  let status: Status = { state: "connecting" };
   let tables = empty();
-  let snapshot = { status, tables };
+  let snapshot = { status: { state: "connecting" } as Status, tables };
   const listeners = new Set<() => void>();
-  const publish = () => {
+  const publish = (status: Status) => {
     snapshot = { status, tables };
     for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) continue; // removed by an earlier one
       try {
         listener();
       } catch (error) {
@@ -38,35 +38,36 @@ export function createStore<T extends { [K in keyof T]: object }>(options: Optio
       tables = next as unknown as Tables; // published with the "live" that follows
     },
     onTx({ changes }) {
-      if (changes.length === 0) return; // only tables that are not listed
-      const next = { ...tables };
+      let next = tables;
       for (const change of changes) {
-        if (next[change.table] === tables[change.table]) next[change.table] = new Map(tables[change.table]);
-        const rows = next[change.table]!;
-        if (change.op === "delete") rows.delete(change.key);
-        else rows.set(change.key, { ...rows.get(change.key), ...change.data });
+        const { table, key } = change;
+        if (change.op === "delete" && !next[table]!.has(key)) continue;
+        if (next === tables) next = { ...tables };
+        if (next[table] === tables[table]) next[table] = new Map(tables[table]);
+        const rows = next[table]!;
+        if (change.op === "delete") rows.delete(key);
+        else rows.set(key, { ...rows.get(key), ...change.data });
       }
+      if (next === tables) return;
       tables = next;
-      publish();
+      publish(snapshot.status);
     },
-    onStatus(next) {
-      status = next;
-      if (next.state === "stopped") tables = empty();
-      publish();
+    onStatus(status) {
+      if (status.state === "stopped") tables = empty();
+      publish(status);
     },
   });
+  const { close } = connection;
 
-  return {
-    get status() {
-      return status;
-    },
-    synced: connection.synced,
-    refresh: connection.refresh,
-    close: connection.close,
-    subscribe(listener) {
+  return Object.assign(connection, {
+    subscribe(listener: () => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
     getSnapshot: () => snapshot as unknown as StoreSnapshot<T>,
-  };
+    close() {
+      listeners.clear();
+      close();
+    },
+  });
 }

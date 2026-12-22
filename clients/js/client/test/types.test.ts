@@ -1,4 +1,3 @@
-import { test } from "node:test";
 import { createStore, type Change } from "../src/index.ts";
 
 interface Order {
@@ -26,20 +25,23 @@ export function types(): void {
     },
   });
   const price: number | undefined = order.getSnapshot().tables.items.get("7")?.price;
-  void price;
 
   const base = { url: "", table: "orders", pk: 1 } as const;
   // @ts-expect-error: no such column
   createStore<{ orders: Order }>({ ...base, tables: { orders: { parse: { titel: String } } } });
   // @ts-expect-error: no such key column
   createStore<{ orders: Order }>({ ...base, tables: { orders: { key: "uuid" } } });
+  // @ts-expect-error: no such root table
+  createStore<{ orders: Order }>({ ...base, table: "items", tables: { orders: {} } });
+  // @ts-expect-error: a price is a number
+  createStore<{ items: Item }>({ ...base, table: "items", tables: { items: { parse: { price: String } } } });
   // @ts-expect-error: a table is missing
   createStore<{ orders: Order; items: Item }>({ ...base, tables: { orders: {} } });
   // @ts-expect-error: the snapshot is read-only
   order.getSnapshot().tables.items.clear();
+  // @ts-expect-error: the snapshot is read-only
+  order.getSnapshot().tables.items = new Map<string, Item>();
 
   const change = {} as Change<{ orders: Order; items: Item }>;
   if (change.op !== "delete" && change.table === "items") change.data.price?.toFixed(2);
 }
-
-test("types compile", () => {});
