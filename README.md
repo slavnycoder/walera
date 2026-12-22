@@ -87,8 +87,9 @@ variable but never print its value.
 
 In a browser, use the [`@walera/client`](clients/js/client/README.md) package:
 it opens the stream, applies the frames, and reconnects for a new snapshot when
-something was missed. The rest of this section describes the protocol, for
-writing your own client.
+something was missed. Your backend must send
+[`initial_data`](docs/auth.md#snapshot). The rest of this section describes the
+protocol, for writing your own client.
 
 | Endpoint | Streams |
 | --- | --- |
@@ -302,13 +303,14 @@ How it works inside: [docs/architecture.md](docs/architecture.md).
 
 ## Development
 
-Go 1.26; Docker and Node.js 22.6+ for the integration tests.
+Go 1.26; Docker for the integration tests; Node.js 22.6+ for them and the
+JavaScript client.
 
 ```bash
 make test                                       # unit tests with -race
 make testbin/cdc-sse && make test-integration   # end-to-end against PostgreSQL in Docker
 make lint                                       # golangci-lint
-(cd clients/js/client && npm ci && npm test)    # JavaScript client, Node.js 22.6+
+(cd clients/js/client && npm ci && npm test)    # JavaScript client
 ```
 
 ## License

@@ -3,15 +3,17 @@
 Keeps a screen in step with your PostgreSQL through
 [Walera](https://github.com/slavnycoder/walera): you read through Walera and
 write through your own API. The client holds one row with its child rows, or a
-whole table. It reconnects by itself and takes a new snapshot, the full state
-of the screen, each time. No dependencies.
+whole table, and takes a fresh snapshot on every reconnect. No dependencies.
 
 ```bash
 npm install @walera/client
 ```
 
-It needs a Walera server and an auth backend that returns the snapshot as
+It needs a Walera server and an auth backend that returns the snapshot, the
+full state of the screen, as
 [`initial_data`](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#snapshot).
+The example backend of Walera's quick start does not.
+
 If your page and Walera have different origins, list the page's origin in
 Walera's `WALERA_CORS_ORIGINS`.
 
@@ -42,14 +44,14 @@ const openOrder = (id: number) =>
 const order = openOrder(42);
 order.subscribe(() => {
   const { status, tables } = order.getSnapshot();
-  console.log(status.state, tables.orders.get("42"), [...tables.items.values()]);
+  console.log(status, tables.orders.get("42"), [...tables.items.values()]);
 });
 ```
 
 - Rows are in a `Map` by primary key, always as text: `tables.items.get("7")`.
   The key column is `id`; set another with `key`, next to `parse`.
-- Keys must be `smallint`, `integer`, `bigint`, `uuid` or `text`. Walera sends
-  no changes for tables with other keys.
+- Every table needs a single-column primary key of type `smallint`, `integer`,
+  `bigint`, `uuid` or `text`. Walera sends no changes for other tables.
 - Write `pk` as PostgreSQL prints it: `42`, not `042`; UUIDs in lower case.
   Otherwise no change ever arrives.
 - `parse` converts columns, in snapshots and in changes alike. Walera sends
@@ -90,21 +92,21 @@ function Items({ store }: { store: Store<Tables> }) {
 
 - Create the store in an effect, as here: it opens a connection at once, and
   `StrictMode` mounts twice.
-- Sort, filter and sum during render. `setState` in a `useEffect` that runs on
-  every snapshot can trigger "Maximum update depth exceeded" when many
-  transactions arrive at once.
+- Render the page as `<OrderPage key={id} id={id} />`. Without `key` the old
+  order shows for one render when `id` changes.
+- Sort, filter and sum during render, not by `setState` in an effect: a burst of
+  transactions can then trigger "Maximum update depth exceeded".
 
 ## States
 
 | `status.state` | Meaning | Rows |
 | --- | --- | --- |
-| `connecting` | No snapshot yet. | empty |
+| `connecting` | No snapshot yet. If an attempt has failed, `status.reason` says why. | empty |
 | `live` | The stream is open. | current |
 | `stale` | The stream ended; reconnecting. | the last known |
 | `stopped` | Retrying is pointless. | cleared |
 
-Rows and status change together: the first notification with rows is already
-`live`. After `close()` the store keeps its rows and last status.
+After `close()` the store keeps its rows and last status.
 
 After a login call `refresh()` once to leave `stopped`. Do not call it on every
 `stopped`: while the server keeps refusing, that loops without a pause.
@@ -120,9 +122,9 @@ After a login call `refresh()` once to leave `stopped`. Do not call it on every
   stops on `400`, `401`, `403` and `404`. On `401` it first calls `token` again
   and retries once if the token is new.
 - `handler_error`: `parse`, `token`, `onSnapshot` or `onTx` threw, or the
-  snapshot is malformed. The error is in `status.error` and in the console.
-  Errors in `onStatus` and in `subscribe` listeners are only logged.
-- `no_snapshot`: the backend sent no `initial_data`. The client stops.
+  snapshot is malformed; see `status.error` or the console.
+- `no_snapshot`: the backend sent no `initial_data`. The client stops at the
+  first change or heartbeat, which can take 15 s.
 - `refresh`: `refresh()` or `synced()` asked for a new snapshot.
 
 While Walera itself has lost PostgreSQL, the state stays `live` but no changes
@@ -132,7 +134,11 @@ arrive. Once Walera is back, streams end with `replication_gap`.
 
 ```ts
 const { tx_id } = await api.renameItem(7, "Milk");
-await order.synced(tx_id); // the change is in the store now
+try {
+  await order.synced(tx_id); // the change is in the store now
+} catch {
+  // the client was stopped or closed; the write itself has succeeded
+}
 ```
 
 Your API returns `pg_current_xact_id()::text` from the transaction that made
@@ -141,13 +147,15 @@ before the call.
 
 If it does not arrive within 5 s, the client takes a new snapshot instead. This
 happens when the transaction
-[did not touch the root row](https://github.com/slavnycoder/walera#writer-side-discipline)
-or changed nothing the user may see. While the server is failing it can take
-longer: `synced` then waits for the next scheduled attempt.
+[did not touch the root row](https://github.com/slavnycoder/walera#writer-side-discipline),
+changed nothing the user may see, or was already in a snapshot. While the
+server is failing it can take longer: `synced` then waits for the next scheduled
+attempt.
 
-Without an id, `synced()` takes a snapshot at once. It rejects when the client
-is stopped or closed. Do not wait for it inside `token`: each would wait for
-the other.
+Without an id, `synced()` takes a snapshot at once.
+
+Both forms reject when the client stops or is closed, also while waiting, for
+example when the user leaves the page. Do not roll the write back then.
 
 ## Without the store
 
@@ -168,21 +176,26 @@ const connection = connect<Tables>({
   },
   onStatus: (status) => {
     if (status.state === "stopped") clearEverything();
-  },
+  }, // not called for the initial "connecting"
 });
+// when done: connection.close()
 ```
 
-Handlers are synchronous; waiting for an `async` one is not supported. An
-asynchronous store needs its own queue.
+- Handlers are synchronous: an asynchronous store needs its own queue.
+- If `onSnapshot` or `onTx` throws, see `handler_error` in [States](#states).
+- Redux Toolkit takes neither a `Map` nor a `Date`: pass it
+  `Object.fromEntries(tables.items)` and leave dates as text.
 
 ## Good to know
 
 - **Cookies and extra headers:** pass your own `fetch`:
   `fetch: (url, init) => fetch(url, { ...init, credentials: "include" })`.
-  Walera must be told to
+  When adding headers, keep the client's:
+  `headers: { ...init?.headers, "X-Tenant": "a" }`. Walera must be told to
   [forward them](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#forwarding-cookies-and-headers).
 - **Limits:** every store is one stream, in every tab, and a user may have 10.
-  Over HTTP/1.1 browsers also allow only 6 connections per host, so serve
-  Walera over HTTP/2.
+  The next one gets `429` and keeps retrying. Over HTTP/1.1 browsers also allow
+  only 6 connections per host. For HTTP/2 they need TLS, which Walera leaves to
+  a [reverse proxy](https://github.com/slavnycoder/walera/blob/master/docs/operations.md#running).
 - **Platforms:** current browsers and Node 22+. Not tested on React Native; it
   needs a streaming `fetch`.
