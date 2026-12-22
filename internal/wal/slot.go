@@ -42,7 +42,9 @@ func bootstrapSlot(
 	if err != nil {
 		return "", 0, fmt.Errorf("wal: ParseLSN %q: %w", slotResult.ConsistentPoint, err)
 	}
-	setLSN(startLSN)
+	// A commit can sit exactly at startLSN, and subscribers skip commits up to
+	// and including their start.
+	setLSN(startLSN - 1)
 	log.Info().Str("start_lsn", startLSN.String()).Str("slot", slotName).Msg("replication slot created")
 	onCreated()
 
