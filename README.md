@@ -85,6 +85,11 @@ variable but never print its value.
 
 ## Subscribing
 
+In a browser, use the [`@walera/client`](clients/js/client/README.md) package:
+it opens the stream, applies the frames, and reconnects for a new snapshot when
+something was missed. The rest of this section describes the protocol, for
+writing your own client.
+
 | Endpoint | Streams |
 | --- | --- |
 | `GET /sse/v1/{table}/{pk}` | Transactions that touch one row. |
@@ -297,12 +302,13 @@ How it works inside: [docs/architecture.md](docs/architecture.md).
 
 ## Development
 
-Go 1.26 and Docker (for integration tests).
+Go 1.26; Docker and Node.js 22.6+ for the integration tests.
 
 ```bash
 make test                                       # unit tests with -race
 make testbin/cdc-sse && make test-integration   # end-to-end against PostgreSQL in Docker
 make lint                                       # golangci-lint
+(cd clients/js/client && npm ci && npm test)    # JavaScript client, Node.js 22.6+
 ```
 
 ## License

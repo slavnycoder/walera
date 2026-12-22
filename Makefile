@@ -33,7 +33,7 @@ testbin/cdc-sse: $(shell find cmd internal -name '*.go') go.mod go.sum
 # `./test/integration/...`, `./...` would still pass because the build tag
 # filters every file; this restriction documents intent and prevents future
 # accidental "go test -tags=integration ./..." invocations from sweeping in
-# unintended packages.
+# unintended packages. Needs Docker and Node.js 22.6+ (the JavaScript client).
 test-integration: testbin/cdc-sse
 	go test -tags=integration -race -timeout $(INTEGRATION_TIMEOUT) ./test/integration/...
 
