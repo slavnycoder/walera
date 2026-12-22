@@ -29,6 +29,7 @@ func bootstrapSlot(
 		return "", 0, fmt.Errorf("wal: IdentifySystem: %w", err)
 	}
 
+	log.Info().Str("slot", slotName).Msg("creating replication slot; waiting for open transactions to finish")
 	slotResult, err := pglogrepl.CreateReplicationSlot(ctx, pgConn, string(typedSlotName), "pgoutput",
 		pglogrepl.CreateReplicationSlotOptions{
 			Temporary: true,

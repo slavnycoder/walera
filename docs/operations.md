@@ -46,7 +46,7 @@ Two flags exist besides the environment:
 
 | Endpoint | `200` | `503` |
 | --- | --- | --- |
-| `GET /healthz` | Replication connection is up. | Body `pg disconnected`. |
+| `GET /healthz` | Connected to PostgreSQL and streaming from a replication slot. | Body `pg disconnected`. |
 | `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` (or `not yet probed` right after start). |
 
 Both report PostgreSQL only. `/readyz` serves the result of a probe that
@@ -57,6 +57,13 @@ new streams with `503` instead.
 When the replication connection drops, Walera reconnects by itself with
 backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
 meanwhile.
+
+At startup and after a reconnect the endpoints stay `503` until the new slot
+exists. PostgreSQL creates it only after the write transactions open at that
+moment have finished, so one long transaction delays it
+(log: `creating replication slot; waiting for open transactions to finish`).
+A restart does not help and starts the wait again: do not let a liveness
+check restart Walera during it.
 
 Walera closes every stream with `replication_gap` each time it creates a slot,
 at startup and on every reconnect attempt, even if replication then fails to
@@ -74,7 +81,7 @@ collectors:
 | `walera_events_sent_total` | counter | `type`: `exact`, `wildcard` — `tx` frames written |
 | `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` — opened streams only |
 | `walera_auth_requests_total` | counter | `result`: `ok`, `unauthorized`, `forbidden`, `not_found`, `unavailable` (handshakes and refreshes) |
-| `walera_pg_connection_status` | gauge | `1` connected, `0` disconnected (updated every 5 s) |
+| `walera_pg_connection_status` | gauge | `1` streaming, `0` disconnected or still creating the slot (updated every 5 s) |
 
 Useful queries:
 
@@ -95,7 +102,7 @@ groups:
         expr: walera_pg_connection_status == 0
         for: 1m
         annotations:
-          summary: Walera has no replication connection; no changes are streamed.
+          summary: Walera is disconnected or still creating its slot; no changes are streamed.
       - alert: WaleraAuthBackendFailing
         expr: |
           sum(rate(walera_auth_requests_total{result="unavailable"}[5m]))
@@ -170,6 +177,7 @@ header values or `initial_data`. Messages worth watching:
 | Message | Level | Meaning |
 | --- | --- | --- |
 | `WAL reader: transient error; reconnecting` | warn | Replication connection lost. Streams are closed with `replication_gap` once it is back. |
+| `creating replication slot; waiting for open transactions to finish` | info | Nothing is streamed until `replication started`. If that takes long, look for a long write transaction in `pg_stat_activity`. |
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
 | `relation skipped: PK constraint not met` | warn | A published table has no usable primary key (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. |

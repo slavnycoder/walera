@@ -195,12 +195,11 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	r.replConn = &pgConnAdapter{conn: pgConn}
 
-	r.connected.Store(true)
-
 	slotName, _, err := bootstrapSlot(ctx, pgConn, r.cfg, r.log, r.onSlotCreated)
 	if err != nil {
 		return err
 	}
+	r.connected.Store(true) // not earlier: creating the slot can take long, and nothing streams meanwhile
 	r.log.Info().Str("slot", slotName).Msg("starting WAL reader")
 
 	return r.runLoop(ctx)

@@ -267,7 +267,7 @@ Details: [docs/postgres.md](docs/postgres.md).
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /healthz` | `200` while the replication connection is up, otherwise `503`. |
+| `GET /healthz` | `200` while Walera is streaming from PostgreSQL, otherwise `503`. |
 | `GET /readyz` | Same check, cached and refreshed every 5 s. Does not call the auth backend. |
 | `GET /metrics` | Prometheus metrics. |
 

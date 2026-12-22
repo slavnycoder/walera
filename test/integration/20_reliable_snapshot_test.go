@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -234,11 +235,38 @@ func Test20ReliableSnapshot(t *testing.T) {
 		events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
 		defer closeFn()
 		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
+
+		for waiting := false; !waiting; time.Sleep(20 * time.Millisecond) {
+			if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND transactionid = pg_current_xact_id()::xid)").Scan(&waiting); err != nil {
+				t.Fatalf("slot creation never waited: %v; stderr:\n%s", err, bin.Stderr())
+			}
+		}
+		healthz := func() int {
+			resp, err := http.Get(bin.BaseURL() + "/healthz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		if got := healthz(); got != http.StatusServiceUnavailable {
+			t.Errorf("healthz without a slot = %d; want 503", got)
+		}
+		if !strings.Contains(bin.Stderr(), "waiting for open transactions") {
+			t.Errorf("the wait is not logged; stderr:\n%s", bin.Stderr())
+		}
+
 		if _, err := conn.Exec(ctx, "ROLLBACK"); err != nil {
 			t.Fatal(err)
 		}
 		if ev := awaitEvent(t, events, errCh, "error", 20*time.Second); !strings.Contains(string(ev.Data), "replication_gap") {
 			t.Fatalf("error = %s; want replication_gap", ev.Data)
+		}
+		bin.WaitForReplication(t, 5*time.Second)
+		for deadline := time.Now().Add(5 * time.Second); healthz() != http.StatusOK; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("healthz not 200 after replication started")
+			}
 		}
 	})
 }

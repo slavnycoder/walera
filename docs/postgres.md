@@ -83,7 +83,10 @@ running with the publication as it is.
 
 Walera creates a **temporary** slot (`walera_<hostname>_<pid>`) on every
 connection. PostgreSQL drops it as soon as the connection closes, so a
-stopped Walera never holds back WAL and there is nothing to clean up. The
+stopped Walera never holds back WAL and there is nothing to clean up.
+Creating the slot waits for every write transaction open at that moment, so
+avoid long ones: Walera streams nothing and reports itself unhealthy until
+they end. The
 price: changes committed while Walera is down or reconnecting are never
 delivered. After a reconnect Walera closes the open streams, so that clients
 come back for a fresh snapshot (see [docs/operations.md](operations.md#health-and-readiness)).
