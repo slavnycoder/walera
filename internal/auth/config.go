@@ -38,6 +38,9 @@ type Config struct {
 
 	DefaultTTLSeconds int
 
+	// OpenTimeout covers opening a stream, when the backend also reads the
+	// snapshot; RequestTimeout covers permission refreshes.
+	OpenTimeout    time.Duration
 	RequestTimeout time.Duration
 
 	// ForwardedCookies / ForwardedHeaders are allowlists of client-supplied
@@ -57,10 +60,11 @@ type Config struct {
 const DocsURL = "https://github.com/slavnycoder/walera/blob/master/docs/auth.md"
 
 // Defaults are the auth settings used when the corresponding WALERA_*
-// variables are unset; RequestTimeout is not configurable.
+// variables are unset; the timeouts are not configurable.
 func Defaults() Config {
 	return Config{
 		DefaultTTLSeconds: 60,
+		OpenTimeout:       10 * time.Second,
 		RequestTimeout:    2 * time.Second,
 	}
 }
@@ -101,8 +105,8 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	if c.RequestTimeout <= 0 {
-		errs = append(errs, errors.New("auth: request timeout must be > 0"))
+	if c.RequestTimeout <= 0 || c.OpenTimeout <= 0 {
+		errs = append(errs, errors.New("auth: request timeouts must be > 0"))
 	}
 	if c.DefaultTTLSeconds < 1 {
 		errs = append(errs, config.FormatError(

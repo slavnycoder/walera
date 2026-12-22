@@ -52,6 +52,7 @@ func newTestClient(t *testing.T, baseURL string, timeout time.Duration) (*Client
 	mc := metrics.New()
 	cfg := Config{
 		BackendURL:     baseURL,
+		OpenTimeout:    timeout,
 		RequestTimeout: timeout,
 	}
 	return New(cfg, Deps{Logger: zerolog.Nop(), Metrics: mc}), mc
@@ -258,8 +259,8 @@ func TestMap_Allowed_Lookup(t *testing.T) {
 func newIDTestClient(t *testing.T, baseURL string, logger zerolog.Logger) *Client {
 	t.Helper()
 	return New(Config{
-		BackendURL:     baseURL,
-		RequestTimeout: 2 * time.Second,
+		BackendURL:  baseURL,
+		OpenTimeout: 2 * time.Second,
 	}, Deps{Logger: logger, Metrics: metrics.New()})
 }
 
@@ -507,7 +508,7 @@ func TestClient_OpenSession_CallerCancelledDuringBodyRead(t *testing.T) {
 
 	c, mc := newTestClient(t, srv.URL, 10*time.Second)
 	headersReceived := make(chan struct{})
-	c.hc.Transport = &signalRoundTripper{rt: c.hc.Transport, headers: headersReceived}
+	c.open.Transport = &signalRoundTripper{rt: c.open.Transport, headers: headersReceived}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

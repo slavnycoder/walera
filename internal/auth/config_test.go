@@ -3,6 +3,7 @@ package auth_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/walera/walera/internal/auth"
 )
@@ -23,6 +24,9 @@ func TestDefaults(t *testing.T) {
 	}
 	if cfg.RequestTimeout.Seconds() != 2 {
 		t.Errorf("RequestTimeout = %s; want 2s", cfg.RequestTimeout)
+	}
+	if cfg.OpenTimeout != 10*time.Second {
+		t.Errorf("OpenTimeout = %s; want 10s", cfg.OpenTimeout)
 	}
 	if cfg.AllowPlaintext || cfg.ForwardedCookies != nil || cfg.ForwardedHeaders != nil {
 		t.Errorf("defaults = %+v; want plaintext off and no forwarding", cfg)

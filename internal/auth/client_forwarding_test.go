@@ -23,7 +23,7 @@ func newForwardingTestClient(t *testing.T, baseURL string, cookies, headers []st
 	mc := metrics.New()
 	cfg := Config{
 		BackendURL:       baseURL,
-		RequestTimeout:   2 * time.Second,
+		OpenTimeout:      2 * time.Second,
 		ForwardedCookies: cookies,
 		ForwardedHeaders: headers,
 	}

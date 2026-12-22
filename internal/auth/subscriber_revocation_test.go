@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -131,5 +132,22 @@ func TestSubscriber_Recheck(t *testing.T) {
 				t.Errorf("Reason = %q; want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A backend that ignores the snapshot flag only wastes work.
+func TestSubscriber_RefreshIgnoresInitialData(t *testing.T) {
+	t.Parallel()
+	srv := newScriptServer(t, func(_ int64, w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"user_id":"user-1","tables":{"orders":["id"]},"initial_data":"` +
+			strings.Repeat("x", 1<<20) + `"}`))
+	})
+	s := newTestSubscriber(t, subscriberTestOpts{
+		Client:     newSubTestClient(t, srv.srv.URL),
+		InitialMap: makeMap(t, "id"),
+	})
+	s.tryRefresh(context.Background())
+	if got := s.Sub.Reason(); got != "" {
+		t.Fatalf("Reason = %q; want the stream alive", got)
 	}
 }

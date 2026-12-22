@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,7 +36,9 @@ func truncateForLog(s string, max int) string {
 	return s[:max] + "..."
 }
 
-const maxResponseBytes = 64 * 1024
+const maxResponseBytes = 10 << 20
+
+var errResponseTooLarge = errors.New("response too large")
 
 // reservedHeaders is the set of canonical header names Walera owns on the
 // OpenSession request. They can never be injected or overridden via the
@@ -69,10 +72,10 @@ func (f ForwardedAuth) Empty() bool {
 }
 
 type Client struct {
-	base string
-	hc   *http.Client
-	log  zerolog.Logger
-	mc   *metrics.Registry
+	base          string
+	open, refresh *http.Client
+	log           zerolog.Logger
+	mc            *metrics.Registry
 
 	// fwdCookies holds the allowlisted cookie names (exact, case-sensitive
 	// per RFC 6265). fwdHeaders holds the allowlisted header names canonicalized
@@ -95,9 +98,11 @@ func validateDeps(d Deps) {
 
 func New(cfg Config, deps Deps) *Client {
 	validateDeps(deps)
+	t := newTransport()
 	c := &Client{
 		base:       cfg.BackendURL,
-		hc:         newHTTPClient(cfg),
+		open:       newHTTPClient(t, cfg.OpenTimeout),
+		refresh:    newHTTPClient(t, cfg.RequestTimeout),
 		log:        deps.Logger,
 		mc:         deps.Metrics,
 		fwdCookies: buildCookieAllowlist(cfg.ForwardedCookies),
@@ -172,8 +177,8 @@ func (c *Client) ForwardedFromRequest(r *http.Request) ForwardedAuth {
 
 func (c *Client) Metrics() *metrics.Registry { return c.mc }
 
-func newHTTPClient(cfg Config) *http.Client {
-	t := &http.Transport{
+func newTransport() *http.Transport {
+	return &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -186,8 +191,11 @@ func newHTTPClient(cfg Config) *http.Client {
 
 		DisableCompression: false,
 	}
+}
+
+func newHTTPClient(t *http.Transport, timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout:   cfg.RequestTimeout,
+		Timeout:   timeout,
 		Transport: t,
 		// Never follow redirects: Go keeps custom forwarded headers on cross-host
 		// hops, and a 3xx must fail closed as ErrUnavailable.
@@ -195,7 +203,22 @@ func newHTTPClient(cfg Config) *http.Client {
 	}
 }
 
+// OpenSession authorizes a new stream and asks for its snapshot.
 func (c *Client) OpenSession(ctx context.Context, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
+	return c.session(ctx, c.open, true, bearer, fwd, channel, requestID)
+}
+
+// RefreshSession re-checks the grant of a live stream.
+func (c *Client) RefreshSession(ctx context.Context, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
+	return c.session(ctx, c.refresh, false, bearer, fwd, channel, requestID)
+}
+
+type sessionRequest struct {
+	Channel  string `json:"channel"`
+	Snapshot bool   `json:"snapshot"`
+}
+
+func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
 	// Credential gate: never make an unauthenticated backend call. The open
 	// proceeds when a bearer OR any forwarded cookie/header is present.
 	if bearer == "" && fwd.Empty() {
@@ -203,7 +226,7 @@ func (c *Client) OpenSession(ctx context.Context, bearer string, fwd ForwardedAu
 		return nil, &ErrUnauthorized{Body: []byte(`{"reason":"missing_credentials"}`)}
 	}
 
-	body, err := jsonBody(map[string]string{"channel": channel})
+	body, err := jsonBody(sessionRequest{Channel: channel, Snapshot: snapshot})
 	if err != nil {
 		c.mc.AuthRequests("unavailable").Inc()
 		return nil, &ErrUnavailable{Cause: err}
@@ -237,7 +260,7 @@ func (c *Client) OpenSession(ctx context.Context, bearer string, fwd ForwardedAu
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Request-ID", c.sanitizeRequestID(requestID))
 
-	return c.doAndDecode(req, c.sanitizeRequestID(requestID))
+	return c.doAndDecode(hc, req, c.sanitizeRequestID(requestID))
 }
 
 func jsonBody(v any) (io.Reader, error) {
@@ -265,8 +288,8 @@ func (c *Client) sanitizeRequestID(requestID string) string {
 	return substitute
 }
 
-func (c *Client) doAndDecode(req *http.Request, requestID string) (*Whitelist, error) {
-	resp, err := c.hc.Do(req)
+func (c *Client) doAndDecode(hc *http.Client, req *http.Request, requestID string) (*Whitelist, error) {
+	resp, err := hc.Do(req)
 	if err != nil {
 		// The backend timeout is http.Client.Timeout, which leaves the request
 		// context alone: a done context means the caller left, not an outage.
@@ -282,7 +305,7 @@ func (c *Client) doAndDecode(req *http.Request, requestID string) (*Whitelist, e
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if readErr != nil {
 		// Same cancel-vs-outage distinction as the hc.Do branch above: a
 		// caller that left mid-body-read is not a backend failure.
@@ -296,6 +319,14 @@ func (c *Client) doAndDecode(req *http.Request, requestID string) (*Whitelist, e
 			Err(readErr).
 			Msg("auth: response body read failed")
 		return nil, &ErrUnavailable{Cause: readErr}
+	}
+	if len(body) > maxResponseBytes {
+		c.mc.AuthRequests("unavailable").Inc()
+		c.log.Warn().
+			Str("auth_request_id", requestID).
+			Int("limit_bytes", maxResponseBytes).
+			Msg("auth: response too large")
+		return nil, &ErrUnavailable{Cause: errResponseTooLarge}
 	}
 
 	switch resp.StatusCode {

@@ -141,6 +141,7 @@ func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandl
 	authCfg := auth.Config{
 		BackendURL:        backend.srv.URL,
 		DefaultTTLSeconds: 60,
+		OpenTimeout:       2 * time.Second,
 		RequestTimeout:    2 * time.Second,
 	}
 	authClient := auth.New(authCfg, auth.Deps{
@@ -1500,7 +1501,7 @@ func TestAuthenticate_ScrubsCredentialsFromRequest(t *testing.T) {
 		}
 		kit.h.authClient = auth.New(auth.Config{
 			BackendURL:       kit.backend.srv.URL,
-			RequestTimeout:   2 * time.Second,
+			OpenTimeout:      2 * time.Second,
 			ForwardedCookies: []string{"session"},
 			ForwardedHeaders: []string{"X-Api-Key"},
 		}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
@@ -1531,7 +1532,7 @@ func TestAuthenticate_ScrubsCredentialsOnEarlyReject(t *testing.T) {
 	kit := newTestHandler(t, nil, nil)
 	kit.h.authClient = auth.New(auth.Config{
 		BackendURL:       kit.backend.srv.URL,
-		RequestTimeout:   2 * time.Second,
+		OpenTimeout:      2 * time.Second,
 		ForwardedCookies: []string{"session"},
 		ForwardedHeaders: []string{"X-Api-Key"},
 	}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})

@@ -163,11 +163,11 @@ func (s *Subscriber) RefreshLoop(ctx context.Context) {
 	}
 }
 
-// tryRefresh re-opens the session with the client's credentials. Only
+// tryRefresh re-checks the grant with the client's credentials. Only
 // *ErrUnavailable is retried; every other outcome confirms the grant or drops.
 func (s *Subscriber) tryRefresh(ctx context.Context) {
 	for attempt := 0; ; attempt++ {
-		fresh, err := s.client.OpenSession(ctx, s.bearer, s.fwd, s.channel, newRequestID())
+		fresh, err := s.client.RefreshSession(ctx, s.bearer, s.fwd, s.channel, newRequestID())
 		if ctx.Err() != nil {
 			return // the stream is gone; nothing to refresh or report
 		}
