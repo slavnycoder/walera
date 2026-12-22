@@ -98,11 +98,11 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
 
   function start(run: Run): () => void {
     if (!connection) open();
-    runs.add(run);
     if (loaded) {
       replace(run);
       run.params.markReady();
     }
+    runs.add(run); // last: a start that throws gets no cleanup
     return () => {
       runs.delete(run);
       // Not at once: reload() cleans up and starts again.
@@ -117,7 +117,14 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
       if (!Object.hasOwn(options.tables, table)) throw new Error(`walera: "tables" does not list "${table}"`);
       // No id: two sources of one root would share it, and useLiveQuery refuses that.
       const config: CollectionConfig<Row, Key> = {
-        getKey: (row) => row[keyColumn(table)] as Key,
+        getKey(row) {
+          const key = row[keyColumn(table)];
+          // TanStack DB checks too, but its error quotes the row.
+          if (typeof key !== "string" && typeof key !== "number") {
+            throw new Error(`walera: a key of "${table}" must be a string or a number after "parse"`);
+          }
+          return key;
+        },
         gcTime: GC_TIME_MS,
         sync: { rowUpdateMode: "full", sync: (params) => start({ table, params }) },
       };

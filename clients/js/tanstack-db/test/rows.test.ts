@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { createCollection } from "@tanstack/db";
 import { createSource } from "../src/index.ts";
 import { fakeServer, fakeTime, milk, order, plain, put, remove, settle, setup, show } from "./helpers.ts";
@@ -141,7 +142,7 @@ test("a collection without readers is dropped after a second", (t) => {
 test("a key of a type TanStack DB does not take is reported", async (t) => {
   const server = fakeServer();
   const logged = t.mock.method(console, "error", () => {});
-  const source = createSource<{ notes: { id: bigint } }>({
+  const source = createSource<{ notes: { id: bigint; text: string } }>({
     url: "https://live.test",
     table: "notes",
     pk: "all",
@@ -151,9 +152,34 @@ test("a key of a type TanStack DB does not take is reported", async (t) => {
   const notes = createCollection(source.options("notes"));
   t.after(() => notes.cleanup());
   show(notes);
-  await server.live({ notes: [{ id: "5" }] });
+  await server.live({ notes: [{ id: "98765", text: "private" }] });
   assert.equal(notes.status, "loading");
   assert.equal(logged.mock.calls[0]!.arguments[0], "walera: handler failed");
+  const output = inspect(logged.mock.calls.map((call) => call.arguments), { depth: Infinity, showHidden: true });
+  assert.match(output, /a key of "notes" must be a string or a number after "parse"/);
+  assert.doesNotMatch(output, /private|98765/);
+});
+
+test("a collection that fails to start does not hold the connection", async (t) => {
+  fakeTime(t); // a connection left open would keep the process alive
+  const server = fakeServer();
+  const source = createSource<{ orders: { id: number }; notes: { id: bigint } }>({
+    url: "https://live.test",
+    table: "orders",
+    pk: 1,
+    fetch: server.fetch,
+    tables: { orders: {}, notes: { parse: { id: BigInt } } },
+  });
+  const orders = createCollection(source.options("orders"));
+  const notes = createCollection(source.options("notes"));
+  t.after(() => Promise.all([orders.cleanup(), notes.cleanup()]));
+  show(orders);
+  await server.live({ orders: [{ id: 1 }], notes: [{ id: "5" }] });
+  assert.throws(() => show(notes), /a key of "notes" must be/);
+  assert.equal(server.last.signal.aborted, false);
+  await orders.cleanup();
+  await settle();
+  assert.equal(server.last.signal.aborted, true);
 });
 
 test("tables and columns are checked", (t) => {
