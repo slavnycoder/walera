@@ -32,7 +32,7 @@ function openOrder(id: number) {
     url: "https://live.example.com",
     table: "orders", // the root table
     pk: id, // its row, or "all" for the whole table
-    token: () => getAccessToken(),
+    token: () => getAccessToken(), // yours
     tables: {
       // every table of the screen
       orders: { parse: { id: Number } },
@@ -44,10 +44,10 @@ function openOrder(id: number) {
 
   const addItem = createOptimisticAction<string>({
     onMutate: (title) => {
-      items.insert({ id: -Date.now(), order_id: id, title }); // a temporary id
+      items.insert({ id: Date.now(), order_id: id, title }); // a temporary id
     },
     mutationFn: async (title) => {
-      const { tx_id } = await api.addItem(id, title);
+      const { tx_id } = await api.addItem(id, title); // your API
       await source.synced(tx_id);
     },
   });
@@ -56,11 +56,12 @@ function openOrder(id: number) {
 
 function OrderPage({ id }: { id: number }) {
   const [order] = useState(() => openOrder(id));
-  const { data, isLoading, isLoadingError, isSyncError } = useLiveQuery((q) =>
+  const { data, isLoading, isLoadingError, isSyncError, health } = useLiveQuery((q) =>
     q.from({ item: order.items }).orderBy(({ item }) => item.id),
   );
+  const refused = isLoadingError || health?.sources.some((source) => source.error);
   if (isLoading) return <p>Loading…</p>;
-  if (isLoadingError) return <p>Not available</p>;
+  if (refused) return <p>Not available</p>;
   return (
     <>
       {isSyncError && <p>Not up to date</p>}
@@ -75,28 +76,26 @@ function OrderPage({ id }: { id: number }) {
   opens another order.
 - One source is one connection, whatever the number of collections. It opens
   when a collection is first read and closes about a second after the last
-  reader has left. Creating a source during render is therefore safe.
+  reader has left and no write is pending. Creating a source during render is
+  therefore safe.
 - `source.options(table)` returns ordinary collection options. Add others by
   spreading: `createCollection({ ...source.options("items"), onUpdate })`.
 - A longer `gcTime` keeps the stream open after the page is left. A user may
   have [10 streams](https://github.com/slavnycoder/walera/tree/master/clients/js/client#good-to-know).
-- Collections are keyed by the primary key as `parse` returns it:
-  `items.update(7, …)`. It must be a number or a string. With a `bigint`, or the
-  `NaN` that `Number` makes of a uuid, the client keeps reconnecting with
-  `handler_error`; the console and `onStatus` say why.
+- Collections are keyed by the primary key as `parse` returns it, a number or a
+  string: `items.update(7, …)`. With a `bigint`, or the `NaN` that `Number` makes
+  of a uuid, the client keeps reconnecting with `handler_error`.
 
 ## Writes
 
 Wait for `source.synced(tx_id)` in every `mutationFn`, `onInsert`, `onUpdate`
-and `onDelete`. TanStack DB drops the temporary state when the function returns;
-without the wait the old rows would show until the change arrives.
+and `onDelete`; otherwise the old rows show again until the change arrives.
 
 - `tx_id` is `pg_current_xact_id()::text` from the transaction that made the
   change. Without it `synced()` takes a new snapshot.
-- When your API call throws, the edit is rolled back. Handle the error through
-  `order.addItem("Milk").when("settled")`.
-- `synced` rejects only a malformed id. When the user leaves or the client
-  stops, it resolves: the write itself has succeeded.
+- When your API call throws, the edit is rolled back. Handle the error with
+  `order.addItem("Milk").when("settled").catch(showError)`.
+- `synced` does not reject when the client stops: the write itself has succeeded.
 - Until the function returns, TanStack DB holds back other changes to the
   collections the edit touched. If Walera is unreachable, the edit stays on the
   screen until the client is connected again.
@@ -111,28 +110,28 @@ without the wait the old rows would show until the change arrives.
 | Refused before the first rows | `isLoadingError` | empty | `error` |
 | Refused later | `isReady`, `isSyncError` | cleared | `error` |
 
-"Refused" is an answer after which the client stops, such as `403` or `404`.
-A row under an edit that is still being saved stays visible until that write
-settles.
+"Refused" means that the client has stopped, for example on `403` or `404`. It
+also stops when the backend sends no `initial_data`: the page shows "Loading…" for
+up to 15 s, then "Not available". A row under an edit that is still being saved
+stays visible until that write settles.
 
-`health.error.cause.cause`, or the same of `failureReason`, is the client's
-[status](https://github.com/slavnycoder/walera/tree/master/clients/js/client#states)
-with `reason` and `httpStatus`. The option `onStatus` receives every status, also
-those of failed attempts before the first snapshot, and `connecting` when a
-reload restarts the source after a stop.
+The option `onStatus` receives the client's
+[status](https://github.com/slavnycoder/walera/tree/master/clients/js/client#states):
+its `reason` and `httpStatus` say what went wrong, also for failed attempts before
+the first snapshot. `useLiveQuery` has the health of its collections under
+`health.sources`.
 
-After a login open the page anew, for example by changing its `key`.
-`reload()` of one collection also restarts all collections of the source, but a
-live query that failed before its first rows needs its own `reload()`.
+After a login open the page anew, for example by changing its `key`: a
+collection's `reload()` does not revive a live query that failed before its first
+rows.
 
 ## Good to know
 
 - React renders a transaction that touches several tables once. Outside React,
   a live query over two collections reports it in two steps, and the first one
   still has old rows of the second table.
-- An error thrown by a listener or a live query of one collection is logged to the
-  console and does not disturb the others.
 - Joins are faster with an index: spread
-  `autoIndex: "eager", defaultIndexType: BasicIndex` into the options.
-- No server rendering: a live screen starts in the browser.
+  `autoIndex: "eager", defaultIndexType: BasicIndex` into the options; `BasicIndex`
+  comes from `@tanstack/react-db`.
+- No server rendering.
 - TanStack DB 1.0 is a release candidate; tested with 1.0.0-rc.1.10.

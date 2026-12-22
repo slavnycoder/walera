@@ -88,12 +88,9 @@ variable but never print its value.
 In a browser, use the [`@walera/client`](clients/js/client/README.md) package:
 it opens the stream, applies the frames, and reconnects for a new snapshot when
 something was missed. Your backend must send
-[`initial_data`](docs/auth.md#snapshot). The rest of this section describes the
-protocol, for writing your own client.
-
-With [TanStack DB](https://tanstack.com/db), use
-[`@walera/tanstack-db`](clients/js/tanstack-db/README.md): the same connection
-as live collections, with edits that show at once and roll back on an error.
+[`initial_data`](docs/auth.md#snapshot). For TanStack DB use
+[`@walera/tanstack-db`](clients/js/tanstack-db/README.md). The rest of this
+section describes the protocol, for writing your own client.
 
 | Endpoint | Streams |
 | --- | --- |
