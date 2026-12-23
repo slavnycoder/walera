@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/rs/zerolog"
 
@@ -36,18 +35,14 @@ func BenchmarkFanOut(b *testing.B) {
 		nested = append(nested, item, order)
 	}
 
-	for _, tx := range []struct {
-		name    string
-		changes []wal.Change
-	}{{"changes=1", []wal.Change{order}}, {"changes=49", nested}} {
+	for _, changes := range [][]wal.Change{{order}, nested} {
 		for _, size := range []struct{ subs, grants int }{{1, 1}, {100, 1}, {1000, 1}, {1000, 10}, {1000, 1000}} {
-			subs := size.subs
-			b.Run(fmt.Sprintf("%s/subs=%d/grants=%d", tx.name, subs, size.grants), func(b *testing.B) {
+			b.Run(fmt.Sprintf("changes=%d/subs=%d/grants=%d", len(changes), size.subs, size.grants), func(b *testing.B) {
 				bc := router.New(router.Defaults(), router.Deps{
 					Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(defaultHTTP().MaxPayloadBytes),
 				})
 				frames := 0
-				for i := range subs {
+				for i := range size.subs {
 					grant, err := auth.ParseWhitelist(fmt.Appendf(nil, benchGrant, i%size.grants)) // each stream parses its own
 					if err != nil {
 						b.Fatal(err)
@@ -60,14 +55,14 @@ func BenchmarkFanOut(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					txCh := make(chan wal.Tx, 1)
-					txCh <- wal.Tx{ID: 1, CommitLSN: 1, CommitTS: time.Unix(0, 0), Changes: tx.changes}
+					txCh <- wal.Tx{ID: 1, CommitLSN: 1, Changes: changes}
 					close(txCh)
 					if err := bc.Ingest(context.Background(), txCh); err != nil {
 						b.Fatal(err)
 					}
 				}
-				if frames != b.N*subs {
-					b.Fatalf("delivered %d frames, want %d", frames, b.N*subs)
+				if frames != b.N*size.subs {
+					b.Fatalf("delivered %d frames, want %d", frames, b.N*size.subs)
 				}
 				b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(frames), "ns/frame")
 			})
