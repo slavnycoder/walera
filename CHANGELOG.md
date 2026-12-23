@@ -24,7 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - When the network to PostgreSQL was lost without an error, Walera kept reporting ready
   and opened streams that never received a change, for up to 15 minutes, and behind a TCP
-  proxy without end. It now reconnects after 60 s without an answer from PostgreSQL.
+  proxy without end. It now reconnects after 60 s without an answer from PostgreSQL, and
+  an attempt to connect gives up after 30 s instead of waiting without end. For its
+  replication connection Walera sets `wal_sender_timeout` to 60 s
+  ([docs/operations.md](docs/operations.md#health-and-readiness)).
 
 ## [5.1.0] - 2026-12-23
 

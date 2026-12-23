@@ -900,6 +900,9 @@ func TestStandby_StatusCarriesAckLSN(t *testing.T) {
 	if ssu.ClientTime.IsZero() {
 		t.Error("standby ClientTime is zero")
 	}
+	if !ssu.ReplyRequested {
+		t.Error("standby update does not ask for a reply")
+	}
 }
 
 // PG 15+ skips empty transactions, so writes to unpublished tables arrive only
@@ -1032,32 +1035,25 @@ func TestReader_SilenceLimit(t *testing.T) {
 		})
 	})
 
-	// Any message counts, not only a keepalive.
-	for name, msg := range map[string]pgproto3.BackendMessage{
-		"answers":       buildKeepaliveMsg(false),
-		"other message": &pgproto3.ParameterStatus{},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				conn := &silentConn{msgs: map[int][]pgproto3.BackendMessage{11: {msg}}}
-				// Ends in the middle of the 12th interval after the message.
-				_, done := run(t, conn, 22*defaultStandbyInterval+defaultStandbyInterval/2)
-				if err := <-done; !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), lost) {
-					t.Errorf("runLoop = %v; want the end of the context", err)
-				}
-				if conn.timeouts != 23 { // the last one is the context's own end
-					t.Errorf("timeouts = %d; want 23", conn.timeouts)
-				}
-			})
+	t.Run("answers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := &silentConn{msgs: map[int][]pgproto3.BackendMessage{11: {buildKeepaliveMsg(false)}}}
+			// Ends in the middle of the 12th interval after the message.
+			_, done := run(t, conn, 22*defaultStandbyInterval+defaultStandbyInterval/2)
+			if err := <-done; !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), lost) {
+				t.Errorf("runLoop = %v; want the end of the context", err)
+			}
+			if conn.timeouts != 23 { // the last one is the context's own end
+				t.Errorf("timeouts = %d; want 23", conn.timeouts)
+			}
 		})
-	}
+	})
 
 	t.Run("busy router", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			conn := &silentConn{msgs: map[int][]pgproto3.BackendMessage{
-				0: {buildXLogData(encodeBeginMsg(7, 0x500)), buildXLogData(encodeCommitMsg(0x500))},
-				// PostgreSQL is still there once the router has taken the transaction.
-				11: {buildKeepaliveMsg(false)},
+				0:  {buildXLogData(encodeBeginMsg(7, 0x500)), buildXLogData(encodeCommitMsg(0x500))},
+				11: {&pgproto3.ParameterStatus{}}, // any message counts, not only a keepalive
 			}}
 			r, done := run(t, conn, time.Hour)
 			time.Sleep(10 * time.Minute)
@@ -1075,18 +1071,6 @@ func TestReader_SilenceLimit(t *testing.T) {
 			}
 		})
 	})
-}
-
-func TestReader_StandbyAsksForReply(t *testing.T) {
-	run := startStandbyLoop(t, newFakeConn([]pgproto3.BackendMessage{buildKeepaliveMsg(true)}), 5*time.Millisecond)
-	run.waitACKs(t, 3)
-	run.stop()
-
-	for i, ssu := range run.fc.AckCalls() {
-		if !ssu.ReplyRequested {
-			t.Errorf("standby update %d does not ask for a reply", i)
-		}
-	}
 }
 
 // While the router is not draining txCh, the reader must keep the walsender

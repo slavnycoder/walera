@@ -128,8 +128,10 @@ change. Open streams stay until the new slot exists.
 
 A network that is lost without an error is noticed within about a minute: Walera asks
 PostgreSQL for an answer every 5 s, and 60 s without one count as a lost connection.
-Until then the endpoints answer `200`. A healthy PostgreSQL can be silent that long
-too, in a transaction with thousands of `CREATE TABLE`; that costs one reconnect.
+Until then the endpoints answer `200`. A healthy PostgreSQL answers in time even while
+it decodes a huge transaction: at most 39 s passed in a test with 4000 `CREATE TABLE`.
+Connecting again gives up after 30 s per address, or after a shorter `connect_timeout`
+in `WALERA_DATABASE_URL`, and is repeated.
 
 At startup and after a reconnect the endpoints stay `503` until the new slot
 exists. PostgreSQL creates it only after the write transactions open at that

@@ -174,11 +174,23 @@ func (r *Reader) computeBackoff(attempt int) time.Duration {
 	return time.Duration(float64(base) * factor)
 }
 
+// setupTimeout bounds what a silent network could hang before runLoop watches it:
+// connecting (per address), the session settings and START_REPLICATION. Creating
+// the slot is not bounded: it waits for open transactions.
+var setupTimeout = 30 * time.Second
+
 func (r *Reader) runOnce(ctx context.Context) error {
 
 	defer r.connected.Store(false)
 
-	pgConn, err := pgconn.Connect(ctx, r.cfg.ReplicationDSN)
+	cfg, err := pgconn.ParseConfig(r.cfg.ReplicationDSN)
+	if err != nil {
+		return fmt.Errorf("wal: replication connect: %w", config.ConnectError(err))
+	}
+	if cfg.ConnectTimeout == 0 || cfg.ConnectTimeout > setupTimeout {
+		cfg.ConnectTimeout = setupTimeout
+	}
+	pgConn, err := pgconn.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("wal: replication connect: %w", config.ConnectError(err))
 	}
@@ -190,7 +202,9 @@ func (r *Reader) runOnce(ctx context.Context) error {
 	if pgConn.ParameterStatus("server_encoding") == "SQL_ASCII" {
 		encoding = "SQL_ASCII"
 	}
-	if _, err := pgConn.Exec(ctx, sessionSettings+"SET client_encoding = '"+encoding+"'").ReadAll(); err != nil {
+	setCtx, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
+	if _, err := pgConn.Exec(setCtx, sessionSettings+"SET client_encoding = '"+encoding+"'").ReadAll(); err != nil {
 		return fmt.Errorf("wal: session settings: %w", err)
 	}
 
@@ -207,8 +221,8 @@ const defaultStandbyInterval = 5 * time.Second
 // maxSilentIntervals standby intervals without one message mean that the
 // connection is lost (60 s, as PostgreSQL's own wal_receiver_timeout). Every
 // standby update asks for a reply, and TCP may never notice: a proxy in between
-// keeps acknowledging. PostgreSQL itself was seen silent for up to 80 s in a
-// transaction with thousands of CREATE TABLE; that costs one reconnect.
+// keeps acknowledging. The longest silence of a healthy PostgreSQL was 39 s, in a
+// transaction with 4000 CREATE TABLE and the wal_sender_timeout of sessionSettings.
 const maxSilentIntervals = 12
 
 func (r *Reader) standbyEvery() time.Duration {

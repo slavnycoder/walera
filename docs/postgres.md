@@ -126,11 +126,12 @@ delivered. After a reconnect Walera closes the open streams, so that clients
 come back for a fresh snapshot (see [docs/operations.md](operations.md#health-and-readiness)).
 
 Walera confirms its position to PostgreSQL every 5 s, also while it is busy
-routing earlier transactions, so `wal_sender_timeout` does not cut it off. It
-never waits for a slow subscriber. The
-confirmed position follows the server's WAL end even when no published table
-changes (PostgreSQL 15+ sends only keepalives for writes to other tables), so
-busy unpublished tables do not make the slot hold back WAL.
+routing earlier transactions, so `wal_sender_timeout` does not cut it off. For its own
+connection Walera sets that timeout to 60 s, whatever the server, the database or the
+role says. It never waits for a slow subscriber. The confirmed position follows the
+server's WAL end even when no published table changes (PostgreSQL 15+ sends only
+keepalives for writes to other tables), so busy unpublished tables do not make the
+slot hold back WAL.
 
 ## Managed PostgreSQL
 

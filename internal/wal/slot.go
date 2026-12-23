@@ -39,7 +39,9 @@ func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) error {
 	r.connected.Store(true)
 	r.onSlotCreated()
 
-	err = pglogrepl.StartReplication(ctx, conn, name, start,
+	startCtx, cancel := context.WithTimeout(ctx, setupTimeout)
+	defer cancel()
+	err = pglogrepl.StartReplication(startCtx, conn, name, start,
 		pglogrepl.StartReplicationOptions{
 			Mode: pglogrepl.LogicalReplication,
 			PluginArgs: []string{

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"net"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/rs/zerolog"
 )
 
@@ -218,4 +220,91 @@ func TestReader_ConnectErrorOmitsDSN(t *testing.T) {
 	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "postgres://") {
 		t.Errorf("err = %q; contains the DSN", err)
 	}
+}
+
+// fakePostgres accepts connections, answers the startup and the first queries
+// of each, and then stays silent with the connection open. It returns host:port.
+func fakePostgres(t *testing.T, answerStartup bool, queries int) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	serve := func(c net.Conn) {
+		defer c.Close() //nolint:errcheck
+		b := pgproto3.NewBackend(c, c)
+		if _, err := b.ReceiveStartupMessage(); err != nil {
+			return
+		}
+		if answerStartup {
+			b.Send(&pgproto3.AuthenticationOk{})
+			b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		}
+		for left := queries; b.Flush() == nil; left-- {
+			msg, err := b.Receive()
+			if err != nil {
+				return
+			}
+			q, ok := msg.(*pgproto3.Query)
+			if !ok || left <= 0 {
+				continue
+			}
+			if strings.HasPrefix(q.String, "CREATE_REPLICATION_SLOT") {
+				b.Send(&pgproto3.RowDescription{Fields: make([]pgproto3.FieldDescription, 4)})
+				b.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("slot"), []byte("0/10"), nil, []byte("pgoutput")}})
+			}
+			b.Send(&pgproto3.CommandComplete{CommandTag: []byte("OK")})
+			b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		}
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return l.Addr().String()
+}
+
+// The network can also be silent while the reader reconnects.
+func TestReader_SetupTimeout(t *testing.T) {
+	old := setupTimeout
+	setupTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { setupTimeout = old })
+
+	silent := fakePostgres(t, false, 0)
+	for name, tc := range map[string]struct{ hosts, want string }{
+		"connect":           {silent, "wal: replication connect"},
+		"session settings":  {fakePostgres(t, true, 0), "wal: session settings"},
+		"start replication": {fakePostgres(t, true, 2), "wal: StartReplication"},
+		// Each address has its own time, or a dead first one would hide the next.
+		"second address": {silent + "," + fakePostgres(t, true, 0), "wal: session settings"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := New(Config{
+				ReplicationDSN: "postgres://u@" + tc.hosts + "/db?sslmode=disable&replication=database",
+				SlotNamePrefix: "walera",
+			}, Deps{Logger: zerolog.Nop(), OnSlotCreated: func() {}})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			err := r.runOnce(ctx)
+			if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("runOnce = %v (test context: %v); want a timeout in %q", err, ctx.Err(), tc.want)
+			}
+		})
+	}
+
+	t.Run("shorter connect_timeout", func(t *testing.T) {
+		setupTimeout = time.Minute
+		r, _ := New(Config{ReplicationDSN: "postgres://u@" + silent + "/db?sslmode=disable&connect_timeout=1"}, Deps{Logger: zerolog.Nop()})
+		start := time.Now()
+		if err := r.runOnce(t.Context()); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 10*time.Second {
+			t.Errorf("runOnce = %v after %v; want a timeout after 1s", err, time.Since(start))
+		}
+	})
 }
