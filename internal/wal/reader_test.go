@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -982,6 +983,109 @@ func TestStandby_SendErrorLogging(t *testing.T) {
 				t.Errorf("standby failure warnings = %d; want %d", got, want)
 			}
 		})
+	}
+}
+
+// silentConn answers like a PostgreSQL that sends msgs[n] after n receive
+// timeouts, and nothing else.
+type silentConn struct {
+	*fakeReplConn
+	msgs     map[int][]pgproto3.BackendMessage
+	timeouts int
+}
+
+func (c *silentConn) ReceiveMessage(ctx context.Context) (pgproto3.BackendMessage, error) {
+	if due := c.msgs[c.timeouts]; len(due) > 0 {
+		c.msgs[c.timeouts] = due[1:]
+		return due[0], nil
+	}
+	<-ctx.Done()
+	c.timeouts++
+	return nil, ctx.Err()
+}
+
+func TestReader_SilenceLimit(t *testing.T) {
+	const lost = "has not answered"
+
+	run := func(t *testing.T, conn *silentConn, lifetime time.Duration) (*Reader, <-chan error) {
+		conn.fakeReplConn = newFakeConn(nil)
+		r := newReaderForTest(conn, zerolog.Nop())
+		r.txCh = make(chan Tx)
+		ctx, cancel := context.WithTimeout(t.Context(), lifetime)
+		t.Cleanup(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.runLoop(ctx) }()
+		return r, done
+	}
+
+	t.Run("silent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := &silentConn{}
+			start := time.Now()
+			_, done := run(t, conn, time.Hour)
+			if err := <-done; err == nil || !strings.Contains(err.Error(), lost) {
+				t.Errorf("runLoop = %v; want %q", err, lost)
+			}
+			if conn.timeouts != 12 || time.Since(start) != time.Minute {
+				t.Errorf("gave up after %d timeouts and %v; want 12 and 1m", conn.timeouts, time.Since(start))
+			}
+		})
+	})
+
+	// Any message counts, not only a keepalive.
+	for name, msg := range map[string]pgproto3.BackendMessage{
+		"answers":       buildKeepaliveMsg(false),
+		"other message": &pgproto3.ParameterStatus{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := &silentConn{msgs: map[int][]pgproto3.BackendMessage{11: {msg}}}
+				// Ends in the middle of the 12th interval after the message.
+				_, done := run(t, conn, 22*defaultStandbyInterval+defaultStandbyInterval/2)
+				if err := <-done; !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), lost) {
+					t.Errorf("runLoop = %v; want the end of the context", err)
+				}
+				if conn.timeouts != 23 { // the last one is the context's own end
+					t.Errorf("timeouts = %d; want 23", conn.timeouts)
+				}
+			})
+		})
+	}
+
+	t.Run("busy router", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := &silentConn{msgs: map[int][]pgproto3.BackendMessage{
+				0: {buildXLogData(encodeBeginMsg(7, 0x500)), buildXLogData(encodeCommitMsg(0x500))},
+				// PostgreSQL is still there once the router has taken the transaction.
+				11: {buildKeepaliveMsg(false)},
+			}}
+			r, done := run(t, conn, time.Hour)
+			time.Sleep(10 * time.Minute)
+			select {
+			case err := <-done:
+				t.Fatalf("runLoop = %v while the router was busy", err)
+			case <-r.txCh:
+			}
+			taken := time.Now()
+			if err := <-done; err == nil || !strings.Contains(err.Error(), lost) {
+				t.Errorf("runLoop = %v; want %q", err, lost)
+			}
+			if got := time.Since(taken); got != 23*defaultStandbyInterval {
+				t.Errorf("gave up %v after the router was free; want 11 + 12 intervals", got)
+			}
+		})
+	})
+}
+
+func TestReader_StandbyAsksForReply(t *testing.T) {
+	run := startStandbyLoop(t, newFakeConn([]pgproto3.BackendMessage{buildKeepaliveMsg(true)}), 5*time.Millisecond)
+	run.waitACKs(t, 3)
+	run.stop()
+
+	for i, ssu := range run.fc.AckCalls() {
+		if !ssu.ReplyRequested {
+			t.Errorf("standby update %d does not ask for a reply", i)
+		}
 	}
 }
 

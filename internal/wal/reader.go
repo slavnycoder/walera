@@ -204,6 +204,13 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 const defaultStandbyInterval = 5 * time.Second
 
+// maxSilentIntervals standby intervals without one message mean that the
+// connection is lost (60 s, as PostgreSQL's own wal_receiver_timeout). Every
+// standby update asks for a reply, and TCP may never notice: a proxy in between
+// keeps acknowledging. PostgreSQL itself was seen silent for up to 80 s in a
+// transaction with thousands of CREATE TABLE; that costs one reconnect.
+const maxSilentIntervals = 12
+
 func (r *Reader) standbyEvery() time.Duration {
 	if r.standbyInterval > 0 {
 		return r.standbyInterval
@@ -219,6 +226,7 @@ func (r *Reader) runLoop(ctx context.Context) error {
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
 	relCache := newRelationCache(r.cfg.Aliases)
 	nextStandby := time.Now().Add(r.standbyEvery())
+	silent := 0 // counts timeouts, not time: a long wait in deliver is not PostgreSQL's silence
 
 	for {
 		if !time.Now().Before(nextStandby) {
@@ -232,12 +240,16 @@ func (r *Reader) runLoop(ctx context.Context) error {
 
 		if err != nil {
 			if receiveTimedOut(ctx, err) {
+				if silent++; silent == maxSilentIntervals {
+					return errors.New("wal: PostgreSQL has not answered for too long; the connection counts as lost")
+				}
 				continue
 			}
 
 			txBld.Reset()
 			return fmt.Errorf("wal: ReceiveMessage: %w", err)
 		}
+		silent = 0
 
 		// After an ERROR the slot is gone, but the connection stays open.
 		e, _ := rawMsg.(*pgproto3.ErrorResponse)
@@ -307,6 +319,7 @@ func (r *Reader) sendStandby(ctx context.Context) {
 		WALFlushPosition: r.ackLSN,
 		WALApplyPosition: r.ackLSN,
 		ClientTime:       time.Now(),
+		ReplyRequested:   true,
 	})
 	if err == nil {
 		return

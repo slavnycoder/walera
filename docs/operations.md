@@ -126,6 +126,11 @@ backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
 meanwhile. So do new streams: without a slot a snapshot would look live and never
 change. Open streams stay until the new slot exists.
 
+A network that is lost without an error is noticed within about a minute: Walera asks
+PostgreSQL for an answer every 5 s, and 60 s without one count as a lost connection.
+Until then the endpoints answer `200`. A healthy PostgreSQL can be silent that long
+too, in a transaction with thousands of `CREATE TABLE`; that costs one reconnect.
+
 At startup and after a reconnect the endpoints stay `503` until the new slot
 exists. PostgreSQL creates it only after the write transactions open at that
 moment have finished, so one long transaction delays it
@@ -244,7 +249,7 @@ header values or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
-| `WAL reader: transient error; reconnecting` | warn | Replication connection lost, or PostgreSQL reported an error, for example that the publication is missing (SQLSTATE `55000`, up to PostgreSQL 17 `42704`). Such an error is logged with its SQLSTATE only, since its text can quote row data: look in the PostgreSQL log. Streams are closed with `replication_gap` once it is back. |
+| `WAL reader: transient error; reconnecting` | warn | Replication connection lost, not established, or without any answer from PostgreSQL for 60 s; or PostgreSQL reported an error, for example that the publication is missing (SQLSTATE `55000`, up to PostgreSQL 17 `42704`). An error that PostgreSQL reports in the running replication is logged with its SQLSTATE only, since its text can quote row data: look in the PostgreSQL log. Errors of connecting are logged in full. Streams are closed with `replication_gap` once it is back. |
 | `creating replication slot; waiting for open transactions to finish` | info | Nothing is streamed until `replication started`. If that takes long, look for a long write transaction in `pg_stat_activity`. |
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |

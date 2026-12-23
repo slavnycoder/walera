@@ -77,16 +77,16 @@ the client gets `503`, so shutdown does not wait for a slow backend.
 ## One owner for the replication connection
 
 `pgconn.PgConn` is not safe for concurrent use, so only the reader goroutine
-touches it. It wakes up at least every 5 s to send a standby status update.
-When the router is busy and the hand-off channel is full, the reader keeps
-sending those updates while it waits, so PostgreSQL does not hit
-`wal_sender_timeout` and cut the connection. Back-pressure therefore slows
+touches it. It wakes up at least every 5 s to send a standby status update, which
+asks PostgreSQL for a reply. When the router is busy and the hand-off channel is
+full, the reader keeps sending those updates while it waits, so PostgreSQL does not
+hit `wal_sender_timeout` and cut the connection. Back-pressure therefore slows
 reading instead of losing the connection.
 
-If the connection fails, or PostgreSQL reports an error or a missing
-publication on it, the reader reconnects with backoff (1 s up to 30 s) and a new
-temporary slot. Transactions committed in between are not
-replayed, so after creating any slot, including the first, and before
+If the connection fails, stays silent for 60 s while the reader listens, or
+PostgreSQL reports an error or a missing publication on it, the reader reconnects
+with backoff (1 s up to 30 s) and a new temporary slot. Transactions committed in
+between are not replayed, so after creating any slot, including the first, and before
 starting replication it closes every registered subscriber with
 `replication_gap`. Whoever registers later reads a snapshot newer than the
 slot.
