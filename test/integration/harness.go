@@ -115,6 +115,7 @@ func (s *syncBuffer) String() string {
 
 type Binary struct {
 	cmd       *exec.Cmd
+	wait      func() error // cmd.Wait, which may be called only once
 	stderrBuf *syncBuffer
 	addr      string
 }
@@ -207,6 +208,7 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("binary start: %v", err)
 	}
+	wait := sync.OnceValue(cmd.Wait)
 
 	t.Cleanup(func() {
 		if cmd.Process == nil {
@@ -214,7 +216,7 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 		}
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		doneCh := make(chan error, 1)
-		go func() { doneCh <- cmd.Wait() }()
+		go func() { doneCh <- wait() }()
 		select {
 		case err := <-doneCh:
 			if err != nil {
@@ -233,7 +235,7 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 	for time.Now().Before(deadline) {
 		if conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
 			_ = conn.Close()
-			return &Binary{cmd: cmd, stderrBuf: stderrBuf, addr: "http://" + addr}
+			return &Binary{cmd: cmd, wait: wait, stderrBuf: stderrBuf, addr: "http://" + addr}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

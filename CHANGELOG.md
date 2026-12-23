@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The replication slot is named `walera_<hostname>_<random>` instead of
   `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
   longer names it.
+- A second `SIGTERM` or `SIGINT` kills Walera at once instead of being ignored while
+  it waits for open streams.
 
 ### Fixed
 

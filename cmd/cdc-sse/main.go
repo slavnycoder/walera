@@ -74,6 +74,7 @@ func main() {
 	defer cleanup()
 
 	runErr := a.Run(ctx)
+	stop() // a second signal kills the process instead of waiting for Shutdown
 	if runErr != nil {
 		logger.Error().Err(runErr).Msg("walera failed; shutting down")
 	} else {

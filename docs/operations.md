@@ -173,8 +173,8 @@ On `SIGTERM` or `SIGINT`, at the same time:
 
 Finally the admin connection to PostgreSQL is closed. This normally takes well under a second,
 and the exit status is 0. If it is not done after 10 s, or if Walera stopped because of an
-error, such as a busy `WALERA_ADDR`, the status is 1. Give the container at least 10 s to stop (the
-`docker stop` default).
+error, such as a busy `WALERA_ADDR`, the status is 1. A second signal kills Walera at once.
+Give the container at least 10 s to stop (the `docker stop` default).
 
 ## Fixed limits
 

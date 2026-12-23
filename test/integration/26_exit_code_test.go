@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"net"
 	"os/exec"
 	"strings"
@@ -20,8 +21,10 @@ func Test26ExitCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()                   //nolint:errcheck
-	busy := exec.Command(binaryPath()) //nolint:gosec // G204: fixed test binary path
+	defer ln.Close() //nolint:errcheck
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	busy := exec.CommandContext(ctx, binaryPath()) //nolint:gosec // G204: fixed test binary path
 	busy.Env = []string{
 		"WALERA_DATABASE_URL=" + pg.DSN, "WALERA_AUTH_URL=" + auth.URL(), "WALERA_AUTH_ALLOW_PLAINTEXT=1",
 		"WALERA_PUBLICATION=cdc_sse_streamer", "WALERA_ADDR=" + ln.Addr().String(),
@@ -36,7 +39,7 @@ func Test26ExitCode(t *testing.T) {
 	if err := bin.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if err := bin.cmd.Wait(); err != nil {
+	if err := bin.wait(); err != nil {
 		t.Errorf("SIGTERM: %v, want exit code 0", err)
 	}
 }

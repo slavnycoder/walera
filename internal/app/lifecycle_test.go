@@ -8,8 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -19,59 +19,6 @@ import (
 	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
-
-func init() {
-	zerolog.TimeFieldFormat = time.RFC3339Nano
-}
-
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func newTestApp(
-	t *testing.T,
-	logSink *syncBuffer,
-	shutdownDeadline time.Duration,
-) *App {
-	t.Helper()
-
-	reg := metrics.New()
-	enc := sse.NewEncoder(64 * 1024)
-
-	bcast := router.New(router.Config{}, router.Deps{
-		Logger:  zerolog.Nop(),
-		Metrics: reg,
-		Encoder: enc,
-	})
-
-	httpSrv := &http.Server{Addr: "127.0.0.1:0"}
-
-	logger := zerolog.New(logSink).With().Timestamp().Logger()
-
-	cfg := &AppConfig{}
-	cfg.Shutdown.Deadline = ShutdownDeadline(shutdownDeadline)
-
-	return &App{
-		Config:      cfg,
-		Logger:      logger,
-		Metrics:     reg,
-		RouterIndex: bcast,
-		HTTPServer:  httpSrv,
-	}
-}
 
 // A panic in one part must crash the process, not leave it running headless.
 func TestApp_RunnablePanicCrashesProcess(t *testing.T) {
@@ -95,24 +42,41 @@ func TestApp_RunnablePanicCrashesProcess(t *testing.T) {
 }
 
 func TestApp_Shutdown(t *testing.T) {
-	t.Parallel()
-	logSink := &syncBuffer{}
-	a := newTestApp(t, logSink, 5*time.Second)
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "t"})
-	a.RouterIndex.Register(sub)
-	txCh := make(chan wal.Tx, 1)
-	txCh <- wal.Tx{} // nobody routes any more
-	close(txCh)
-	a.TxCh = txCh
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		txCh := make(chan wal.Tx, 1)
+		a := &App{
+			Config: &AppConfig{},
+			Logger: zerolog.New(&log),
+			TxCh:   txCh,
+			RouterIndex: router.New(router.Config{}, router.Deps{
+				Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(1024),
+			}),
+			HTTPServer: &http.Server{},
+		}
+		a.Config.Shutdown.Deadline = ShutdownDeadline(5 * time.Second)
+		sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "t"})
+		a.RouterIndex.Register(sub)
+		const readerStops = time.Second
+		go func() {
+			txCh <- wal.Tx{} // nobody routes any more
+			time.Sleep(readerStops)
+			close(txCh)
+		}()
 
-	a.Shutdown()
-	if got := sub.Reason(); got != "shutdown" {
-		t.Errorf("subscriber dropped with %q, want shutdown", got)
-	}
-	if err := a.HTTPServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		t.Errorf("HTTP server after Shutdown: %v, want %v", err, http.ErrServerClosed)
-	}
-	if !strings.Contains(logSink.String(), "shutdown complete") {
-		t.Errorf("log does not end the shutdown: %s", logSink)
-	}
+		start := time.Now()
+		a.Shutdown()
+		if d := time.Since(start); d != readerStops {
+			t.Errorf("Shutdown took %v, want %v: until the WAL reader has closed the channel", d, readerStops)
+		}
+		if got := sub.Reason(); got != "shutdown" {
+			t.Errorf("subscriber dropped with %q, want shutdown", got)
+		}
+		if err := a.HTTPServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("HTTP server after Shutdown: %v, want %v", err, http.ErrServerClosed)
+		}
+		if !strings.Contains(log.String(), "shutdown complete") {
+			t.Errorf("log does not end the shutdown: %s", &log)
+		}
+	})
 }
