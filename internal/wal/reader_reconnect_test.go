@@ -222,26 +222,31 @@ func TestReader_ConnectErrorOmitsDSN(t *testing.T) {
 	}
 }
 
-// fakePostgres accepts connections, answers the startup and the first queries
-// of each, and then stays silent with the connection open. It returns host:port.
-func fakePostgres(t *testing.T, answerStartup bool, queries int) string {
+// fakePostgres accepts one connection, answers its first messages (the startup,
+// then queries), and stays silent with the connection open. Further connections
+// wait in the backlog, just as silent. It returns host:port.
+func fakePostgres(t *testing.T, answers int) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	serve := func(c net.Conn) {
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
 		defer c.Close() //nolint:errcheck
 		b := pgproto3.NewBackend(c, c)
 		if _, err := b.ReceiveStartupMessage(); err != nil {
 			return
 		}
-		if answerStartup {
+		if answers > 0 {
 			b.Send(&pgproto3.AuthenticationOk{})
 			b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 		}
-		for left := queries; b.Flush() == nil; left-- {
+		for left := answers - 1; b.Flush() == nil; left-- {
 			msg, err := b.Receive()
 			if err != nil {
 				return
@@ -257,15 +262,6 @@ func fakePostgres(t *testing.T, answerStartup bool, queries int) string {
 			b.Send(&pgproto3.CommandComplete{CommandTag: []byte("OK")})
 			b.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 		}
-	}
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go serve(c)
-		}
 	}()
 	return l.Addr().String()
 }
@@ -276,18 +272,17 @@ func TestReader_SetupTimeout(t *testing.T) {
 	setupTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { setupTimeout = old })
 
-	silent := fakePostgres(t, false, 0)
+	silent := fakePostgres(t, 0)
 	for name, tc := range map[string]struct{ hosts, want string }{
 		"connect":           {silent, "wal: replication connect"},
-		"session settings":  {fakePostgres(t, true, 0), "wal: session settings"},
-		"start replication": {fakePostgres(t, true, 2), "wal: StartReplication"},
+		"session settings":  {fakePostgres(t, 1), "wal: session settings"},
+		"start replication": {fakePostgres(t, 3), "wal: StartReplication"},
 		// Each address has its own time, or a dead first one would hide the next.
-		"second address": {silent + "," + fakePostgres(t, true, 0), "wal: session settings"},
+		"second address": {silent + "," + fakePostgres(t, 1), "wal: session settings"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _ := New(Config{
 				ReplicationDSN: "postgres://u@" + tc.hosts + "/db?sslmode=disable&replication=database",
-				SlotNamePrefix: "walera",
 			}, Deps{Logger: zerolog.Nop(), OnSlotCreated: func() {}})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
