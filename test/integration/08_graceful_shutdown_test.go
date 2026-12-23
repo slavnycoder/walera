@@ -122,11 +122,7 @@ func Test08GracefulShutdown(t *testing.T) {
 			strings.Join(failed, "\n  "), h.Binary.Stderr())
 	}
 
-	stderr := h.Binary.Stderr()
-	if !strings.Contains(stderr, "shutdown") {
-		t.Errorf("binary stderr missing 'shutdown' log entries; stderr:\n%s", stderr)
-	}
-
+	h.Binary.WaitForStderr(t, "shutdown complete", 3*time.Second)
 }
 
 // Shutdown must not wait for a backend that is still preparing its answer.
