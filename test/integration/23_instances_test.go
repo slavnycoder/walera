@@ -18,17 +18,12 @@ func Test23PublicationRace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Two connections: pg_stat_activity does not change within a transaction.
-	var conns [2]*pgx.Conn
-	for i := range conns {
-		conn, err := pgx.Connect(ctx, pg.DSN)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close(context.Background()) //nolint:errcheck
-		conns[i] = conn
+	conn, err := pgx.Connect(ctx, pg.DSN)
+	if err != nil {
+		t.Fatal(err)
 	}
-	tx, err := conns[0].Begin(ctx)
+	defer conn.Close(context.Background()) //nolint:errcheck
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,15 +33,17 @@ func Test23PublicationRace(t *testing.T) {
 
 	committed := make(chan error, 1)
 	go func() {
+		defer close(committed)
 		for waiting := false; !waiting; time.Sleep(20 * time.Millisecond) {
-			if err := conns[1].QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-				WHERE query LIKE 'CREATE PUBLICATION%' AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND transactionid = pg_current_xact_id()::xid)").Scan(&waiting); err != nil {
 				committed <- err
 				return
 			}
 		}
 		committed <- tx.Commit(ctx)
 	}()
+	// The goroutine must be done with the connection before it is closed.
+	defer func() { cancel(); <-committed }()
 
 	bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL(), WithBootstrapAuto("public.users"))
 	if err := <-committed; err != nil {

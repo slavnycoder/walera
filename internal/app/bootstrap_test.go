@@ -278,6 +278,7 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}}}, ""},
 		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}}}, ""},
 		{"too wide", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{true}}}, "FOR ALL TABLES"},
+		{"dropped again", &pgconn.PgError{Code: "42710"}, []fakeRow{{err: pgx.ErrNoRows}}, "failed to create publication"},
 		{"other error", &pgconn.PgError{Code: "42501"}, nil, "failed to create publication"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,6 +293,9 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 			}
 			if len(db.execSQL) != 1 || len(db.rowResults) != 0 {
 				t.Errorf("exec = %q, %d answers unused; want one CREATE and a full check", db.execSQL, len(db.rowResults))
+			}
+			if tc.want == "" && len(db.queryRows) != 0 {
+				t.Error("the publication was not compared with WALERA_TABLES")
 			}
 		})
 	}

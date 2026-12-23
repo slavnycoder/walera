@@ -179,18 +179,20 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 			"CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete')",
 			cfg.PublicationName, strings.Join(cfg.Tables, ", "),
 		)
-		_, err := conn.Exec(ctx, ddl)
-		if err == nil {
+		_, createErr := conn.Exec(ctx, ddl)
+		if createErr == nil {
 			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
 			return nil
 		}
-		if !createdMeanwhile(err) {
-			return fmt.Errorf("failed to create publication %q: %w", cfg.PublicationName, err)
+		if createdMeanwhile(createErr) {
+			if exists, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
+				return err
+			}
+		}
+		if !exists {
+			return fmt.Errorf("failed to create publication %q: %w", cfg.PublicationName, createErr)
 		}
 		logger.Info().Str("publication", cfg.PublicationName).Msg("publication was just created by another instance; checking it")
-		if _, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
-			return err
-		}
 	}
 	if allTables {
 		return errAllTablesPublication(cfg.PublicationName)
