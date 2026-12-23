@@ -11,9 +11,6 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	if a.HealthServer != nil {
-		a.HealthServer.StartReadinessProbe(runCtx)
-	}
 	for _, run := range a.runs {
 		go func() {
 			if err := run(runCtx); err != nil {

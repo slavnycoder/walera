@@ -1,492 +1,88 @@
 package health
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/metrics"
 )
 
-type stubReader struct {
-	connected atomic.Bool
-}
-
-func (s *stubReader) CheckPG(_ context.Context) error {
-	if s.connected.Load() {
-		return nil
-	}
-	return errors.New("pg disconnected")
-}
-
-func newTestServer(t *testing.T, reader PgChecker, cfg Config) *Server {
-	t.Helper()
-	return newServerInternal(reader, metrics.New(), cfg, zerolog.Nop())
-}
-
-func TestHealthz_200WhenReaderConnected(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-
+func get(connected bool, path, origin string, corsOrigins ...string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
-	s.Routes(mux)
-
+	Routes(mux, func() bool { return connected }, metrics.New(), corsOrigins)
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200", rr.Code)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
 	}
-	if rr.Body.Len() != 0 {
-		t.Errorf("body = %q; want empty", rr.Body.String())
+	mux.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestHealthz(t *testing.T) {
+	t.Parallel()
+	if rr := get(true, "/healthz", ""); rr.Code != http.StatusOK || rr.Body.Len() != 0 {
+		t.Errorf("connected: %d %q; want 200 and no body", rr.Code, rr.Body)
+	}
+	if rr := get(false, "/healthz", ""); rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "pg disconnected" {
+		t.Errorf("disconnected: %d %q; want 503 %q", rr.Code, rr.Body, "pg disconnected")
 	}
 }
 
-func TestHealthz_503WhenReaderDisconnected(t *testing.T) {
+func TestReadyz(t *testing.T) {
 	t.Parallel()
-	r := &stubReader{}
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d; want 503", rr.Code)
+	if rr := get(true, "/readyz", ""); rr.Code != http.StatusOK || rr.Body.String() != `{"status":"ok"}` {
+		t.Errorf("connected: %d %q; want 200 and status ok", rr.Code, rr.Body)
 	}
-	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-		t.Errorf("Content-Type = %q; want text/plain*", ct)
+	rr := get(false, "/readyz", "")
+	var body struct {
+		Reason    string
+		CheckedAt time.Time `json:"checked_at"`
 	}
-	if got, want := rr.Body.String(), "pg disconnected"; got != want {
-		t.Errorf("body = %q; want %q", got, want)
-	}
-}
-
-func TestReadyz_200WhenPGHealthy(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-
-	s.readyCache.Store(&readyState{healthy: true, reason: "", checkedAt: time.Now()})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200", rr.Code)
-	}
-	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("Content-Type = %q; want application/json", ct)
-	}
-	var body map[string]any
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-		t.Fatalf("json: %v; body=%q", err, rr.Body.String())
+		t.Fatalf("%v: %s", err, rr.Body)
 	}
-	if body["status"] != "ok" {
-		t.Errorf("body[status] = %v; want \"ok\"", body["status"])
+	if rr.Code != http.StatusServiceUnavailable || body.Reason != "pg disconnected" || time.Since(body.CheckedAt) > time.Minute {
+		t.Errorf("disconnected: %d %+v; want 503, pg disconnected, now", rr.Code, body)
 	}
-}
-
-func TestReadyz_503WhenPGDown(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-	checked := time.Now()
-	s.readyCache.Store(&readyState{healthy: false, reason: "pg disconnected", checkedAt: checked})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d; want 503", rr.Code)
-	}
-	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("Content-Type = %q; want application/json", ct)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-		t.Fatalf("json: %v; body=%q", err, rr.Body.String())
-	}
-	if body["reason"] != "pg disconnected" {
-		t.Errorf("reason = %v; want \"pg disconnected\"", body["reason"])
-	}
-	if _, ok := body["checked_at"].(string); !ok {
-		t.Errorf("checked_at missing or wrong type; body=%v", body)
+	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q", ct)
 	}
 }
 
-func TestReadyz_503BeforeFirstProbe(t *testing.T) {
+func TestMetrics(t *testing.T) {
 	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d; want 503 (no probe yet)", rr.Code)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-		t.Fatalf("json: %v", err)
-	}
-	reason, _ := body["reason"].(string)
-	if !strings.Contains(reason, "not yet probed") {
-		t.Errorf("reason = %q; want contains \"not yet probed\"", reason)
-	}
-}
-
-// Auth outages surface as 503 on new opens; readiness tracks Postgres only.
-func TestReadyz_IgnoresAuthBackend(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := New(Config{ReadyzProbeInterval: time.Hour}, Deps{
-		Logger:    zerolog.Nop(),
-		PgChecker: r,
-		Metrics:   metrics.New(),
-	})
-	s.probe(context.Background())
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("readyz = %d; want 200 with PG healthy and no auth checker", rr.Code)
-	}
-}
-
-func TestMetrics_200ReturnsPrometheusContentType(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	mc := metrics.New()
-
-	mc.AuthRequests("ok").Add(0)
-	mc.AuthRequests("unauthorized").Add(0)
-	s := newServerInternal(r, mc, Config{ReadyzProbeInterval: time.Hour}, zerolog.Nop())
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200", rr.Code)
-	}
-	ct := rr.Header().Get("Content-Type")
-	if !strings.HasPrefix(ct, "text/plain") && !strings.HasPrefix(ct, "application/openmetrics-text") {
-		t.Errorf("Content-Type = %q; want text/plain* or application/openmetrics-text*", ct)
-	}
-	body := rr.Body.String()
-	if !strings.Contains(body, "walera_auth_requests_total") {
-		t.Errorf("body missing walera_auth_requests_total; got %d bytes", len(body))
-	}
-}
-
-func TestMetrics_ContainsPhase3Metrics(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	mc := metrics.New()
-
-	mc.AuthRequests("ok").Add(0)
-	s := newServerInternal(r, mc, Config{ReadyzProbeInterval: time.Hour}, zerolog.Nop())
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200", rr.Code)
-	}
-	body, err := io.ReadAll(rr.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bodyStr := string(body)
-
-	want := []string{
-		"walera_auth_requests_total",
-		"walera_pg_connection_status",
-	}
-	for _, name := range want {
-		if !strings.Contains(bodyStr, name) {
-			t.Errorf("body missing metric family %q", name)
+	for connected, want := range map[bool]string{true: "walera_pg_connection_status 1", false: "walera_pg_connection_status 0"} {
+		rr := get(connected, "/metrics", "")
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), want) {
+			t.Errorf("connected = %v: status %d, no %q", connected, rr.Code, want)
 		}
 	}
 }
 
-func TestRoutes_MountsAllThreeRoutes(t *testing.T) {
+func TestCORS(t *testing.T) {
 	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-	s.readyCache.Store(&readyState{healthy: true, checkedAt: time.Now()})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
+	const app = "http://localhost:8081"
 	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
-		rr := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		mux.ServeHTTP(rr, req)
-		if rr.Code == http.StatusNotFound {
-			t.Errorf("path %s: got 404 — route not mounted", path)
-		}
-	}
-}
-
-func TestStartReadinessProbe_UpdatesCacheOverTime(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: 10 * time.Millisecond})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.StartReadinessProbe(ctx)
-
-	waitFor(t, 200*time.Millisecond, func() bool {
-		st := s.readyCache.Load()
-		return st != nil && st.healthy
-	})
-
-	st := s.readyCache.Load()
-	if st == nil || !st.healthy {
-		t.Fatalf("cache state = %+v; want healthy", st)
-	}
-
-	// Probe shutdown on cancel is enforced by goleak in TestMain.
-	cancel()
-}
-
-func TestStartReadinessProbe_DetectsPGFailure(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: 10 * time.Millisecond})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.StartReadinessProbe(ctx)
-
-	waitFor(t, 200*time.Millisecond, func() bool {
-		st := s.readyCache.Load()
-		return st != nil && !st.healthy
-	})
-
-	st := s.readyCache.Load()
-	if st == nil {
-		t.Fatal("readyCache is nil after probe interval")
-	}
-	if st.healthy {
-		t.Errorf("healthy = true; want false (PG down)")
-	}
-	if !strings.Contains(st.reason, "pg") {
-		t.Errorf("reason = %q; want contains \"pg\"", st.reason)
-	}
-}
-
-func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatalf("waitFor: condition not met within %s", timeout)
-}
-
-func TestServer_ProbeMirrorsPGConnectionStatus(t *testing.T) {
-	t.Parallel()
-
-	r := &stubReader{}
-	mc := metrics.New()
-	s := newServerInternal(r, mc, Config{ReadyzProbeInterval: time.Hour}, zerolog.Nop())
-
-	s.probe(context.Background())
-	if got := gatherGaugeValue(t, mc, "walera_pg_connection_status"); got != 0 {
-		t.Errorf("after probe with disconnected reader: gauge=%v; want 0", got)
-	}
-
-	r.connected.Store(true)
-	s.probe(context.Background())
-	if got := gatherGaugeValue(t, mc, "walera_pg_connection_status"); got != 1 {
-		t.Errorf("after probe with connected reader: gauge=%v; want 1", got)
-	}
-
-	r.connected.Store(false)
-	s.probe(context.Background())
-	if got := gatherGaugeValue(t, mc, "walera_pg_connection_status"); got != 0 {
-		t.Errorf("after re-disconnection: gauge=%v; want 0", got)
-	}
-}
-
-func gatherGaugeValue(t *testing.T, m *metrics.Registry, name string) float64 {
-	t.Helper()
-	mfs, err := m.Gatherer().Gather()
-	if err != nil {
-		t.Fatalf("gather: %v", err)
-	}
-	for _, mf := range mfs {
-		if mf.GetName() != name {
-			continue
-		}
-		for _, mt := range mf.GetMetric() {
-			if g := mt.GetGauge(); g != nil {
-				return g.GetValue()
+		for _, tc := range []struct {
+			name, origin         string
+			allowed              []string
+			wantOrigin, wantVary string
+		}{
+			{"match", app, []string{app}, app, "Origin"},
+			{"unknown origin", "http://evil.example", []string{app}, "", "Origin"},
+			{"no origin", "", []string{app}, "", "Origin"},
+			{"not configured", app, nil, "", ""},
+		} {
+			h := get(true, path, tc.origin, tc.allowed...).Header()
+			if h.Get("Access-Control-Allow-Origin") != tc.wantOrigin || h.Get("Timing-Allow-Origin") != tc.wantOrigin ||
+				(h.Get("Access-Control-Allow-Credentials") == "true") != (tc.wantOrigin != "") || h.Get("Vary") != tc.wantVary {
+				t.Errorf("%s, %s: headers %v", path, tc.name, h)
 			}
 		}
-	}
-	return 0
-}
-
-func TestHealthz_CORS_TimingAllowOriginReflectedOnMatch(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-	s.SetCORSOrigins([]string{"http://localhost:8081"})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	req.Header.Set("Origin", "http://localhost:8081")
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rr.Code)
-	}
-	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:8081" {
-		t.Errorf("ACAO = %q, want %q", got, "http://localhost:8081")
-	}
-	if got := rr.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
-		t.Errorf("ACA-Credentials = %q, want true", got)
-	}
-	if got := rr.Header().Get("Timing-Allow-Origin"); got != "http://localhost:8081" {
-		t.Errorf("Timing-Allow-Origin = %q, want %q", got, "http://localhost:8081")
-	}
-	if got := rr.Header().Get("Vary"); got != "Origin" {
-		t.Errorf("Vary = %q, want Origin", got)
-	}
-}
-
-func TestHealthz_CORS_NoHeadersForUnknownOrigin(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-	s.SetCORSOrigins([]string{"http://localhost:8081"})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	req.Header.Set("Origin", "http://evil.example")
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rr.Code)
-	}
-	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "" {
-		t.Errorf("ACAO = %q, want empty (origin denied)", got)
-	}
-	if got := rr.Header().Get("Timing-Allow-Origin"); got != "" {
-		t.Errorf("Timing-Allow-Origin = %q, want empty (origin denied)", got)
-	}
-	if got := rr.Header().Get("Vary"); got != "Origin" {
-		t.Errorf("Vary = %q, want Origin (CORS configured → Vary discipline)", got)
-	}
-}
-
-func TestMetrics_CORS_TimingAllowOriginReflectedOnMatch(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-	s.SetCORSOrigins([]string{"http://localhost:8081"})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	req.Header.Set("Origin", "http://localhost:8081")
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rr.Code)
-	}
-	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:8081" {
-		t.Errorf("ACAO = %q, want %q", got, "http://localhost:8081")
-	}
-	if got := rr.Header().Get("Timing-Allow-Origin"); got != "http://localhost:8081" {
-		t.Errorf("Timing-Allow-Origin = %q, want %q", got, "http://localhost:8081")
-	}
-}
-
-func TestHealthz_CORS_DisabledByDefault(t *testing.T) {
-	t.Parallel()
-	r := &stubReader{}
-	r.connected.Store(true)
-	s := newTestServer(t, r, Config{ReadyzProbeInterval: time.Hour})
-
-	mux := http.NewServeMux()
-	s.Routes(mux)
-
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	req.Header.Set("Origin", "http://localhost:8081")
-	mux.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rr.Code)
-	}
-	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "" {
-		t.Errorf("ACAO = %q, want empty (CORS disabled by default)", got)
-	}
-	if got := rr.Header().Get("Vary"); got != "" {
-		t.Errorf("Vary = %q, want empty (CORS disabled → no Vary discipline)", got)
 	}
 }

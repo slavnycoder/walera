@@ -465,30 +465,6 @@ func TestReaderConnectedAtConstruction(t *testing.T) {
 	}
 }
 
-func TestReaderCheckPG(t *testing.T) {
-	cfg := Config{
-		PostgresDSN:     "postgres://localhost/test",
-		ReplicationDSN:  "postgres://localhost/test",
-		PublicationName: "testpub",
-		SlotNamePrefix:  "walera",
-	}
-	r, _ := New(cfg, Deps{Logger: zerolog.Nop()})
-
-	if err := r.CheckPG(context.Background()); !errors.Is(err, ErrNotConnected) {
-		t.Errorf("CheckPG at construction: got %v; want %v", err, ErrNotConnected)
-	}
-
-	r.connected.Store(true)
-	if err := r.CheckPG(context.Background()); err != nil {
-		t.Errorf("CheckPG when connected: got %v; want nil", err)
-	}
-
-	r.connected.Store(false)
-	if err := r.CheckPG(context.Background()); !errors.Is(err, ErrNotConnected) {
-		t.Errorf("CheckPG after disconnect: got %v; want %v", err, ErrNotConnected)
-	}
-}
-
 func TestNewReader(t *testing.T) {
 	cfg := Config{
 		PostgresDSN:     "postgres://localhost/test",

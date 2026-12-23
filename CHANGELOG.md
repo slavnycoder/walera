@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the slot existed, and were closed then.
 - The ordinary PostgreSQL connection is closed after the startup checks. It used to
   stay open, unused.
+- `/readyz` and `walera_pg_connection_status` show the current state. They were up to 5 s
+  old, and `/readyz` answered `not yet probed` right after the start.
 - The replication slot is named `walera_<hostname>_<random>` instead of
   `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
   longer names it.

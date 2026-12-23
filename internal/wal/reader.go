@@ -103,13 +103,6 @@ func (r *Reader) Connected() bool {
 // CurrentLSN is where a new stream starts: later commits are still to come.
 func (r *Reader) CurrentLSN() pglogrepl.LSN { return pglogrepl.LSN(r.lsn.Load()) }
 
-func (r *Reader) CheckPG(_ context.Context) error {
-	if r.connected.Load() {
-		return nil
-	}
-	return ErrNotConnected
-}
-
 func newReaderForTest(conn replConn, log zerolog.Logger) *Reader {
 	txCh := make(chan Tx, 8)
 	return &Reader{

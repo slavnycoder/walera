@@ -11,7 +11,6 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/config"
-	"github.com/walera/walera/internal/health"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
@@ -68,7 +67,6 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		Auth:     auth.Defaults(),
 		Limits:   limits.Defaults(),
 		Router:   router.Defaults(),
-		Health:   health.Defaults(),
 		Shutdown: ShutdownConfig{Deadline: ShutdownDeadline(10 * time.Second)},
 	}
 
@@ -128,7 +126,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		}
 	}
 
-	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth, cfg.Limits, cfg.Router, cfg.Health} {
+	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth, cfg.Limits, cfg.Router} {
 		if err := v.Validate(); err != nil {
 			errs = append(errs, err)
 		}

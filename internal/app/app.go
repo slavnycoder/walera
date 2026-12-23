@@ -7,7 +7,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
-	"github.com/walera/walera/internal/health"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
@@ -35,8 +34,6 @@ type App struct {
 	RouterIndex *router.Broadcaster
 
 	SSEHandler *sse.Handler
-
-	HealthServer *health.Server
 
 	HTTPServer *http.Server
 

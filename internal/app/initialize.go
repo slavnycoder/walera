@@ -26,12 +26,6 @@ type dataPlaneWiring struct {
 	Handler     *sse.Handler
 }
 
-type httpWiring struct {
-	HealthServer *health.Server
-	Mux          *http.ServeMux
-	MainServer   *http.Server
-}
-
 func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	registry := metrics.New()
 	aw := wireAuth(cfg, logger, registry)
@@ -43,21 +37,22 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	})
 	walReader, txCh := wireCore(cfg, logger, broadcaster)
 	dp := wireDataPlane(cfg, logger, registry, aw, encoder, broadcaster, walReader)
-	hw := wireHTTP(cfg, logger, registry, walReader, aw, dp.Handler)
+	mux := http.NewServeMux()
+	health.Routes(mux, walReader.Connected, registry, cfg.HTTP.CORSOrigins)
+	dp.Handler.Routes(mux)
 
 	a := &App{
-		Config:       &cfg,
-		Logger:       logger,
-		Metrics:      registry,
-		WalReader:    walReader,
-		TxCh:         txCh,
-		AuthClient:   aw.AuthClient,
-		Limits:       aw.Limits,
-		Encoder:      dp.Encoder,
-		RouterIndex:  dp.Broadcaster,
-		SSEHandler:   dp.Handler,
-		HealthServer: hw.HealthServer,
-		HTTPServer:   hw.MainServer,
+		Config:      &cfg,
+		Logger:      logger,
+		Metrics:     registry,
+		WalReader:   walReader,
+		TxCh:        txCh,
+		AuthClient:  aw.AuthClient,
+		Limits:      aw.Limits,
+		Encoder:     dp.Encoder,
+		RouterIndex: dp.Broadcaster,
+		SSEHandler:  dp.Handler,
+		HTTPServer:  newMainHTTPServer(cfg, mux, logger),
 	}
 	a.runs = []func(context.Context) error{a.WalReader.Run, a.ingest, a.serveHTTP}
 	return a
@@ -115,26 +110,5 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 		Encoder:     encoder,
 		Broadcaster: broadcaster,
 		Handler:     handler,
-	}
-}
-
-func wireHTTP(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, walReader *wal.Reader, aw authWiring, handler *sse.Handler) httpWiring {
-	healthSrv := health.New(cfg.Health, health.Deps{
-		Logger:    logger,
-		PgChecker: walReader,
-		Metrics:   registry,
-	})
-	healthSrv.SetCORSOrigins(cfg.HTTP.CORSOrigins)
-
-	mux := http.NewServeMux()
-	healthSrv.Routes(mux)
-	handler.Routes(mux)
-
-	mainSrv := newMainHTTPServer(cfg, mux, logger)
-
-	return httpWiring{
-		HealthServer: healthSrv,
-		Mux:          mux,
-		MainServer:   mainSrv,
 	}
 }

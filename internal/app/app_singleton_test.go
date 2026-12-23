@@ -7,7 +7,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
-	"github.com/walera/walera/internal/health"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
@@ -31,9 +30,6 @@ func TestApp_MetricsRegistrySingleton(t *testing.T) {
 	}
 	if got := a.RouterIndex.Metrics(); got != want {
 		t.Errorf("RouterIndex.Metrics() = %p; want %p", got, want)
-	}
-	if got := a.HealthServer.Metrics(); got != want {
-		t.Errorf("HealthServer.Metrics() = %p; want %p", got, want)
 	}
 }
 
@@ -68,7 +64,6 @@ func newSingletonTestConfig(t *testing.T) *AppConfig {
 		Limits: limits.Config{
 			GlobalConcurrent: 50000,
 		},
-		Health: health.Config{},
 		Shutdown: ShutdownConfig{
 			Deadline: ShutdownDeadline(10 * time.Second),
 		},

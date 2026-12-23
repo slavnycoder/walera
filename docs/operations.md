@@ -86,12 +86,11 @@ Keep in mind:
 | Endpoint | `200` | `503` |
 | --- | --- | --- |
 | `GET /healthz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
-| `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` (or `not yet probed` right after start). |
+| `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` |
 
-Both report PostgreSQL only. `/readyz` serves the result of a probe that
-runs every 5 s; `/healthz` checks on each request. Neither calls the auth
-backend, so an auth outage does not take Walera out of rotation — it refuses
-new streams with `503` instead.
+Both answer from the same check on each request, and it covers PostgreSQL
+only. Neither calls the auth backend, so an auth outage does not take Walera
+out of rotation — it refuses new streams with `503` instead.
 
 When the replication connection drops, Walera reconnects by itself with
 backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
@@ -121,7 +120,7 @@ collectors:
 | `walera_events_sent_total` | counter | `type`: `exact`, `wildcard` — `tx` frames written |
 | `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` — opened streams only |
 | `walera_auth_requests_total` | counter | `result`: `ok`, `unauthorized`, `forbidden`, `not_found`, `unavailable` (handshakes and refreshes) |
-| `walera_pg_connection_status` | gauge | `1` streaming, `0` disconnected or still creating the slot (updated every 5 s) |
+| `walera_pg_connection_status` | gauge | `1` has a replication slot, `0` disconnected or still creating the slot |
 
 Useful queries:
 
