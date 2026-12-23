@@ -31,6 +31,7 @@ func prepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger,
 	if err := bootstrapPublication(ctx, conn, bootstrapConfig{
 		PublicationName: string(cfg.WAL.PublicationName),
 		Tables:          cfg.WAL.Tables,
+		Aliases:         cfg.WAL.Aliases,
 	}, logger); err != nil {
 		return err
 	}

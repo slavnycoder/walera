@@ -11,11 +11,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/wal"
 )
 
 type bootstrapConfig struct {
 	PublicationName string
 	Tables          []string
+	Aliases         wal.Aliases
 }
 
 type bootstrapDB interface {
@@ -194,6 +197,10 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 				cfg.PublicationName, cfg.PublicationName,
 			)
 		}
+		// Before CREATE: a publication made from a wrong list would stay.
+		if err := cfg.Aliases.CheckTables(cfg.Tables); err != nil {
+			return err
+		}
 		ddl := fmt.Sprintf(
 			"CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete')",
 			cfg.PublicationName, strings.Join(cfg.Tables, ", "),
@@ -201,7 +208,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 		_, createErr := conn.Exec(ctx, ddl)
 		if createErr == nil {
 			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
-			return nil
+			return checkAliases(ctx, conn, cfg)
 		}
 		if createdMeanwhile(createErr) {
 			if exists, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
@@ -235,7 +242,42 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 	if len(cfg.Tables) > 0 {
 		bootstrapVerifyTables(ctx, conn, cfg.PublicationName, cfg.Tables, logger)
 	}
-	return nil
+	return checkAliases(ctx, conn, cfg)
+}
+
+func checkAliases(ctx context.Context, conn bootstrapDB, cfg bootstrapConfig) error {
+	if len(cfg.Aliases) == 0 {
+		return nil
+	}
+	published, err := publicationTables(ctx, conn, cfg.PublicationName)
+	if err != nil {
+		return fmt.Errorf("aliases cannot be checked: %w", err)
+	}
+	return cfg.Aliases.CheckTables(published)
+}
+
+// publicationTables returns the tables of the publication as schema.table.
+func publicationTables(ctx context.Context, conn bootstrapDB, publication string) ([]string, error) {
+	rows, err := conn.Query(ctx,
+		"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
+		publication,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables of publication %q: %w", publication, err)
+	}
+	defer rows.Close()
+	var tables []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			return nil, fmt.Errorf("list the tables of publication %q: %w", publication, err)
+		}
+		tables = append(tables, table)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the tables of publication %q: %w", publication, err)
+	}
+	return tables, nil
 }
 
 func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, logger zerolog.Logger) {
@@ -269,28 +311,14 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, l
 }
 
 func bootstrapVerifyTables(ctx context.Context, conn bootstrapDB, publication string, want []string, logger zerolog.Logger) {
-	rows, err := conn.Query(ctx,
-		"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
-		publication,
-	)
+	published, err := publicationTables(ctx, conn, publication)
 	if err != nil {
-		logger.Warn().Err(err).Str("publication", publication).
-			Msg("bootstrap: could not enumerate publication tables for verification")
+		logger.Warn().Err(err).Msg("bootstrap: could not compare the publication with WALERA_TABLES")
 		return
 	}
-	defer rows.Close()
-	have := make(map[string]struct{})
-	for rows.Next() {
-		var qname string
-		if err := rows.Scan(&qname); err != nil {
-			logger.Warn().Err(err).Msg("bootstrap: pg_publication_tables row scan failed")
-			return
-		}
-		have[qname] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		logger.Warn().Err(err).Msg("bootstrap: pg_publication_tables iteration failed")
-		return
+	have := make(map[string]struct{}, len(published))
+	for _, t := range published {
+		have[t] = struct{}{}
 	}
 	wantSet := make(map[string]struct{}, len(want))
 	var missing []string

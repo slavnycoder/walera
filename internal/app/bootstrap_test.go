@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/wal"
 )
 
 type fakeBootstrapDB struct {
@@ -314,6 +316,52 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 			}
 			if tc.want == "" && len(db.queryRows) != 0 {
 				t.Error("the publication was not compared with WALERA_TABLES")
+			}
+		})
+	}
+}
+
+func TestBootstrapPublication_Aliases(t *testing.T) {
+	existing := []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{2}}}
+	missing := []fakeRow{{err: pgx.ErrNoRows}}
+	published := func(tables ...string) []pgx.Rows {
+		var rows [][]any
+		for _, t := range tables {
+			rows = append(rows, []any{t})
+		}
+		return []pgx.Rows{&fakeRows{values: rows}}
+	}
+	for name, tc := range map[string]struct {
+		db      *fakeBootstrapDB
+		tables  []string
+		want    string // "" for success
+		creates int
+	}{
+		"existing": {&fakeBootstrapDB{rowResults: existing, queryRows: published("public.shop_order", "public.tags")}, nil, "", 0},
+		"existing, not published": {&fakeBootstrapDB{rowResults: existing, queryRows: published("public.tags")}, nil,
+			`"public.shop_order" is not in the publication`, 0},
+		"existing, name taken": {&fakeBootstrapDB{rowResults: existing, queryRows: published("public.shop_order", "public.orders")}, nil,
+			`"public.orders" is published under its own name`, 0},
+		"existing, unknown tables": {&fakeBootstrapDB{rowResults: existing, queryErrs: []error{errors.New("boom")}}, nil,
+			"aliases cannot be checked", 0},
+		"created": {&fakeBootstrapDB{rowResults: missing, queryRows: published("public.shop_order")}, []string{"public.shop_order"}, "", 1},
+		"not created without the table": {&fakeBootstrapDB{rowResults: missing}, []string{"public.tags"},
+			`"public.shop_order" is not in the publication`, 0},
+		"not created with the name taken": {&fakeBootstrapDB{rowResults: missing}, []string{"public.shop_order", "public.orders"},
+			`"public.orders" is published under its own name`, 0},
+		// PostgreSQL lists the partitions of a partitioned table, not the table.
+		"created, another table listed": {&fakeBootstrapDB{rowResults: missing, queryRows: published("public.shop_order_2026")}, []string{"public.shop_order"},
+			`"public.shop_order" is not in the publication`, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := bootstrapPublication(context.Background(), tc.db, bootstrapConfig{
+				PublicationName: "pub", Tables: tc.tables, Aliases: wal.Aliases{"public.shop_order": "orders"},
+			}, zerolog.Nop())
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("err = %v; want %q", err, tc.want)
+			}
+			if len(tc.db.execSQL) != tc.creates {
+				t.Errorf("exec = %q; want %d statements", tc.db.execSQL, tc.creates)
 			}
 		})
 	}
