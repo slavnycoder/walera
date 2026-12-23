@@ -582,6 +582,13 @@ func TestOpen_GrantFiltersColumns(t *testing.T) {
 // A backend that still answers with real names must not get a silent stream.
 func TestOpen_NameHiddenByAlias(t *testing.T) {
 	t.Parallel()
+	aliases := wal.Aliases{"public.shop_order": "orders"}
+	both := map[string][]string{"orders": {"id"}, "shop_order": {"id"}}
+	// More than 8 names: a smaller map often returns them in the order they were added.
+	for _, c := range "abcdefgh" {
+		aliases["public.shop_"+string(c)] = string(c)
+		both["shop_"+string(c)] = []string{"id"}
+	}
 	for _, tc := range []struct {
 		name, path string
 		grant      map[string][]string
@@ -589,7 +596,8 @@ func TestOpen_NameHiddenByAlias(t *testing.T) {
 		hidden     string // as logged
 	}{
 		{"subscribed", "shop_order/42", map[string][]string{"shop_order": {"id"}}, http.StatusForbidden, `["shop_order"]`},
-		{"both_names", "orders/42", map[string][]string{"orders": {"id"}, "shop_order": {"id"}, "shop_item": {"id"}}, http.StatusOK, `["shop_item","shop_order"]`},
+		{"both_names", "orders/42", both, http.StatusOK,
+			`["shop_a","shop_b","shop_c","shop_d","shop_e","shop_f","shop_g","shop_h","shop_order"]`},
 		{"alias", "orders/42", map[string][]string{"orders": {"id"}, "tags": {"id"}}, http.StatusOK, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -597,7 +605,7 @@ func TestOpen_NameHiddenByAlias(t *testing.T) {
 			kit := newTestHandler(t, nil, nil)
 			var log bytes.Buffer
 			kit.h.logger = zerolog.New(zerolog.SyncWriter(&log)).Level(zerolog.WarnLevel)
-			kit.h.cfg.Aliases = wal.Aliases{"public.shop_order": "orders", "public.shop_item": "items"}
+			kit.h.cfg.Aliases = aliases
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write(permMapJSON("u1", tc.grant, 60))
 			})
@@ -616,8 +624,10 @@ func TestOpen_NameHiddenByAlias(t *testing.T) {
 				}
 				return
 			}
-			if strings.Count(got, "\n") != 1 || !strings.Contains(got, `"tables":`+tc.hidden) || !strings.Contains(got, `"auth_request_id":"`) {
-				t.Errorf("log = %s; want one line with the tables %s and the request id", got, tc.hidden)
+			channel := strings.Replace(tc.path, "/", ":", 1)
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, `"tables":`+tc.hidden) ||
+				!strings.Contains(got, `"channel":"`+channel+`"`) || !strings.Contains(got, `"auth_request_id":"`) {
+				t.Errorf("log = %s; want one line with the tables %s, the channel %s and the request id", got, tc.hidden, channel)
 			}
 		})
 	}

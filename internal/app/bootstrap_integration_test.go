@@ -102,6 +102,7 @@ func TestPublicationTables_RealPG(t *testing.T) {
 		"CREATE TABLE public.events_1 PARTITION OF public.events FOR VALUES FROM (0) TO (10)",
 		`CREATE PUBLICATION pub_leaf FOR TABLE public."Order", public.events`,
 		`CREATE PUBLICATION pub_root FOR TABLE public."Order", public.events WITH (publish_via_partition_root)`,
+		"CREATE PUBLICATION pub_both FOR TABLE public.events, public.events_1", // PostgreSQL 14 lists events_1 twice
 	} {
 		if _, err := conn.Exec(ctx, ddl); err != nil {
 			t.Fatalf("%s: %v", ddl, err)
@@ -110,6 +111,7 @@ func TestPublicationTables_RealPG(t *testing.T) {
 	for name, want := range map[string][]string{
 		"pub_leaf": {"public.Order", "public.events_1"},
 		"pub_root": {"public.Order", "public.events"},
+		"pub_both": {"public.events_1"},
 	} {
 		got, err := publicationTables(ctx, conn, name)
 		slices.Sort(got)

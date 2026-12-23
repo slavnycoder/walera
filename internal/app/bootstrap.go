@@ -259,7 +259,7 @@ func checkAliases(ctx context.Context, conn bootstrapDB, cfg bootstrapConfig) er
 // publicationTables returns the tables of the publication as schema.table.
 func publicationTables(ctx context.Context, conn bootstrapDB, publication string) ([]string, error) {
 	rows, err := conn.Query(ctx,
-		"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
+		"SELECT DISTINCT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
 		publication,
 	)
 	var tables []string

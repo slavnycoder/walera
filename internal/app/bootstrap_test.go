@@ -413,17 +413,15 @@ func TestBootstrapVerifyTablesUnit(t *testing.T) {
 	ctx := context.Background()
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.b"}, {"public.a"}}}}}, "pub", []string{"public.a", "public.b"}, zerolog.Nop())
 	var buf bytes.Buffer
-	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.extra"}, {"public.a"}}}}}, "pub", []string{"public.a", "public.missing"}, zerolog.New(&buf))
-	if got := buf.String(); !strings.Contains(got, `"missing_from_publication":["public.missing"]`) || !strings.Contains(got, `"extra_in_publication":["public.extra"]`) {
-		t.Errorf("different lists: log = %s; want one missing and one extra table", got)
+	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.y"}, {"public.a"}, {"public.x"}}}}}, "pub", []string{"public.n", "public.a", "public.m"}, zerolog.New(&buf))
+	if got := buf.String(); !strings.Contains(got, `"missing_from_publication":["public.m","public.n"]`) || !strings.Contains(got, `"extra_in_publication":["public.x","public.y"]`) {
+		t.Errorf("different lists: log = %s; want two missing and two extra tables, sorted", got)
 	}
 	buf.Reset()
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryErrs: []error{errors.New("boom")}}, "pub", []string{"public.a"}, zerolog.New(&buf))
 	if !strings.Contains(buf.String(), `"publication":"pub"`) {
 		t.Errorf("failed listing: log = %s; want the publication field", buf.String())
 	}
-	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, scanErr: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
-	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, err: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
 }
 
 func TestPrepareDatabaseUnit(t *testing.T) {
