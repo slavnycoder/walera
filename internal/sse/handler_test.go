@@ -131,12 +131,7 @@ func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandl
 	})
 
 	if lcfg == nil {
-		lcfg = &limits.Config{
-			GlobalConcurrent:     1024,
-			PerUserConcurrentMax: 10,
-			OpeningMax:           10,
-			OpenWait:             time.Second,
-		}
+		lcfg = testLimits(1024, 10)
 	}
 	lim := limits.New(*lcfg, limits.Deps{Logger: logger})
 
@@ -156,6 +151,10 @@ func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandl
 		limits:     lim,
 		authClient: authClient,
 	}
+}
+
+func testLimits(global, perUser int) *limits.Config {
+	return &limits.Config{GlobalConcurrent: global, PerUserConcurrentMax: perUser, OpeningMax: 10, OpenWait: time.Second}
 }
 
 func newTestServer(t *testing.T, h *Handler) *httptest.Server {
@@ -667,13 +666,7 @@ func TestHandler_RegistersSubscriberAndWireSendFuncIsCallable(t *testing.T) {
 func TestHandshake_GlobalSemaphoreExhausted(t *testing.T) {
 	t.Parallel()
 
-	lcfg := &limits.Config{
-		GlobalConcurrent:     1,
-		PerUserConcurrentMax: 10,
-		OpeningMax:           10,
-		OpenWait:             time.Second,
-	}
-	kit := newTestHandler(t, nil, lcfg)
+	kit := newTestHandler(t, nil, testLimits(1, 10))
 	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 
@@ -825,13 +818,7 @@ func TestHandshake_AuthBackend5xxReturns503(t *testing.T) {
 
 func TestHandshake_PerUserConcurrentExceeded(t *testing.T) {
 	t.Parallel()
-	lcfg := &limits.Config{
-		GlobalConcurrent:     1024,
-		PerUserConcurrentMax: 1,
-		OpeningMax:           10,
-		OpenWait:             time.Second,
-	}
-	kit := newTestHandler(t, nil, lcfg)
+	kit := newTestHandler(t, nil, testLimits(1024, 1))
 	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 
@@ -896,13 +883,7 @@ func TestHandshake_TableNotInWhitelistReturns403(t *testing.T) {
 
 func TestHandshake_HappyPathReleasesLimitsOnExit(t *testing.T) {
 	t.Parallel()
-	lcfg := &limits.Config{
-		GlobalConcurrent:     1,
-		PerUserConcurrentMax: 1,
-		OpeningMax:           10,
-		OpenWait:             time.Second,
-	}
-	kit := newTestHandler(t, nil, lcfg)
+	kit := newTestHandler(t, nil, testLimits(1, 1))
 	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 

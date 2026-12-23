@@ -10,6 +10,7 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/router"
+	"github.com/walera/walera/internal/wal"
 )
 
 func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,11 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}
 	defer releaseOpen()
 
+	// Read after the wait: an older position lets in changes the snapshot will
+	// have, and one from before a failover could skip new ones.
+	if sc.StartLSN == 0 {
+		sc.StartLSN = wal.CurrentLSN()
+	}
 	sub := router.NewSubscriber(sc)
 	queue := h.wireQueue(sub)
 	h.bc.Register(sub)

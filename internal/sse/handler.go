@@ -12,7 +12,6 @@ import (
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 type broadcaster interface {
@@ -153,10 +152,11 @@ func (h *Handler) serveWildcard(w http.ResponseWriter, r *http.Request) {
 	}, table+":all")
 }
 
+// parseSinceLSN returns 0, never a valid position, when the client gave none.
 func (h *Handler) parseSinceLSN(w http.ResponseWriter, r *http.Request) (pglogrepl.LSN, bool) {
 	raw := r.URL.Query().Get("since_lsn")
 	if raw == "" {
-		return wal.CurrentLSN(), true
+		return 0, true
 	}
 	parsed, err := pglogrepl.ParseLSN(raw)
 	if err != nil {

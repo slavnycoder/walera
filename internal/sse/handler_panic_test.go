@@ -25,12 +25,7 @@ func newHandlerPanicValidDeps(t *testing.T) (Config, Deps) {
 		Logger:  logger,
 		Metrics: m,
 	})
-	lim := limits.New(limits.Config{
-		GlobalConcurrent:     1024,
-		PerUserConcurrentMax: 10,
-		OpeningMax:           10,
-		OpenWait:             time.Second,
-	}, limits.Deps{Logger: logger})
+	lim := limits.New(*testLimits(1024, 10), limits.Deps{Logger: logger})
 	cfg := Config{
 		Addr:              ":0",
 		HeartbeatInterval: 15 * time.Second,

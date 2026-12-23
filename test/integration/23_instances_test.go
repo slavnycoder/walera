@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -65,12 +67,12 @@ func Test23ManyStreamsAtOnce(t *testing.T) {
 	grantLists(h.Auth)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	var now, peak atomic.Int64
+	var now atomic.Int64
 	h.Auth.SetSnapshot(func(string) json.RawMessage {
-		n := now.Add(1)
-		defer now.Add(-1)
-		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		if n := now.Add(1); n > 10 {
+			t.Errorf("%d snapshots requested at once; want at most 10", n)
 		}
+		defer now.Add(-1)
 		time.Sleep(100 * time.Millisecond)
 		return json.RawMessage(`{"todo_lists":[],"tasks":[]}`)
 	})
@@ -93,8 +95,50 @@ func Test23ManyStreamsAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if p := peak.Load(); p > 10 {
-		t.Errorf("%d snapshots requested at once; want at most 10", p)
+}
+
+// A stream starts at the position of its turn, not of its arrival.
+func Test23WaitingStreamStartLSN(t *testing.T) {
+	t.Parallel()
+	h := NewHarness(t)
+	grantLists(h.Auth)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, h.PG.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background()) //nolint:errcheck
+
+	events, errCh, closeWitness := h.Client.Connect(ctx, "todo_lists/99", "tok")
+	defer closeWitness()
+	release := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(answer)
+	h.Auth.SetSnapshot(func(string) json.RawMessage { <-release; return nil })
+	for i := range 10 {
+		go rawHandshake(ctx, h.Binary.BaseURL(), "todo_lists/"+strconv.Itoa(i+1), "tok")
+	}
+	waitForOpens(t, h, 11) // with the witness
+	go rawHandshake(ctx, h.Binary.BaseURL(), "todo_lists/42", "tok")
+	time.Sleep(300 * time.Millisecond) // it is waiting by now
+
+	var before string
+	if err := conn.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (99, 'during the wait')")
+	awaitEvent(t, events, errCh, "tx", 10*time.Second)
+	answer()
+
+	h.Binary.WaitForStderr(t, `"pk":"42","start_lsn":`, 10*time.Second)
+	start := regexp.MustCompile(`"pk":"42","start_lsn":"([^"]+)"`).FindStringSubmatch(h.Binary.Stderr())[1]
+	got, err := pglogrepl.ParseLSN(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, err := pglogrepl.ParseLSN(before); err != nil || got < want {
+		t.Errorf("start_lsn = %s; want at least %s, reached during the wait (%v)", start, before, err)
 	}
 }
 
@@ -117,26 +161,25 @@ func Test23ShutdownWithWaitingStreams(t *testing.T) {
 			statuses <- code
 		}()
 	}
-	for deadline := time.Now().Add(10 * time.Second); h.Auth.OpenCount() < 10; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d snapshots requested; want 10", h.Auth.OpenCount())
-		}
-	}
+	waitForOpens(t, h, 10)
 	time.Sleep(500 * time.Millisecond) // the other 20 are waiting by now
 
 	if err := h.Binary.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("SIGTERM: %v", err)
 	}
-	deadline := time.After(4 * time.Second)
+	h.Binary.WaitForStderr(t, "shutdown complete", 4*time.Second)
 	for range streams {
-		select {
-		case code := <-statuses:
-			if code != http.StatusServiceUnavailable {
-				t.Errorf("status = %d; want 503", code)
-			}
-		case <-deadline:
-			t.Fatal("streams still unanswered 4s after SIGTERM")
+		if code := <-statuses; code != http.StatusServiceUnavailable {
+			t.Errorf("status = %d; want 503", code)
 		}
 	}
-	h.Binary.WaitForStderr(t, "shutdown complete", 3*time.Second)
+}
+
+func waitForOpens(t *testing.T, h *Harness, n int64) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); h.Auth.OpenCount() < n; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d snapshots requested; want %d", h.Auth.OpenCount(), n)
+		}
+	}
 }

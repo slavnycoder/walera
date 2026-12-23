@@ -3,7 +3,6 @@ package limits
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -104,17 +103,16 @@ func (l *Limits) AcquireOpening(ctx context.Context, key string) (release func()
 			delete(l.opening, key)
 		}
 	}
-	timeout := time.NewTimer(l.cfg.OpenWait)
-	defer timeout.Stop()
+	ctx, cancel := context.WithTimeout(ctx, l.cfg.OpenWait)
+	defer cancel()
 	select {
 	case o.slots <- struct{}{}:
 		return sync.OnceFunc(func() {
 			<-o.slots
 			leave()
 		}), true
-	case <-timeout.C:
 	case <-ctx.Done():
+		leave()
+		return nil, false
 	}
-	leave()
-	return nil, false
 }
