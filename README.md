@@ -21,8 +21,8 @@ browser ─── your API: writes ───▶ your backend ───▶ Postgr
    └──── SSE: snapshot, changes ──── Walera ◀───────────┘
 ```
 
-Walera is a single Go binary configured by environment variables. It stores nothing,
-and it fails closed: no grant, no data.
+Walera is a single Go binary configured by environment variables and, if you like, a
+file. It stores nothing, and it fails closed: no grant, no data.
 
 ## How it looks
 
@@ -174,8 +174,8 @@ change that.
 
 ## Configuration
 
-Walera reads environment variables only. There is no config file and no
-command-line configuration.
+Walera reads environment variables and, if `WALERA_CONFIG` names one, a TOML file.
+There is no command-line configuration.
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
@@ -192,10 +192,30 @@ command-line configuration.
 | `WALERA_MAX_CONNECTIONS` | no | `50000` | Maximum concurrent SSE connections; beyond it new ones get `503`. Per instance. |
 | `WALERA_MAX_STREAMS_PER_USER` | no | `100` | Maximum concurrent streams of one `user_id`, over all tabs and devices; beyond it new ones get `429`. Per instance. |
 | `WALERA_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error`. |
+| `WALERA_CONFIG` | no | empty | Path of a [configuration file](#configuration-file). |
 
 Startup fails on any other `WALERA_*` variable, so a typo or an outdated
 name never silently falls back to a default. Configuration errors name the
 variable but never print its value.
+
+### Configuration file
+
+```toml
+# walera.toml
+auth_url = "https://api.example.com/internal"
+cors_origins = ["https://app.example.com"]
+max_streams_per_user = 50
+tables = ["public.items", "public.item_tags"]
+```
+
+- A key is the variable's name without `WALERA_`, in lower case. Lists are arrays,
+  the two limits are numbers, `auth_allow_plaintext` is `true` or `false`, and the
+  rest are strings.
+- A variable that is set and not empty wins over the file; a list is replaced as a whole.
+- `WALERA_DATABASE_URL` holds a password and has no key.
+- The file is read once, at startup. An unknown key stops startup.
+
+[How to mount it](docs/operations.md#configuration-file).
 
 ## Authorization
 

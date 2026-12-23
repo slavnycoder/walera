@@ -23,7 +23,7 @@ var envVars = []string{
 	"WALERA_TABLES", "WALERA_CORS_ORIGINS", "WALERA_AUTH_TTL",
 	"WALERA_AUTH_FORWARD_COOKIES", "WALERA_AUTH_FORWARD_HEADERS",
 	"WALERA_AUTH_ALLOW_PLAINTEXT", "WALERA_MAX_CONNECTIONS",
-	"WALERA_MAX_STREAMS_PER_USER", "WALERA_LOG_LEVEL",
+	"WALERA_MAX_STREAMS_PER_USER", "WALERA_LOG_LEVEL", "WALERA_CONFIG",
 }
 
 // k8sServiceLinkRe matches the docker-link-style variables Kubernetes injects
@@ -35,7 +35,8 @@ var k8sServiceLinkRe = regexp.MustCompile(
 	`^WALERA_([A-Z0-9][A-Z0-9_]*_)?(SERVICE_HOST|SERVICE_PORT(_[A-Z0-9][A-Z0-9_]*)?|PORT(_[0-9]+_(TCP|UDP|SCTP)(_(PROTO|PORT|ADDR))?)?)$`,
 )
 
-// LoadFromEnv builds the configuration from environ (os.Environ() format).
+// LoadFromEnv builds the configuration from environ (os.Environ() format) and
+// from the file WALERA_CONFIG names; a variable that is set wins over the file.
 // Errors name variables, never their values.
 func LoadFromEnv(environ []string) (*AppConfig, error) {
 	env := map[string]string{}
@@ -58,6 +59,17 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
 		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the list)", strings.Join(unknown, ", ")))
+	}
+
+	if path := env["WALERA_CONFIG"]; path != "" {
+		file, err := readFile(path)
+		if err != nil {
+			// Checking the rest would report everything the file sets as missing.
+			return nil, fmt.Errorf("config: %w", errors.Join(append(errs, err)...))
+		}
+		if err := file.fillEnv(env); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	cfg := &AppConfig{

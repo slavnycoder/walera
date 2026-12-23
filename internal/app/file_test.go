@@ -1,0 +1,164 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "walera.toml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const databaseURL = "WALERA_DATABASE_URL=postgres://walera:s3cret@db:5432/app"
+
+// The file and the variables must give the same configuration, key by key.
+func TestConfigFile_AllKeysMatchVariables(t *testing.T) {
+	fromFile, err := LoadFromEnv([]string{databaseURL, "WALERA_CONFIG=" + writeConfig(t, `
+auth_url = "http://auth:8000"
+addr = "127.0.0.1:9000"
+publication = "Pub_X"
+tables = ["public.a", "Public.B"]
+cors_origins = ["https://App.example", "https://b.example"]
+auth_ttl = "90s"
+auth_forward_cookies = ["session", "csrf"]
+auth_forward_headers = ["X-Api-Key", "X-Tenant"]
+auth_allow_plaintext = true
+max_connections = 200
+max_streams_per_user = 7
+log_level = "debug"
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromEnv, err := LoadFromEnv([]string{
+		databaseURL,
+		"WALERA_AUTH_URL=http://auth:8000",
+		"WALERA_ADDR=127.0.0.1:9000",
+		"WALERA_PUBLICATION=Pub_X",
+		"WALERA_TABLES=public.a,Public.B",
+		"WALERA_CORS_ORIGINS=https://App.example,https://b.example",
+		"WALERA_AUTH_TTL=90s",
+		"WALERA_AUTH_FORWARD_COOKIES=session,csrf",
+		"WALERA_AUTH_FORWARD_HEADERS=X-Api-Key,X-Tenant",
+		"WALERA_AUTH_ALLOW_PLAINTEXT=1",
+		"WALERA_MAX_CONNECTIONS=200",
+		"WALERA_MAX_STREAMS_PER_USER=7",
+		"WALERA_LOG_LEVEL=debug",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(fromFile, fromEnv) {
+		t.Errorf("file: %+v\nenv:  %+v", fromFile, fromEnv)
+	}
+}
+
+// Every variable but these two has a key, so a new one cannot be forgotten.
+func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
+	keys := map[string]bool{}
+	for f := range reflect.TypeFor[fileConfig]().Fields() {
+		keys["WALERA_"+strings.ToUpper(f.Tag.Get("toml"))] = true
+	}
+	for _, name := range envVars {
+		if want := name != "WALERA_DATABASE_URL" && name != "WALERA_CONFIG"; keys[name] != want {
+			t.Errorf("%s has a key in the file: %v; want %v", name, keys[name], want)
+		}
+	}
+}
+
+func TestConfigFile_VariablesWin(t *testing.T) {
+	path := writeConfig(t, `
+auth_url = "https://file.example"
+tables = ["public.a", "public.b"]
+max_connections = 5
+auth_allow_plaintext = true
+`)
+	cfg, err := LoadFromEnv([]string{
+		databaseURL, "WALERA_CONFIG=" + path,
+		"WALERA_AUTH_URL=", // empty counts as not set, as docker compose passes it
+		"WALERA_TABLES=public.c",
+		"WALERA_MAX_CONNECTIONS=9",
+		"WALERA_AUTH_ALLOW_PLAINTEXT=0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.BackendURL != "https://file.example" || strings.Join(cfg.WAL.Tables, ",") != "public.c" ||
+		cfg.Limits.GlobalConcurrent != 9 || cfg.Auth.AllowPlaintext {
+		t.Errorf("auth %q, tables %v, connections %d, plaintext %v", cfg.Auth.BackendURL, cfg.WAL.Tables,
+			cfg.Limits.GlobalConcurrent, cfg.Auth.AllowPlaintext)
+	}
+}
+
+func TestConfigFile_Errors(t *testing.T) {
+	const secret = "hunter2secret"
+	for name, tc := range map[string]struct{ content, want string }{
+		"unknown key":       {"auth_url = 'https://a'\nauth_urll = '" + secret + "'", `line 2, key "auth_urll": unknown key`},
+		"unknown section":   {"[auth]\nurl = '" + secret + "'", `key "auth`},
+		"database url":      {"database_url = 'postgres://u:" + secret + "@db/app'", `line 1, key "database_url": holds a password`},
+		"repeated key":      {"auth_ttl = '1m'\nauth_ttl = '" + secret + "'", `line 2, key "auth_ttl"`},
+		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections"`},
+		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables"`},
+		"no quotes":         {"auth_url = " + secret, `line 1`},
+		"open string":       {"auth_url = \"" + secret, `line 1`},
+		"bad duration":      {"auth_ttl = '" + secret + "'", `WALERA_AUTH_TTL must be`},
+		"zero limit":        {"max_connections = 0", `WALERA_MAX_CONNECTIONS must be a positive integer`},
+		"comma in a list":   {"cors_origins = ['https://a.example,https://" + secret + "']", `WALERA_CORS_ORIGINS: an entry`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadFromEnv([]string{databaseURL, "WALERA_AUTH_URL=", "WALERA_CONFIG=" + writeConfig(t, tc.content)})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v; want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("the value is in the error: %v", err)
+			}
+		})
+	}
+}
+
+// go-toml passes on the error of strconv, which quotes the number.
+func TestConfigFile_HugeNumberIsNotInTheError(t *testing.T) {
+	_, err := readFile(writeConfig(t, "max_connections = 1e98765"))
+	if err == nil || !strings.Contains(err.Error(), `line 1, key "max_connections"`) || strings.Contains(err.Error(), "98765") {
+		t.Errorf("err = %v; want the line and the key without the value", err)
+	}
+}
+
+func TestConfigFile_Unreadable(t *testing.T) {
+	dir := t.TempDir()
+	for path, want := range map[string]string{
+		dir:                          "is a directory", // what docker mounts for a missing file
+		filepath.Join(dir, "absent"): "no such file",
+	} {
+		_, err := LoadFromEnv(append(baseEnv(), "WALERA_CONFIG="+path))
+		if err == nil || !strings.Contains(err.Error(), "WALERA_CONFIG: cannot read the file: "+want) || strings.Contains(err.Error(), dir) {
+			t.Errorf("err = %v; want %q without the path", err, want)
+		}
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	good, broken := writeConfig(t, "addr = ':9000'"), writeConfig(t, "addr = ")
+	for _, tc := range []struct{ env, file, want string }{
+		{"", "", ""},
+		{":7000", "", ":7000"},
+		{"", good, ":9000"},
+		{":7000", good, ":7000"},
+		{"", broken, ""},
+	} {
+		t.Setenv("WALERA_ADDR", tc.env)
+		t.Setenv("WALERA_CONFIG", tc.file)
+		if got := ListenAddr(); got != tc.want {
+			t.Errorf("ListenAddr with %+v = %q; want %q", tc, got, tc.want)
+		}
+	}
+}

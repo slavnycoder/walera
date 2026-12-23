@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Settings can come from a TOML file named by `WALERA_CONFIG`; variables win over it
+  ([README](README.md#configuration-file)).
+
 ### Changed
 
 - A transaction is filtered and encoded once for each different set of allowed tables and

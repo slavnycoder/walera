@@ -153,7 +153,8 @@ forces exit if anything hangs, and so does a second signal.
   errors name the variable, not its value; that includes the database URL.
 - **No broad publications.** `FOR ALL TABLES` and `FOR TABLES IN SCHEMA`
   are refused at startup: every streamed table is listed on purpose.
-- **Strict configuration.** Unknown `WALERA_*` variables stop startup.
+- **Strict configuration.** Unknown `WALERA_*` variables and unknown keys in the
+  configuration file stop startup.
 - **Bounded resources.** Connection limits, limits per user and per
   credentials being checked, queue sizes, frame and response size caps keep one client from exhausting the process.
 
@@ -162,7 +163,7 @@ forces exit if anything hangs, and so does a second signal.
 | Package | Role |
 | --- | --- |
 | `cmd/cdc-sse` | Entry point, `--healthcheck`, `--dev-log`. |
-| `internal/app` | Environment configuration, PostgreSQL startup checks, wiring, shutdown. |
+| `internal/app` | Configuration from the environment and a file, PostgreSQL startup checks, wiring, shutdown. |
 | `internal/wal` | Replication reader, `pgoutput` decoding, value mapping. |
 | `internal/router` | Subscriber index, per-transaction routing and filtering. |
 | `internal/sse` | HTTP handlers, handshake, stream loop, frame encoding, CORS. |

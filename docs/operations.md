@@ -11,8 +11,8 @@ docker run --rm -p 8080:8080 \
   ghcr.io/slavnycoder/walera:latest
 ```
 
-All configuration is in environment variables (see the
-[README](../README.md#configuration)). Walera also ignores the service-link
+The configuration is in environment variables and an optional file (see the
+[README](../README.md#configuration)). Walera ignores the service-link
 variables Kubernetes injects for a Service named `walera` or `walera-…`
 (for example `walera-postgresql`): names ending in `_SERVICE_HOST`,
 `_SERVICE_PORT[_<name>]`, `_PORT` or `_PORT_<n>_<TCP|UDP|SCTP>[_PROTO|_PORT|_ADDR]`,
@@ -33,7 +33,7 @@ default); beyond it further requests to that host wait.
 
 Two flags exist besides the environment:
 
-- `--healthcheck` — request `/healthz` at `WALERA_ADDR` (127.0.0.1 when
+- `--healthcheck` — request `/healthz` at the configured address (127.0.0.1 when
   the host is empty or a wildcard) and exit 0 on `200`, 1 otherwise. The image has no shell or
   curl, so use this for container health checks:
 
@@ -44,6 +44,31 @@ Two flags exist besides the environment:
   ```
 
 - `--dev-log` — human-readable console logs instead of JSON.
+
+## Configuration file
+
+Mount the file read-only and name it in `WALERA_CONFIG`. The database URL stays in the
+environment:
+
+```yaml
+services:
+  walera:
+    image: ghcr.io/slavnycoder/walera:latest
+    environment:
+      WALERA_CONFIG: /etc/walera/walera.toml
+      WALERA_DATABASE_URL: ${WALERA_DATABASE_URL}
+    volumes:
+      - ./walera.toml:/etc/walera/walera.toml:ro
+```
+
+In Kubernetes put the file into a `ConfigMap`, mount it as a volume, and take
+`WALERA_DATABASE_URL` from a `Secret`.
+
+- The image runs as UID 65532, so the file must be readable by others (`chmod 644`).
+- `cannot read the file: is a directory` usually means that the file did not exist on
+  the host: Docker then creates a directory in its place.
+- Restart Walera after an edit (`docker compose restart walera`): `docker compose up`
+  may not notice a change inside a mounted file.
 
 ## Running several instances
 

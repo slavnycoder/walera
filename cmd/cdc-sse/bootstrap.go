@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/walera/walera/internal/app"
 )
 
-// healthcheckTarget is the host:port the probe dials for WALERA_ADDR: the
+// healthcheckTarget is the host:port the probe dials for addr: the
 // configured host when it names one, loopback when it is a wildcard.
 func healthcheckTarget(addr string) string {
 	if addr == "" {
@@ -27,7 +29,7 @@ func healthcheckTarget(addr string) string {
 
 func runHealthcheckProbe() {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + healthcheckTarget(os.Getenv("WALERA_ADDR")) + "/healthz") //nolint:gosec // G704: self-probe, address from our own config
+	resp, err := client.Get("http://" + healthcheckTarget(app.ListenAddr()) + "/healthz") //nolint:gosec // G704: self-probe, address from our own config
 	if err != nil {
 		os.Exit(1)
 	}
