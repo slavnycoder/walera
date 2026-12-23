@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   containers on the host network, could not run at the same time, and after a lost
   connection an instance could collide with its own old slot while PostgreSQL still
   held it.
+- Values depended on the settings of the database. Changes were lost (`change skipped`)
+  under a `DateStyle` other than `ISO` or `bytea_output = 'escape'`, non-ASCII text was
+  corrupted when the database's encoding or `client_encoding` was not UTF-8, and floats
+  lost digits under a low `extra_float_digits`. Walera now fixes these settings,
+  `IntervalStyle` and `TimeZone` for its own connection. This also changes types sent as
+  plain text: `tstzrange` is always in UTC, `interval[]` always in ISO 8601.
+- The string `"NULL"` in an array arrived as `null`.
 - Instances started together on a database without the publication raced to
   create it, and the losers exited.
 

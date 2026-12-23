@@ -107,6 +107,7 @@ func TestMapValue(t *testing.T) {
 
 		{name: "text_array_simple", oid: OIDTextArray, raw: []byte("{foo,bar}"), want: []any{"foo", "bar"}},
 		{name: "text_array_quoted_comma", oid: OIDTextArray, raw: []byte(`{"a,b","c"}`), want: []any{"a,b", "c"}},
+		{name: "text_array_null_string", oid: OIDTextArray, raw: []byte(`{"NULL",NULL,"q\"\\",""}`), want: []any{"NULL", nil, `q"\`, ""}},
 		{name: "text_array_unicode", oid: OIDTextArray, raw: []byte("{hello,世界}"), want: []any{"hello", "世界"}},
 
 		{name: "int8_array", oid: OIDInt8Array, raw: []byte("{1,2,9223372036854775807}"), want: []any{"1", "2", "9223372036854775807"}},

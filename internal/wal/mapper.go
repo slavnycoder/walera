@@ -9,7 +9,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -189,93 +192,35 @@ func parseTimestamp(layout, s string) (any, error) {
 	return t.UTC().Format(time.RFC3339Nano), nil
 }
 
+// arrayMap caches scan plans, so it is not safe for concurrent use.
+var (
+	arrayMu  sync.Mutex
+	arrayMap = pgtype.NewMap()
+)
+
+// parseArray decodes a one-dimensional array; others stay text.
 func parseArray(s string, elemOID uint32) (any, error) {
-	s = strings.TrimSpace(s)
-	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
-
+	if !strings.HasPrefix(s, "{") || strings.HasPrefix(s, "{{") {
 		return s, nil
 	}
-	inner := s[1 : len(s)-1]
-
-	trimmed := strings.TrimSpace(inner)
-	if strings.HasPrefix(trimmed, "{") {
-
-		return s, nil
-	}
-
-	if trimmed == "" {
-		return []any{}, nil
-	}
-
-	elems, err := splitArrayElements(inner)
+	// As text[] whatever the element type: mapValue reads the elements.
+	var elems []*string
+	arrayMu.Lock()
+	err := arrayMap.Scan(pgtype.TextArrayOID, pgtype.TextFormatCode, []byte(s), &elems)
+	arrayMu.Unlock()
 	if err != nil {
-		return nil, fmt.Errorf("wal: parse array: %w", err)
+		return nil, errors.New("wal: malformed array")
 	}
-
-	result := make([]any, 0, len(elems))
-	for _, elem := range elems {
-		if strings.EqualFold(elem, "NULL") {
-			result = append(result, nil)
+	result := make([]any, len(elems))
+	for i, elem := range elems {
+		if elem == nil {
 			continue
 		}
-		v, err := mapValue(elemOID, []byte(elem), false)
+		v, err := mapValue(elemOID, []byte(*elem), false)
 		if err != nil {
 			return nil, fmt.Errorf("wal: parse array element: %w", err)
 		}
-		result = append(result, v)
+		result[i] = v
 	}
 	return result, nil
-}
-
-func splitArrayElements(s string) ([]string, error) {
-	var elems []string
-	i := 0
-	for i < len(s) {
-
-		for i < len(s) && s[i] == ' ' {
-			i++
-		}
-		if i >= len(s) {
-			break
-		}
-
-		if s[i] == '"' {
-
-			i++
-			var sb strings.Builder
-			for i < len(s) {
-				c := s[i]
-				if c == '\\' && i+1 < len(s) {
-					i++
-					sb.WriteByte(s[i])
-				} else if c == '"' {
-					i++
-					break
-				} else {
-					sb.WriteByte(c)
-				}
-				i++
-			}
-			elems = append(elems, sb.String())
-
-			for i < len(s) && s[i] == ' ' {
-				i++
-			}
-			if i < len(s) && s[i] == ',' {
-				i++
-			}
-		} else {
-
-			start := i
-			for i < len(s) && s[i] != ',' {
-				i++
-			}
-			elem := strings.TrimSpace(s[start:i])
-			elems = append(elems, elem)
-			if i < len(s) && s[i] == ',' {
-				i++
-			}
-		}
-	}
-	return elems, nil
 }
