@@ -51,8 +51,8 @@ transaction can fall between the two:
 
 1. Take a connection slot and check that the client sent credentials. Take, or
    wait for, one of their [opening slots](operations.md#fixed-limits), kept until
-   step 3 counts the stream against its user: answers can be large, and the user is
-   unknown until the backend answers.
+   the backend has answered for the last time (step 4): answers can be large, and
+   the user is unknown until the first one.
 2. Register with the router, starting at the client's `since_lsn` or at the last
    WAL position processed by now, not on arrival: a change that passed during the
    wait will be in the snapshot and must not cost a second one.

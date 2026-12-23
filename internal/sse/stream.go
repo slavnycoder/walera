@@ -84,7 +84,6 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 	defer h.limits.ReleasePerUser(grant.UserID)
-	releaseOpen()
 	if _, ok := grant.Tables[sc.Table]; !ok {
 		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
 		return
@@ -122,6 +121,8 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 
 	go sess.RefreshLoop(ctx)
 
+	// Before the snapshot is written: a slow client must not block its own later streams.
+	releaseOpen()
 	h.writeSSEHeaders(w, r)
 	h.logger.Info().
 		Str("subscriber_id", sub.ID()).
