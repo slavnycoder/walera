@@ -5,6 +5,7 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/router"
+	"github.com/walera/walera/internal/wal"
 )
 
 type Config struct {
@@ -21,6 +22,8 @@ type Config struct {
 	Router router.Config
 
 	Auth auth.Config
+
+	Aliases wal.Aliases
 
 	MaxHeaderBytes int
 }

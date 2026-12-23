@@ -2,6 +2,7 @@ package sse
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -575,6 +576,49 @@ func TestOpen_GrantFiltersColumns(t *testing.T) {
 	body := readUntilContains(t, resp.Body, "}]}\n\n") // the whole tx frame
 	if !strings.Contains(body, `"visible"`) || strings.Contains(body, "password") || strings.Contains(body, "hidden") {
 		t.Errorf("body = %q; want the name and no password", body)
+	}
+}
+
+// A backend that still answers with real names must not get a silent stream.
+func TestOpen_NameHiddenByAlias(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path string
+		grant      map[string][]string
+		status     int
+		warns      bool
+	}{
+		{"subscribed", "shop_order/42", map[string][]string{"shop_order": {"id"}}, http.StatusForbidden, true},
+		{"subscribed_all", "shop_order/all", map[string][]string{"shop_order": {"id"}}, http.StatusForbidden, true},
+		{"both_names", "orders/42", map[string][]string{"orders": {"id"}, "shop_order": {"id"}}, http.StatusOK, true},
+		{"alias", "orders/42", map[string][]string{"orders": {"id"}, "tags": {"id"}}, http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, nil, nil)
+			var log bytes.Buffer
+			kit.h.logger = zerolog.New(zerolog.SyncWriter(&log))
+			kit.h.cfg.Aliases = wal.Aliases{"public.shop_order": "orders"}
+			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(permMapJSON("u1", tc.grant, 60))
+			})
+			srv := newTestServer(t, kit.h)
+
+			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/"+tc.path)
+			if resp.StatusCode != tc.status {
+				t.Errorf("status = %d; want %d", resp.StatusCode, tc.status)
+			}
+			if tc.status == http.StatusForbidden {
+				if body, _ := io.ReadAll(resp.Body); !strings.Contains(string(body), "not_allowed") {
+					t.Errorf("body = %q; want not_allowed", body)
+				}
+			}
+			srv.CloseClientConnections()
+			srv.Close() // the handler has returned: the log is complete
+			if got := strings.Contains(log.String(), `"table":"shop_order"`); got != tc.warns {
+				t.Errorf("warning = %v; want %v; log = %s", got, tc.warns, log.String())
+			}
+		})
 	}
 }
 

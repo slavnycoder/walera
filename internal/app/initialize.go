@@ -93,6 +93,7 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 			WriteTimeout:      cfg.HTTP.WriteTimeout,
 			Router:            cfg.Router,
 			Auth:              cfg.Auth,
+			Aliases:           cfg.WAL.Aliases,
 		},
 		sse.Deps{
 			Broadcaster: broadcaster,

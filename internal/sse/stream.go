@@ -93,7 +93,14 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 	defer h.limits.ReleasePerUser(grant.UserID)
-	if _, ok := grant.Tables[sc.Table]; !ok {
+	// No change carries a name an alias hides: the stream would open and stay silent.
+	for table := range grant.Tables {
+		if h.cfg.Aliases.Hides(table) {
+			h.logger.Warn().Str("table", table).Str("channel", channel).
+				Msg("auth backend granted a table by the name its alias hides; it must use the alias")
+		}
+	}
+	if _, ok := grant.Tables[sc.Table]; !ok || h.cfg.Aliases.Hides(sc.Table) {
 		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
 		return
 	}
