@@ -135,7 +135,7 @@ fetch-based client.
 | `401` | No credentials, or the auth backend answered `401` (its body is passed through). |
 | `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
 | `404` | The auth backend answered `404` (body passed through). |
-| `429` | The user already has `WALERA_MAX_STREAMS_PER_USER` streams (100 by default), as many are being opened with the same credentials, or the stream waited 10 s for its turn: at most 10 are opened at once with the same credentials. |
+| `429` | Too many streams of this user, or too many being opened with the same credentials (see [the limits](operations.md#fixed-limits)). |
 | `503` | `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
 
 ## Delivery guarantees

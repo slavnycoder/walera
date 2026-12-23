@@ -47,9 +47,8 @@ Two flags exist besides the environment:
 
 ## Running several instances
 
-Instances share nothing and do not know about each other: start as many as you
-need with the same configuration and put a load balancer in front. Each holds
-its own replication slot, receives every change and serves its own clients.
+Instances share nothing: start as many as you need with the same configuration and
+put a load balancer in front.
 
 What more instances give you:
 
@@ -63,17 +62,18 @@ stream of changes, and PostgreSQL does that work once more for each of them.
 
 Keep in mind:
 
-- **PostgreSQL.** Every instance takes one replication slot and one WAL sender.
-  Leave spare ones for a rolling update, when old and new instances overlap (see
-  [docs/postgres.md](postgres.md#server-settings)). An instance that gets no slot
-  answers `503` on `/readyz` and keeps trying; the others are not affected.
+- **PostgreSQL.** Every instance takes one replication slot and one WAL sender;
+  [leave spare ones](postgres.md#server-settings) for a rolling update. An instance
+  without a slot answers `503` on `/readyz` and keeps trying; the others are not
+  affected.
 - **Balancer.** Send new streams to the instance with the fewest connections
   (nginx: `least_conn`) and only to those that are ready (`/readyz`). Open streams
-  do not move, so a new instance fills up as clients reconnect.
+  do not move, so a new instance fills up as clients reconnect. An instance that is
+  not ready still accepts streams, but they get no changes and close with
+  `replication_gap` once its slot exists. Open-source nginx has no active health
+  checks: add a new instance to it only when `/readyz` answers `200`.
 - **Limits are per instance.** With three instances a user can have up to three
   times `WALERA_MAX_STREAMS_PER_USER` streams.
-- **After a PostgreSQL restart or failover** every instance closes its streams, and
-  the auth backend has to serve a snapshot for all of them at about the same time.
 
 ## Health and readiness
 
@@ -179,8 +179,7 @@ All limits are per instance.
 | --- | --- | --- |
 | Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
 | Streams per `user_id` | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
-| Streams being opened with the same credentials | 10 at once | the rest wait up to 10 s, then `429` |
-| Streams being opened or waiting with the same credentials | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
+| Streams being opened with the same credentials | 10 at once; the rest wait up to 10 s, at most `WALERA_MAX_STREAMS_PER_USER` in all | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
 | Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |

@@ -430,9 +430,7 @@ func TestHandler_SinceLSN_ReachesSubscriber(t *testing.T) {
 	srv := newTestServer(t, kit.h)
 
 	openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42?since_lsn=16/B374D848")
-	sub := kit.bc.waitSubs(t, 1)[0]
-	defer sub.Drop("test")
-	if got := sub.StartLSN().String(); got != "16/B374D848" {
+	if got := kit.bc.waitSubs(t, 1)[0].StartLSN().String(); got != "16/B374D848" {
 		t.Errorf("StartLSN = %s; want 16/B374D848", got)
 	}
 }

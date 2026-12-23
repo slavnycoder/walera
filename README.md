@@ -75,9 +75,9 @@ server answers, and goes back if the server refuses.
 - **No offline work and no replay.** After a break the page gets a new snapshot from your
   backend. When Walera knows that a stream has missed something, it closes the stream
   with a reason; [the few exceptions](docs/protocol.md#delivery-guarantees) are listed.
-- **No clustering.** Instances share nothing. Several behind a load balancer carry more
-  clients and survive the loss of one, but each reads every change, so they do not help
-  with a heavy write load ([how to run them](docs/operations.md#running-several-instances)).
+- **No clustering.** Instances share nothing.
+  [Several behind a load balancer](docs/operations.md#running-several-instances) carry
+  more clients and survive the loss of one, but do not help with a heavy write load.
 - **Discipline in your writes.** There are three rules, right below. Walera cannot check
   them for you, and a page whose rule is broken may just stop moving.
 

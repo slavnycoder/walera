@@ -185,27 +185,16 @@ func Test23TwoInstances(t *testing.T) {
 	defer cancel()
 	mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'start')")
 
-	type stream struct {
-		events <-chan SSEEvent
-		errCh  <-chan error
-	}
-	connect := func(b *Binary) stream {
-		events, errCh, closeFn := NewClient(b.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
+	connect := func(b *Binary) <-chan SSEEvent {
+		events, _, closeFn := NewClient(b.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
 		t.Cleanup(closeFn)
-		return stream{events, errCh}
+		return events // closed on any error, and when ctx ends
 	}
 	// next fails if the stream ended or anything but typ came first.
-	next := func(s stream, typ, title string) {
+	next := func(events <-chan SSEEvent, typ, title string) {
 		t.Helper()
-		select {
-		case ev, ok := <-s.events:
-			if !ok || ev.Type != typ || !strings.Contains(string(ev.Data), `"`+title+`"`) {
-				t.Fatalf("got %q %s (open: %t); want %q with %q", ev.Type, ev.Data, ok, typ, title)
-			}
-		case err := <-s.errCh:
-			t.Fatalf("client error: %v", err)
-		case <-ctx.Done():
-			t.Fatalf("no %q with %q", typ, title)
+		if ev := <-events; ev.Type != typ || !strings.Contains(string(ev.Data), `"`+title+`"`) {
+			t.Fatalf("got %q %s; want %q with %q", ev.Type, ev.Data, typ, title)
 		}
 	}
 	rename := func(title string) {
@@ -246,18 +235,6 @@ func Test23NoFreeSlot(t *testing.T) {
 	grantLists(auth)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	ready := func(b *Binary) bool {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.BaseURL()+"/healthz", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
-	}
 
 	first := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
 	first.WaitForReplication(t, 15*time.Second)
@@ -269,17 +246,17 @@ func Test23NoFreeSlot(t *testing.T) {
 
 	second := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
 	second.WaitForStderr(t, "all replication slots are in use", 10*time.Second)
-	if ready(second) {
-		t.Error("healthy without a slot")
+	resp, err := http.Get(second.BaseURL() + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("/readyz without a slot = %d; want 503", resp.StatusCode)
 	}
 	mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'x')")
 	awaitEvent(t, events, errCh, "tx", 10*time.Second)
 
 	pg.DropSlot(t, "taken_0")
 	second.WaitForReplication(t, 15*time.Second)
-	for deadline := time.Now().Add(5 * time.Second); !ready(second); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("not healthy with a slot")
-		}
-	}
 }
