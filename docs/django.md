@@ -155,11 +155,9 @@ def read_screen(order_id):
 def read(queryset, columns):
     """The rows as Walera sends them later: bigint as text."""
     model = queryset.model._meta
-    big = [name for name in columns if model.get_field(name).db_type(connection) == "bigint"]
-    rows = list(queryset.values(*columns))
-    for row in rows:
-        row.update({name: str(row[name]) for name in big if row[name] is not None})
-    return rows
+    big = [c for c in columns if model.get_field(c).db_type(connection) == "bigint"]
+    rows = queryset.values(*columns)
+    return [row | {c: str(row[c]) for c in big if row[c] is not None} for row in rows]
 ```
 
 Add it to the root URLs as `path("auth/sessions", live.sessions)`. Only Walera
@@ -255,10 +253,7 @@ const order = createStore({
   table: "orders",
   pk: 42,
   tables: ["orders", "order_items"],
-  parse: {
-    orders: { updated_at: (v) => new Date(v) },
-    order_items: { price: Number },
-  },
+  parse: { orders: { updated_at: (v) => new Date(v) }, order_items: { price: Number } },
 });
 
 const { tx_id } = await renameItem(7, "Milk"); // your fetch, with the CSRF token

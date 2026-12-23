@@ -31,7 +31,7 @@ Walera's `WALERA_CORS_ORIGINS`.
 ```ts
 import { createStore } from "@walera/client";
 
-// Rows as your code sees them, after `parse`.
+// Rows as your code sees them, after `parse`. bigint ids are text, integer ids numbers.
 interface Tables {
   orders: { id: string; title: string };
   items: { id: string; order_id: string; title: string; price: number; created_at: Date };
@@ -44,7 +44,8 @@ const openOrder = (id: number) =>
     pk: id, // its row, or "all" for the whole table
     token: () => getAccessToken(), // yours; called before every connection attempt
     tables: ["orders", "items"], // every table of the screen
-    parse: { items: { price: Number, created_at: (v) => new Date(v) } }, // optional
+    // numeric and timestamps come as text
+    parse: { items: { price: Number, created_at: (v) => new Date(v) } },
   });
 
 const order = openOrder(42);
@@ -56,12 +57,12 @@ order.subscribe(() => {
 
 - Rows are in a `Map` by primary key, always as text: `tables.items.get("7")`.
   The key column is `id`; set another with `key: { tags: "slug" }`.
-- `tables` says what the client keeps. It is not sent to the server: your backend
-  decides what arrives. Rows of a table that is not listed are ignored with a
-  warning.
+- `tables` is what the client keeps, not a request: your backend decides what
+  arrives. Rows of a table that is not listed are ignored with a warning.
 - `<Tables>` gives the rows their types and has the names of tables and columns
   checked; without it the rows are `any`. TypeScript does not notice a table that
-  is missing from `tables`. A list kept in a variable needs `as const`;
+  is missing from the list: `tables.items` is then `undefined`, and reading it
+  fails. A list kept in a variable needs `as const`;
   `TablesOptions<Tables>` is the type of `tables`, `parse` and `key` together.
 - Every table needs a single-column primary key of type `smallint`, `integer`,
   `bigint`, `uuid` or `text`. Walera sends no changes for other tables.
@@ -72,15 +73,14 @@ order.subscribe(() => {
   `bigint` and `numeric` as strings and timestamps as RFC 3339
   ([value types](https://github.com/slavnycoder/walera/blob/master/docs/protocol.md#frames)). It is not
   called for `null`.
-- `bigint` ids, Django's default, are text in changes. Send them as text in the
-  snapshot too ([with Django](https://github.com/slavnycoder/walera/blob/master/docs/django.md#permissions-and-snapshot)).
+- Send `bigint` ids, Django's default, as text in the snapshot too
+  ([with Django](https://github.com/slavnycoder/walera/blob/master/docs/django.md#permissions-and-snapshot)).
   Numbers would turn into text when the row changes, and
   `item.order_id === order.id` would stop matching.
-- Text sorts `"10"` before `"9"`. If you want ids as numbers, convert each of them
-  and every column that refers to them:
-  `parse: { orders: { id: Number }, items: { id: Number, order_id: Number } }`. This
-  also helps when you cannot change what the backend sends. Do not convert ids above
-  2^53.
+- Text sorts `"10"` before `"9"`. If you want ids as numbers, or cannot change what
+  the backend sends, convert every id and every column that refers to one:
+  `parse: { orders: { id: Number }, items: { id: Number, order_id: Number } }`.
+  Ids above 2^53 must be text in the snapshot; do not convert them.
 
 ## React
 

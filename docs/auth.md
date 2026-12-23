@@ -78,7 +78,8 @@ as unavailable.
 
 Return the full state of the screen as `initial_data`, one array per table,
 with the same column names and [value formats](protocol.md#frames) as in
-`tx` frames; `bigint` and `numeric`, for example, are strings there.
+`tx` frames; `bigint` and `numeric`, for example, are strings there, and
+`integer` is a number.
 
 - Read it from the primary database while handling the request, never from a
   cache or a replica, and in one `REPEATABLE READ` transaction when it takes

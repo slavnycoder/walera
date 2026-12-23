@@ -40,6 +40,9 @@ every minute:
 }
 ```
 
+These ids are `bigint`, which Walera sends as text in the changes, so they are text
+here too; `integer` ids stay numbers ([value formats](docs/auth.md#snapshot)).
+
 **The page reads**, here with [`@walera/client`](clients/js/client/README.md):
 
 ```ts
