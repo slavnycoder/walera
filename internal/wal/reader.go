@@ -184,13 +184,13 @@ func (r *Reader) runOnce(ctx context.Context) error {
 	}
 	defer pgConn.Close(ctx) //nolint:errcheck
 
-	settings := sessionSettings
+	encoding := "UTF8"
 	// PostgreSQL cannot convert SQL_ASCII: a row that is not valid UTF-8 would end
-	// the replication. Left alone, its bad bytes become U+FFFD in the JSON.
-	if pgConn.ParameterStatus("server_encoding") != "SQL_ASCII" {
-		settings += "SET client_encoding = 'UTF8'"
+	// the replication. Sent as it is, its bad bytes become U+FFFD in the JSON.
+	if pgConn.ParameterStatus("server_encoding") == "SQL_ASCII" {
+		encoding = "SQL_ASCII"
 	}
-	if _, err := pgConn.Exec(ctx, settings).ReadAll(); err != nil {
+	if _, err := pgConn.Exec(ctx, sessionSettings+"SET client_encoding = '"+encoding+"'").ReadAll(); err != nil {
 		return fmt.Errorf("wal: session settings: %w", err)
 	}
 

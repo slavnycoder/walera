@@ -76,6 +76,7 @@ func Test25SQLASCIIDatabase(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	mustExec(ctx, t, pg, "CREATE DATABASE ascii ENCODING 'SQL_ASCII' TEMPLATE template0 LOCALE 'C'")
+	mustExec(ctx, t, pg, "ALTER DATABASE ascii SET client_encoding = 'UTF8'")
 	pg.DSN = strings.Replace(pg.DSN, "/walera_test", "/ascii", 1)
 	mustExec(ctx, t, pg, "CREATE TABLE samples (id int PRIMARY KEY, s text)")
 	mustExec(ctx, t, pg, "CREATE PUBLICATION cdc_sse_streamer FOR TABLE samples")
