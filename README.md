@@ -196,6 +196,9 @@ stream. Contract and example backend: [docs/auth.md](docs/auth.md).
 Table streams (`/all`) reveal every primary key that changes; grant them
 only for publicly enumerable tables.
 
+See it at work: [one patient record, four people](https://github.com/slavnycoder/walera-demo-clinic),
+with six ways to try to break in.
+
 ## PostgreSQL requirements
 
 - PostgreSQL 14 or newer with `wal_level = logical`, connected directly (not
