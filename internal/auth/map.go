@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/walera/walera/internal/wal"
 )
@@ -36,6 +37,18 @@ func (m *Whitelist) Allowed(table, column string) bool {
 // SameTables reports whether both grants expose the same tables and columns.
 func (m *Whitelist) SameTables(o *Whitelist) bool {
 	return maps.EqualFunc(m.Tables, o.Tables, maps.Equal)
+}
+
+// Key is equal for two grants only if they expose the same tables and columns,
+// so that their streams can share frames. It is the full list, not a hash: a
+// collision would show one user the columns of another.
+func (m *Whitelist) Key() string {
+	tables := make(map[string][]string, len(m.Tables))
+	for table, cols := range m.Tables {
+		tables[table] = slices.Sorted(maps.Keys(cols))
+	}
+	key, _ := json.Marshal(tables) // sorts the tables; strings cannot fail
+	return string(key)
 }
 
 func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {

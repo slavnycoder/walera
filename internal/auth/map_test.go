@@ -324,3 +324,28 @@ func TestMapFilter_NilMapReturnsZeroChangeOnDrop(t *testing.T) {
 	}
 	assertDroppedChangeSanitized(t, t.Name(), out)
 }
+
+func TestWhitelist_Key(t *testing.T) {
+	t.Parallel()
+	key := func(tables string) string {
+		m, err := ParseWhitelist([]byte(`{"user_id":"u","tables":` + tables + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Key()
+	}
+	if a, b := key(`{"a":["1","2","3","4","5","6"],"b":["z"]}`), key(`{"b":["z"],"a":["6","5","4","3","2","1","2"]}`); a != b {
+		t.Errorf("the backend's order changes the key: %s, %s", a, b)
+	}
+	seen := map[string]string{}
+	for _, tables := range []string{
+		`{}`, `{"a":[]}`, `{"a":["x"]}`, `{"a":["x","y"]}`, `{"a":["x,y"]}`, `{"a":["x\",\"y"]}`,
+		`{"a":["x"],"b":["y"]}`, `{"a":["y"],"b":["x"]}`, `{"a":["x"],"b":[]}`, `{"b":["x"]}`,
+	} {
+		k := key(tables)
+		if other, ok := seen[k]; ok {
+			t.Errorf("%s and %s have the same key %s", tables, other, k)
+		}
+		seen[k] = tables
+	}
+}
