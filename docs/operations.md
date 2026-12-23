@@ -69,6 +69,9 @@ In Kubernetes put the file into a `ConfigMap`, mount it as a volume, and take
   the host: Docker then creates a directory in its place.
 - Restart Walera after an edit (`docker compose restart walera`): `docker compose up`
   may not notice a change inside a mounted file.
+- Set an address other than `:8080` with `WALERA_ADDR`, not in the file: `--healthcheck`
+  reads the file at every probe, so an edit could fail the probe of a healthy Walera
+  before its restart.
 - Give all instances the same file; aliases are added in [this order](auth.md#adding-an-alias).
 
 ## Running several instances
@@ -246,7 +249,7 @@ header values or `initial_data`. Messages worth watching:
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
 | `relation skipped: PK constraint not met` | warn | A published table has no usable primary key (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. |
-| `relation skipped: its name is the alias of another table` | error | While Walera ran, a table was added to the publication, or renamed, and its name is the [alias](../README.md#table-aliases) of another one. Its changes are skipped, and the next start will fail: give it an alias too. |
+| `relation skipped: its name is the alias of another table` | error | While Walera ran, a table was added to the publication, or renamed, and its name is the [alias](../README.md#table-aliases) of another one. Its changes are skipped, and the next start will fail: give it an alias too or, if it is the aliased table itself, renamed to its own alias, remove that alias. Then restart. For a partition [it can be harmless](postgres.md#partitioned-tables). |
 | `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of one of the two messages above. |
 | `subscriber dropped: slow_consumer` | warn | A client's queue filled up. |
 | `subscriber dropped: tx_too_large` | warn | Too many changes in one transaction for this subscriber. |

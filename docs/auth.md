@@ -104,6 +104,25 @@ update the backend, and only then start them with the new file.
 Steps 1 and 4 change the grant, so open streams end once with `grants_changed` and
 reconnect.
 
+### Changing or removing an alias
+
+Follow the same steps. The rule for the new name holds too, except that after a removal
+it is the table's own name.
+
+One thing differs: Walera does not refuse the old alias, so pages that still use it get
+a snapshot and then no changes. Do step 4 right after step 2, and they get `403`.
+
+### Renaming a table that has an alias
+
+After `ALTER TABLE shop_order RENAME TO sales_order` the alias no longer matches. The
+rows go out as `sales_order`, which nobody was granted: streams of `orders`, open and
+new, stay open without changes, and nothing is logged.
+
+Right after the rename, change the left side of the alias to `public.sales_order`, and
+the name in `tables` if it is there, and restart all instances at once; clients then get
+a new snapshot. The file cannot be changed first: Walera does not start with an alias of
+a table that is not in the publication.
+
 ## Snapshot
 
 Return the full state of the screen as `initial_data`, one array per table,

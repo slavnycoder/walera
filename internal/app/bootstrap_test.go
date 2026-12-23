@@ -411,8 +411,12 @@ func TestCheckSlotHeadroomUnit(t *testing.T) {
 
 func TestBootstrapVerifyTablesUnit(t *testing.T) {
 	ctx := context.Background()
-	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.b"}, {"public.a"}}}}}, "pub", []string{"public.a", "public.b"}, zerolog.Nop())
 	var buf bytes.Buffer
+	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.b"}, {"public.a"}}}}}, "pub", []string{"public.a", "public.b"}, zerolog.New(&buf))
+	if !strings.Contains(buf.String(), "publication table list matches WALERA_TABLES") {
+		t.Errorf("same list in another order: log = %s; want the match", buf.String())
+	}
+	buf.Reset()
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.y"}, {"public.a"}, {"public.x"}}}}}, "pub", []string{"public.n", "public.a", "public.m"}, zerolog.New(&buf))
 	if got := buf.String(); !strings.Contains(got, `"missing_from_publication":["public.m","public.n"]`) || !strings.Contains(got, `"extra_in_publication":["public.x","public.y"]`) {
 		t.Errorf("different lists: log = %s; want two missing and two extra tables, sorted", got)

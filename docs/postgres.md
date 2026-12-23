@@ -85,6 +85,11 @@ CREATE PUBLICATION walera_pub FOR TABLE public.events
   WITH (publish = 'insert, update, delete', publish_via_partition_root = true);
 ```
 
+If a partition has the parent's alias as its own name, for example the old table `orders`
+attached to `orders_all` with `"public.orders_all" = "orders"`, Walera logs
+`relation skipped: its name is the alias of another table` for it. Ignore that here: the
+rows arrive under the alias.
+
 With an alias of the parent and `WALERA_TABLES=public.events`, Walera creates a
 publication of the partitions and then refuses to start: run
 `ALTER PUBLICATION walera_pub SET (publish_via_partition_root = true)` and start it again.

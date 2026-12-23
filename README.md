@@ -205,7 +205,7 @@ variable but never print its value.
 auth_url = "https://api.example.com/internal"
 cors_origins = ["https://app.example.com"]
 max_streams_per_user = 50
-tables = ["public.items", "public.item_tags"]
+tables = ["public.shop_order", "public.shop_orderitem"]
 ```
 
 - A key is the variable's name without `WALERA_`, in lower case. Lists are arrays,
@@ -213,7 +213,7 @@ tables = ["public.items", "public.item_tags"]
   rest are strings.
 - A variable that is set and not empty wins over the file; a list is replaced as a whole.
 - `WALERA_DATABASE_URL` holds a password and has no key.
-- The file is read once, at startup. An unknown key stops startup.
+- The server reads the file once, at startup. An unknown key stops startup.
 
 [How to mount it](docs/operations.md#configuration-file).
 
@@ -223,8 +223,6 @@ By default clients and your auth backend see the names of your tables. To give t
 other names, end the file with an `[aliases]` section:
 
 ```toml
-tables = ["public.shop_order", "public.shop_orderitem"]
-
 [aliases]
 "public.shop_order" = "orders"
 "public.shop_orderitem" = "items"
@@ -245,7 +243,9 @@ frames. The setting `tables`, `WALERA_TABLES` and the publication keep the real 
 
 An alias is not access control: the grants are. Column names stay visible.
 
-[How to add one to a running system](docs/auth.md#adding-an-alias).
+On a running system, follow the steps to [add](docs/auth.md#adding-an-alias) or
+[change](docs/auth.md#changing-or-removing-an-alias) an alias, and to
+[rename its table](docs/auth.md#renaming-a-table-that-has-an-alias).
 
 ## Authorization
 
