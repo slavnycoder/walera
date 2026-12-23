@@ -2,7 +2,7 @@
 package health
 
 import (
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -38,10 +38,7 @@ func Routes(mux *http.ServeMux, connected func() bool, m *metrics.Registry, cors
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"reason":     "pg disconnected",
-			"checked_at": time.Now().UTC().Format(time.RFC3339Nano),
-		})
+		_, _ = fmt.Fprintf(w, `{"reason":"pg disconnected","checked_at":%q}`, time.Now().UTC().Format(time.RFC3339Nano))
 	})
 	handle("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		status := 0.0

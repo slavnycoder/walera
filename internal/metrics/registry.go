@@ -49,7 +49,7 @@ func New() *Registry {
 		pgConnectionStatus: prometheus.NewGauge(
 			prometheus.GaugeOpts{
 				Name: "walera_pg_connection_status",
-				Help: "PG replication connection status (0=disconnected, 1=connected).",
+				Help: "PG replication status (1=has a replication slot, 0=disconnected or still creating it).",
 			},
 		),
 	}

@@ -16,9 +16,7 @@ func get(connected bool, path, origin string, corsOrigins ...string) *httptest.R
 	Routes(mux, func() bool { return connected }, metrics.New(), corsOrigins)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
-	if origin != "" {
-		req.Header.Set("Origin", origin)
-	}
+	req.Header.Set("Origin", origin)
 	mux.ServeHTTP(rr, req)
 	return rr
 }
@@ -28,8 +26,12 @@ func TestHealthz(t *testing.T) {
 	if rr := get(true, "/healthz", ""); rr.Code != http.StatusOK || rr.Body.Len() != 0 {
 		t.Errorf("connected: %d %q; want 200 and no body", rr.Code, rr.Body)
 	}
-	if rr := get(false, "/healthz", ""); rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "pg disconnected" {
+	rr := get(false, "/healthz", "")
+	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "pg disconnected" {
 		t.Errorf("disconnected: %d %q; want 503 %q", rr.Code, rr.Body, "pg disconnected")
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "text/plain" {
+		t.Errorf("Content-Type = %q", ct)
 	}
 }
 
@@ -60,6 +62,36 @@ func TestMetrics(t *testing.T) {
 		rr := get(connected, "/metrics", "")
 		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), want) {
 			t.Errorf("connected = %v: status %d, no %q", connected, rr.Code, want)
+		}
+		if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			t.Errorf("Content-Type = %q", ct)
+		}
+	}
+}
+
+func TestStateIsReadOnEveryRequest(t *testing.T) {
+	t.Parallel()
+	var connected bool
+	mux := http.NewServeMux()
+	Routes(mux, func() bool { return connected }, metrics.New(), nil)
+	for _, tc := range []struct {
+		connected bool
+		code      int
+		metric    string
+	}{
+		{false, http.StatusServiceUnavailable, "walera_pg_connection_status 0"},
+		{true, http.StatusOK, "walera_pg_connection_status 1"},
+		{false, http.StatusServiceUnavailable, "walera_pg_connection_status 0"},
+	} {
+		connected = tc.connected
+		ready, scrape := httptest.NewRecorder(), httptest.NewRecorder()
+		mux.ServeHTTP(ready, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		mux.ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if ready.Code != tc.code {
+			t.Errorf("connected = %v: /readyz = %d; want %d", connected, ready.Code, tc.code)
+		}
+		if !strings.Contains(scrape.Body.String(), tc.metric) {
+			t.Errorf("connected = %v: /metrics has no %q", connected, tc.metric)
 		}
 	}
 }
