@@ -62,7 +62,7 @@ func readFile(path string) (fileConfig, error) {
 		return fileConfig{}, errors.Join(errs...)
 	case errors.As(err, &invalid):
 		problem := tomlNoiseRe.ReplaceAllString(invalid.Error(), "")
-		if key := invalid.Key(); len(key) > 1 && key[0] == "aliases" {
+		if key := invalid.Key(); len(key) > 1 && strings.EqualFold(key[0], "aliases") {
 			problem = `must be "public.<table>" = "<alias>", both in quotes; put other settings above [aliases]`
 		}
 		return fileConfig{}, fileError(invalid, problem)

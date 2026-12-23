@@ -79,7 +79,7 @@ func TestAliases_CheckTables(t *testing.T) {
 	}
 }
 
-// The publication changes while Walera runs: orders joins it without an alias.
+// orders joins the publication without an alias, then tags is renamed to orders.
 func TestReader_Aliases(t *testing.T) {
 	var msgs []pgproto3.BackendMessage
 	columns := []testColumn{{flags: 1, name: "id", dataType: OIDInt4}, {name: "note", dataType: OIDText}}
@@ -88,6 +88,8 @@ func TestReader_Aliases(t *testing.T) {
 		encodeRelationMsg(2, "public", "orders", columns),
 		encodeRelationMsg(3, "public", "tags", columns),
 		encodeRelationMsg(4, "billing", "orders", columns),
+		encodeRelationMsg(5, "public", "a", columns),
+		encodeRelationMsg(6, "public", "b", columns),
 		encodeBeginMsg(7, 100),
 		encodeInsertMsg(1, []string{"1", "x"}),
 		encodeUpdateMsg(1, []string{"1", "y"}),
@@ -95,13 +97,18 @@ func TestReader_Aliases(t *testing.T) {
 		encodeInsertMsg(2, []string{"1", "secret"}),
 		encodeInsertMsg(3, []string{"5", "z"}),
 		encodeInsertMsg(4, []string{"6", "z"}),
+		encodeInsertMsg(5, []string{"7", "z"}),
+		encodeInsertMsg(6, []string{"8", "z"}),
+		encodeInsertMsg(1, []string{"secret", "z"}), // not an integer
+		encodeRelationMsg(3, "public", "orders", columns),
+		encodeInsertMsg(3, []string{"9", "secret"}),
 		encodeCommitMsg(100),
 	} {
 		msgs = append(msgs, buildXLogData(msg))
 	}
 	var log bytes.Buffer
 	r := newReaderForTest(newFakeConnWithError(msgs, len(msgs), io.EOF), zerolog.New(&log))
-	r.cfg.Aliases = Aliases{"public.shop_order": "orders"}
+	r.cfg.Aliases = Aliases{"public.shop_order": "orders", "public.a": "b", "public.b": "a"}
 	if err := r.runLoop(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
@@ -109,31 +116,18 @@ func TestReader_Aliases(t *testing.T) {
 	for _, ch := range (<-r.txCh).Changes {
 		got = append(got, string(ch.Op)+" "+ch.Key())
 	}
-	want := "insert public.orders:1, update public.orders:1, delete public.orders:1, insert public.tags:5, insert billing.orders:6"
+	want := "insert public.orders:1, update public.orders:1, delete public.orders:1, insert public.tags:5, " +
+		"insert billing.orders:6, insert public.b:7, insert public.a:8"
 	if s := strings.Join(got, ", "); s != want {
 		t.Errorf("changes: %s\nwant:    %s", s, want)
 	}
-	if s := log.String(); !strings.Contains(s, `"level":"error"`) || !strings.Contains(s, `"table":"public.orders"`) ||
-		!strings.Contains(s, "alias of another table") || strings.Contains(s, "secret") {
-		t.Errorf("log = %s; want an error that names public.orders and no row data", s)
-	}
-}
-
-// The operator looks for the table in the database, not for its alias.
-func TestReader_AliasedTableKeepsItsNameInErrors(t *testing.T) {
-	var log bytes.Buffer
-	r := newReaderForTest(newFakeConn(nil), zerolog.New(&log))
-	txBld, cache := newTxBuilder(), newRelationCache(Aliases{"public.shop_order": "orders"})
-	for _, msg := range [][]byte{
-		encodeRelationMsg(1, "public", "shop_order", []testColumn{{flags: 1, name: "id", dataType: OIDInt4}, {name: "at", dataType: OIDTimestampTZ}}),
-		encodeBeginMsg(7, 100),
-		encodeInsertMsg(1, []string{"1", "not a time"}),
-	} {
-		if err := r.processWALMessage(context.Background(), msg, txBld, cache); err != nil {
-			t.Fatal(err)
+	// An undecodable row names the real table: the operator looks for it in the database.
+	for _, want := range []string{`"level":"error"`, `"table":"public.orders"`, "alias of another table", "HandleInsert public.shop_order"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log = %s; want %s", &log, want)
 		}
 	}
-	if !strings.Contains(log.String(), "public.shop_order") {
-		t.Errorf("log = %s; want the real table name", log.String())
+	if strings.Contains(log.String(), "secret") {
+		t.Errorf("row data in the log: %s", &log)
 	}
 }

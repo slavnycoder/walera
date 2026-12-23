@@ -18,7 +18,7 @@ const publicPrefix = "public." // the only schema that is streamed
 // What the stream address accepts as a table.
 var aliasRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,63}$`)
 
-func (a Aliases) validate() error {
+func (a Aliases) validate() []error {
 	var errs []error
 	tableOf := map[string]string{}
 	for _, table := range slices.Sorted(maps.Keys(a)) {
@@ -33,36 +33,29 @@ func (a Aliases) validate() error {
 		}
 		tableOf[alias] = table
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 func (a Aliases) isAlias(name string) bool {
-	for _, alias := range a {
-		if alias == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(slices.Collect(maps.Values(a)), name)
 }
 
 // publicName returns the name clients see. It is false when the table has no
 // alias and its own name is the alias of another table: streaming it would
-// send its rows to users who were granted that other table.
+// send its rows to users who were granted that other table. The router drops
+// other schemas, so their tables take no name.
 func (a Aliases) publicName(schema, table string) (string, bool) {
-	if schema != "public" {
-		return table, true // the router drops other schemas
-	}
-	if alias, ok := a[publicPrefix+table]; ok {
+	if alias, ok := a[schema+"."+table]; ok {
 		return alias, true
 	}
-	return table, !a.isAlias(table)
+	return table, schema != "public" || !a.isAlias(table)
 }
 
 // Hides reports whether name belongs to a table that clients know only by
 // another name.
 func (a Aliases) Hides(name string) bool {
-	alias, ok := a[publicPrefix+name]
-	return ok && alias != name && !a.isAlias(name)
+	_, ok := a[publicPrefix+name]
+	return ok && !a.isAlias(name)
 }
 
 // CheckTables compares the aliases with the tables of the publication, given

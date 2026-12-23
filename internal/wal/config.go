@@ -139,9 +139,7 @@ func (c Config) Validate() error {
 			))
 		}
 	}
-	if err := c.Aliases.validate(); err != nil {
-		errs = append(errs, err)
-	}
+	errs = append(errs, c.Aliases.validate()...)
 	if c.SlotNamePrefix != "" && c.SlotNamePrefix == string(c.PublicationName) {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",

@@ -79,9 +79,6 @@ log_level = "debug"
 func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
 	keys := map[string]bool{}
 	for f := range reflect.TypeFor[fileConfig]().Fields() {
-		if f.Name == "Aliases" {
-			continue
-		}
 		keys["WALERA_"+strings.ToUpper(f.Tag.Get("toml"))] = true
 	}
 	for _, name := range envVars {
@@ -140,7 +137,6 @@ func TestConfigFile_Errors(t *testing.T) {
 		"repeated key":      {"auth_ttl = '1m'\nauth_ttl = '" + secret + "'", `line 2, key "auth_ttl"`},
 		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections": cannot decode TOML string`},
 		"huge number":       {"max_connections = 1e98765", `line 1, key "max_connections": unable to parse float`},
-		"over 32 bits":      {"max_connections = 3000098765", ``}, // only a 32-bit build objects to it
 		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables": cannot decode TOML string`},
 		"number in a list":  {"tables = ['" + secret + "', 98765]", `line 1, key "tables": cannot decode TOML integer`},
 		"no quotes":         {"auth_url = " + secret, `line 1: unexpected character at start of value`},
@@ -149,7 +145,7 @@ func TestConfigFile_Errors(t *testing.T) {
 		"bad duration":      {"auth_ttl = '" + secret + "'", `WALERA_AUTH_TTL must be`},
 		"zero limit":        {"max_connections = 0", `WALERA_MAX_CONNECTIONS must be a positive integer`},
 		"alias, no quotes":  {"[aliases]\npublic.shop_order = '" + secret + "'", `line 2, key "aliases.public.shop_order": must be "public.<table>"`},
-		"number at the end": {"[aliases]\n'public.a' = 'b'\nmax_connections = 5", `line 3, key "aliases.max_connections": must be "public.<table>"`},
+		"number at the end": {"[Aliases]\n'public.a' = 'b'\nmax_connections = 5", `line 3, key "Aliases.max_connections": must be "public.<table>"`},
 		"text at the end":   {"[aliases]\n'public.a' = 'b'\nauth_ttl = '" + secret + "'", `aliases: key "auth_ttl" must be "public.<table>"; put other settings above`},
 		"bad alias":         {"[aliases]\n'public.a' = '" + secret + "!'", `aliases: the alias of "public.a" must match`},
 		"comma in a list":   {"cors_origins = ['https://a.example,https://" + secret + "']", `WALERA_CORS_ORIGINS: an entry`},
