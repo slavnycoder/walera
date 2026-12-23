@@ -77,7 +77,7 @@ as unavailable.
 ## Snapshot
 
 Return the full state of the screen as `initial_data`, one array per table,
-with the same column names and [value formats](../README.md#frames) as in
+with the same column names and [value formats](protocol.md#frames) as in
 `tx` frames; `bigint` and `numeric`, for example, are strings there.
 
 - Read it from the primary database while handling the request, never from a

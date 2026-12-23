@@ -67,7 +67,7 @@ order.subscribe(() => {
 - `token` must return a valid token: refresh an expired one inside it.
 - `parse` converts columns, in snapshots and in changes alike. Walera sends
   `bigint` and `numeric` as strings and timestamps as RFC 3339
-  ([value types](https://github.com/slavnycoder/walera#frames)). It is not
+  ([value types](https://github.com/slavnycoder/walera/blob/master/docs/protocol.md#frames)). It is not
   called for `null`.
 - Convert `bigint` ids, Django's default, and the columns that refer to them, as
   above. If your backend sends them as numbers, they otherwise turn into text when
@@ -130,7 +130,7 @@ After a login call `refresh()` once to leave `stopped`. Do not call it on every
 "stops", the client retries, with pauses of up to 30 s; after `grants_changed` at
 once, because the new snapshot shows what the user may see now.
 
-- One of [Walera's reasons](https://github.com/slavnycoder/walera#error-reasons),
+- One of [Walera's reasons](https://github.com/slavnycoder/walera/blob/master/docs/protocol.md#error-reasons),
   or `shutdown`: Walera is stopping.
 - `connection_lost`: a network error, a stream that broke off, or 40 s without
   data. `status.error` has the error, if there was one.

@@ -1,18 +1,109 @@
 # Walera
 
-Walera streams PostgreSQL row changes to browsers over Server-Sent Events:
-one stream per row (or per table), authorized by your own backend, with
-every row filtered down to the columns the user may see.
+Live screens on your own PostgreSQL and your own backend, in any language.
+**Read through Walera, write through your own API.**
+
+A page opens one stream for what it shows, say an order with its items. Walera asks
+your backend what this user may see, passes on the snapshot your backend returns, and
+then sends every committed transaction that changes the page, cut down to the columns
+the user may see. You keep your API, your permissions and your tables; there is no
+broker, no second database and no query language to learn.
+
+![The Walera demo: a control room moved by rows in PostgreSQL](https://raw.githubusercontent.com/slavnycoder/walera-demo/master/docs/control-room.gif)
+
+Every needle here is a row in PostgreSQL. [Run it yourself](https://github.com/slavnycoder/walera-demo)
+with `docker compose up`.
 
 ```
-PostgreSQL ──(logical replication)──▶ Walera ──(SSE)──▶ clients
-                                        │
-                                        └──▶ your auth backend (POST /auth/sessions)
+browser ─── your API: writes ───▶ your backend ───▶ PostgreSQL
+   ▲                                   ▲                │ logical replication
+   │                                   │ who may see    │
+   └──── SSE: snapshot, changes ──── Walera ◀───────────┘
 ```
 
-It is a single Go binary with no broker and no extra storage. It targets small
-projects that want live updates without building change-data-capture
-plumbing, and it fails closed: no grant, no data.
+Walera is a single Go binary configured by environment variables. It stores nothing,
+and it fails closed: no grant, no data.
+
+## How it looks
+
+**Your backend answers one question**, when a stream opens and, without the data, again
+every minute:
+
+```json
+{
+  "user_id": "alice",
+  "tables": {"orders": ["id", "title"], "items": ["id", "order_id", "title"]},
+  "initial_data": {
+    "orders": [{"id": 42, "title": "Food"}],
+    "items": [{"id": 7, "order_id": 42, "title": "Milk"}]
+  }
+}
+```
+
+**The page reads**, here with [`@walera/client`](clients/js/client/README.md):
+
+```ts
+const order = createStore({
+  url: "https://live.example.com",
+  table: "orders",
+  pk: 42,
+  token: () => getAccessToken(),
+  tables: { orders: { parse: { id: Number } }, items: { parse: { id: Number, order_id: Number } } },
+});
+order.subscribe(() => render(order.getSnapshot().tables));
+```
+
+**The page writes** to your API. It returns the ID of its transaction, so the page knows
+when the change has come back:
+
+```ts
+const { tx_id } = await api.renameItem(7, "Oat milk");
+await order.synced(tx_id);
+```
+
+With [TanStack DB](clients/js/tanstack-db/README.md) the edit is on the screen before the
+server answers, and goes back if the server refuses.
+
+## What it asks of you
+
+- **No filters.** A stream is one row with its children, or a whole table. There are no
+  conditions and no joins: if your screens are searches over large tables, take one of
+  the tools below.
+- **No offline work and no replay.** After a break the page gets a new snapshot from your
+  backend. When Walera knows that a stream has missed something, it closes the stream
+  with a reason; [the few exceptions](docs/protocol.md#delivery-guarantees) are listed.
+- **One process.** It keeps one replication connection and does no clustering. A second
+  instance works on its own.
+- **Your writes follow three rules**, right below. A trigger covers the most important one.
+
+### Writer-side discipline
+
+1. **One root row per transaction.** A transaction that changes two different
+   rows of the subscribed table (say `orders` 42 and 99) closes the streams of
+   both rows with `multi_root`; table (`/all`) subscribers receive it as
+   usual. To move a child between roots, touch both in one transaction: both
+   rows' clients then get a fresh snapshot.
+2. **Touch the root with its children.** A change to a child row reaches the
+   root's subscribers only if the same transaction also changes the root row.
+   An `updated_at` trigger on the child table does this; it must cover inserts,
+   updates and deletes ([example](docs/django.md#trigger-and-publication)).
+3. **Do not mix children of different roots.** Walera does not follow
+   foreign keys: in a transaction that touches `orders` 42 and a line item of
+   order 99, the line item reaches order 42's subscribers. Split such
+   writes, unless you are moving a child (rule 1).
+
+## Compared with
+
+Checked against their documentation in December 2026. If something here is wrong or out
+of date, please open an issue.
+
+| | Walera | [Supabase Realtime](https://supabase.com/docs/guides/realtime/postgres-changes), Postgres Changes | [Electric](https://electric.ax/docs/sync/guides/shapes) | [Zero](https://zero.rocicorp.dev/docs/introduction) | [Hasura](https://hasura.io/docs/2.0/subscriptions/postgres/livequery/execution/) 2, live queries |
+| --- | --- | --- | --- | --- | --- |
+| **You subscribe to** | one row with its children, or a table | changes of a table, with [conditions joined by AND](https://supabase.com/docs/guides/realtime/postgres-changes-filters) | the rows of one table that match a `where` clause, subqueries included | [queries](https://zero.rocicorp.dev/docs/queries) defined in your code | a GraphQL query, run again every second by default, many subscribers in one batch |
+| **Who decides what a user sees** | an endpoint of your backend, asked again while the stream is open | row level security in the database; [not applied to deletes](https://supabase.com/docs/guides/realtime/postgres-changes) | [your proxy or API](https://electric.ax/docs/sync/guides/auth) in front of it | [your query endpoint](https://zero.rocicorp.dev/docs/auth) | [rules per role](https://hasura.io/docs/2.0/auth/authorization/permissions/) for rows and columns, kept in Hasura |
+| **Writes** | your API | not part of it | [your API](https://electric.ax/docs/sync/guides/writes) | [mutators](https://zero.rocicorp.dev/docs/mutators), in the client and in an endpoint of yours | GraphQL mutations |
+| **Runs beside PostgreSQL** | one process, no disk | the Realtime server, usually with the rest of Supabase | a sync service [with a persistent disk](https://electric.ax/docs/sync/guides/deployment), better behind a caching proxy | [`zero-cache`](https://zero.rocicorp.dev/docs/deployment) with a SQLite replica of your data | the GraphQL engine |
+| **Take it for** | pages about one thing (an order, a chat, a machine) on a backend you already have | projects on Supabase; it also has messages between clients and presence | syncing filtered parts of tables, and many readers behind a CDN | apps in TypeScript that should feel local, with queries over synced data | one GraphQL API over the whole database |
 
 ## Quick start
 
@@ -59,6 +150,16 @@ The compose file points Walera at `http://host.docker.internal:9000`. Set
 `WALERA_AUTH_URL` (and `WALERA_TABLES` for your own tables) in your shell to
 change that.
 
+## Documentation
+
+- [Walera and Django](docs/django.md): a whole example with triggers, writes and a test
+- [Auth backend](docs/auth.md): the one endpoint you write, with an example in Python
+- JavaScript: [`@walera/client`](clients/js/client/README.md),
+  [`@walera/tanstack-db`](clients/js/tanstack-db/README.md)
+- [Protocol](docs/protocol.md): addresses, frames, reasons, guarantees
+- [PostgreSQL setup](docs/postgres.md), [operations](docs/operations.md),
+  [architecture](docs/architecture.md)
+
 ## Configuration
 
 Walera reads environment variables only. There is no config file and no
@@ -83,188 +184,6 @@ Startup fails on any other `WALERA_*` variable, so a typo or an outdated
 name never silently falls back to a default. Configuration errors name the
 variable but never print its value.
 
-## Subscribing
-
-In a browser, use the [`@walera/client`](clients/js/client/README.md) package:
-it opens the stream, applies the frames, and reconnects for a new snapshot when
-something was missed. Your backend must send
-[`initial_data`](docs/auth.md#snapshot). For TanStack DB use
-[`@walera/tanstack-db`](clients/js/tanstack-db/README.md). The rest of this
-section describes the protocol, for writing your own client.
-
-| Endpoint | Streams |
-| --- | --- |
-| `GET /sse/v1/{table}/{pk}` | Transactions that touch one row. |
-| `GET /sse/v1/{table}/all` | Transactions that touch any row of the table. |
-
-`{table}` is a table in the `public` schema (lowercase, `[a-z_][a-z0-9_]*`,
-at most 64 characters); `{pk}` is the primary-key value as text (at most 256
-characters). A row whose primary key is literally `all` cannot be subscribed
-to: that path is the table stream. The table must be in the publication and
-needs a single-column primary key of type `smallint`, `integer`, `bigint`,
-`uuid` or `text`.
-
-Write `{pk}` exactly as PostgreSQL prints it: `42`, not `042`; UUIDs in lower
-case with hyphens. With another spelling your backend may still find the row
-and send a snapshot, but no change ever arrives.
-
-Request options:
-
-- `Authorization: Bearer <token>` — passed to your auth backend. It may be
-  omitted when a forwarded cookie or header carries the credentials
-  ([docs/auth.md](docs/auth.md#forwarding-cookies-and-headers)).
-- `X-Request-ID` — optional, up to 128 characters of `[A-Za-z0-9._-]`;
-  forwarded to the auth backend. Walera generates one when absent.
-- `?since_lsn=16/B374D848` — skip transactions committed at or before this
-  WAL position. Default: the last position Walera has processed. It filters
-  only; it cannot replay older changes. A value ahead of the database's
-  current position hides new changes, and the stream may then miss what its
-  snapshot does not have.
-- CORS: origins listed in `WALERA_CORS_ORIGINS` get
-  `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`.
-  `OPTIONS` preflights are answered for both endpoints.
-
-Browsers' `EventSource` cannot send an `Authorization` header. Use a
-fetch-based client, or forward a session cookie with
-`WALERA_AUTH_FORWARD_COOKIES`.
-
-### Frames
-
-The stream starts with `retry: 15000` (reconnect after 15 s). Then:
-
-| Frame | Meaning |
-| --- | --- |
-| `event: initial_data` | Sent first when the backend returned `initial_data`: the full state of the screen. |
-| `event: tx` | One committed transaction. `id:` is the PostgreSQL transaction ID. |
-| `event: error` | The stream is ending. `data: {"reason":"…"}`, see below. |
-| `event: shutdown` | Walera is stopping. `data: {"reason":"service_restart"}`. Reconnect. |
-| `:` | Heartbeat comment after 15 s without other frames. |
-
-A `tx` frame:
-
-```json
-{
-  "tx_id": 757,
-  "commit_ts": "2026-10-29T19:10:33.862668Z",
-  "changes": [
-    {"op": "update", "table": "items", "pk": "1", "data": {"done": true, "id": 1, "title": "buy milk"}}
-  ]
-}
-```
-
-- `op` is `insert`, `update` or `delete`. `pk` is always a string.
-- `data` holds only the columns the auth backend allowed, plus the primary
-  key. For `update` it is the new row; columns whose large (TOASTed) value
-  did not change are left out. `delete` has no `data`.
-- Value types: `smallint`/`integer`/`real`/`double precision` become JSON
-  numbers (but `"NaN"`, `"Infinity"` and `"-Infinity"` are strings),
-  `boolean` becomes a boolean, `json`/`jsonb` are embedded as JSON,
-  timestamps become RFC 3339 UTC strings (or `"infinity"` and `"-infinity"`),
-  `bytea` becomes base64, supported arrays become JSON arrays, and everything else (including `bigint` and
-  `numeric`, to keep precision) is a string.
-- An `update` that leaves no allowed column besides the primary key is not
-  sent.
-
-### Applying frames
-
-- `initial_data` is an object: table name → array of rows
-  ([format](docs/auth.md#snapshot)). Replace local state with it.
-- Find rows by table and primary key, compared as strings: `pk` is always a
-  string, while a key in the snapshot may be a number. The client must know
-  which column is each table's primary key: `pk` carries only its value.
-- `insert` and `update` do the same: merge the columns in `data` into the row
-  with that key, or create the row if it is absent.
-- `delete` removes the row; an absent row is not an error.
-- If reopening the stream returns `401`, `403` or `404`, clear what the
-  client shows.
-- With `EventSource`, `event: error` frames and connection errors reach the
-  same `error` listener; only the frames have `data`.
-
-A change may be in both the snapshot and the stream; these rules make that
-harmless. An older value may show briefly until the frames after it arrive.
-
-If your backend sends no snapshot, the client loads the state from your API
-itself, **every time a stream opens, automatic reconnects included**:
-
-1. Wait for the `200` (the `open` event of `EventSource`).
-2. Load the state, keeping the `tx` frames that arrive meanwhile.
-3. Replace local state with it, then apply the kept frames in order.
-
-### Error reasons
-
-| Reason | Cause |
-| --- | --- |
-| `auth_revoked` | A permission refresh denied the stream (401/403/404, table gone from the grant, or a different `user_id`). |
-| `auth_unavailable` | A permission refresh kept failing after retries. |
-| `slow_consumer` | The client did not keep up (its queue filled up). |
-| `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |
-| `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. While the connection is down, streams stay open and carry only heartbeats. |
-| `multi_root` | A transaction changed two rows of the subscribed table (row streams only). |
-| `grants_changed` | A permission refresh returned a different set of tables or columns. |
-
-After any of these, or when the connection drops without one, reconnect: a
-new stream starts with a fresh snapshot, or, if your backend sends none, the
-client [loads the state again](#applying-frames). A `503` is normal at that
-point, and so is a `429` while the old streams are still closing; try again
-after a few seconds. `EventSource` reconnects by itself only until it
-gets an answer other than `200`: then create a new one. It does not show the
-status either, so telling `503` or `429` from `401`, `403` or `404` takes a
-fetch-based client.
-
-### Handshake errors
-
-| Status | When |
-| --- | --- |
-| `400` | Invalid table or primary key (`{"error":"invalid_channel"}`), `since_lsn` (`invalid_since_lsn`) or `X-Request-ID` (`invalid_request_id`). |
-| `401` | No credentials, or the auth backend answered `401` (its body is passed through). |
-| `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
-| `404` | The auth backend answered `404` (body passed through). |
-| `429` | The user already has 10 open streams, or 10 streams are being opened with the same credentials. |
-| `503` | `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
-
-## Delivery guarantees
-
-- **Atomic.** One `tx` frame per committed transaction, containing all of
-  that transaction's changes the subscriber may see — never part of one.
-- **Ordered.** Frames arrive in commit order. No transaction is sent twice.
-- **Complete on open.** A transaction that touches the subscribed row (for a
-  table stream, any row of the table) and commits while the backend reads the
-  snapshot is in the snapshot, follows it as a `tx` frame, or both. For
-  changes to child rows only, see [rule 2](#writer-side-discipline). Without
-  a snapshot, the client gets the same by [loading the state after the stream
-  opens](#applying-frames).
-- **No silent gaps.** Walera stores nothing and has no `Last-Event-ID`
-  replay. When it knows a stream missed something, it closes it with
-  `replication_gap` or `multi_root`. Not reported:
-  - `TRUNCATE`;
-  - a changed primary key: the stream of the old row gets nothing, and a
-    table stream gets an `update` with the new key but no `delete` of the old;
-  - a change that cannot be decoded, such as a timestamp BC or after the year
-    9999 (logged as `change skipped`);
-  - with synchronous replication, a transaction streamed just before it
-    became visible to the query that read the snapshot.
-
-A row subscriber receives a transaction when it touches that row. The frame
-then also carries the transaction's other changes in the `public` schema that
-the user may see — this is how child rows (an order's line items) reach the
-order's subscribers.
-
-### Writer-side discipline
-
-1. **One root row per transaction.** A transaction that changes two different
-   rows of the subscribed table (say `orders` 42 and 99) closes the streams of
-   both rows with `multi_root`; table (`/all`) subscribers receive it as
-   usual. To move a child between roots, touch both in one transaction: both
-   rows' clients then get a fresh snapshot.
-2. **Touch the root with its children.** A change to a child row reaches the
-   root's subscribers only if the same transaction also changes the root row.
-   An `updated_at` trigger on the child table does this; it must cover inserts,
-   updates and deletes ([example](docs/django.md#trigger-and-publication)).
-3. **Do not mix children of different roots.** Walera does not follow
-   foreign keys: in a transaction that touches `orders` 42 and a line item of
-   order 99, the line item reaches order 42's subscribers. Split such
-   writes, unless you are moving a child (rule 1).
-
 ## Authorization
 
 Walera never decides access itself. On every subscription, and again every
@@ -272,8 +191,7 @@ Walera never decides access itself. On every subscription, and again every
 with the client's credentials and the channel (`items:1`). Your backend
 answers with the user ID and, per table, the columns that user may see.
 Anything else — a denial, an error, a timeout — closes or refuses the
-stream. Contract and example backend: [docs/auth.md](docs/auth.md). For a Django
-project, with triggers, writes and a test: [docs/django.md](docs/django.md).
+stream. Contract and example backend: [docs/auth.md](docs/auth.md).
 
 Table streams (`/all`) reveal every primary key that changes; grant them
 only for publicly enumerable tables.

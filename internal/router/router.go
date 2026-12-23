@@ -265,7 +265,7 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
 // hasMultipleAnchorRoots reports whether tx contains >1 distinct PK on the
 // (schema, table) anchor pair. A single-PK anchor table (one or more changes
 // for the same row) is normal; two distinct anchor PKs in the same tx signals
-// a writer-side discipline violation (README "Delivery guarantees").
+// a writer-side discipline violation (README "Writer-side discipline").
 func hasMultipleAnchorRoots(tx wal.Tx, schema, table string) bool {
 	var first string
 	for _, ch := range tx.Changes {
