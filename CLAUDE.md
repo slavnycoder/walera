@@ -10,7 +10,8 @@ WAL through `pgoutput` logical replication, and delivers each committed
 transaction as one SSE frame filtered down to the allowed columns.
 
 The goal is a lightweight, secure real-time layer for small projects: one
-binary, configured by 13 environment variables, no broker and no storage.
+binary, configured by environment variables and an optional TOML file, no broker
+and no storage.
 It fails closed — no grant, no data — and re-checks permissions on live
 streams every TTL.
 
@@ -42,6 +43,7 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 | --- | --- |
 | `github.com/jackc/pglogrepl` | Replication protocol, `pgoutput` decoding |
 | `github.com/jackc/pgx/v5` | Startup checks, `pgconn` for replication |
+| `github.com/pelletier/go-toml/v2` | Configuration file |
 | `github.com/prometheus/client_golang` | Metrics |
 | `github.com/rs/zerolog` | JSON logging |
 | `go.uber.org/automaxprocs` | `GOMAXPROCS` from the container CPU quota |
@@ -70,7 +72,8 @@ make deps-check                                 # one-way internal/ import graph
 
 ## Conventions
 
-- Configuration lives in `internal/app/env.go` (`envVars`, `LoadFromEnv`);
+- Configuration lives in `internal/app/env.go` (`envVars`, `LoadFromEnv`) and
+  `internal/app/file.go` (the same settings from a file);
   fixed limits are the `Defaults()` of each package.
 - Dependencies are passed explicitly (`Config` + `Deps` structs, hand-wired
   in `internal/app/initialize.go`).
