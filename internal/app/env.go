@@ -67,9 +67,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 			// Checking the rest would report everything the file sets as missing.
 			return nil, fmt.Errorf("config: %w", errors.Join(append(errs, err)...))
 		}
-		if err := file.fillEnv(env); err != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, file.fillEnv(env)...)
 	}
 
 	cfg := &AppConfig{

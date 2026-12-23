@@ -21,7 +21,7 @@ const databaseURL = "WALERA_DATABASE_URL=postgres://walera:s3cret@db:5432/app"
 
 // The file and the variables must give the same configuration, key by key.
 func TestConfigFile_AllKeysMatchVariables(t *testing.T) {
-	fromFile, err := LoadFromEnv([]string{databaseURL, "WALERA_CONFIG=" + writeConfig(t, `
+	path := writeConfig(t, `
 auth_url = "http://auth:8000"
 addr = "127.0.0.1:9000"
 publication = "Pub_X"
@@ -34,7 +34,18 @@ auth_allow_plaintext = true
 max_connections = 200
 max_streams_per_user = 7
 log_level = "debug"
-`)})
+`)
+	file, err := readFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key missing here would not be compared below.
+	for field, value := range reflect.ValueOf(*file).Fields() {
+		if value.IsZero() {
+			t.Errorf("the test does not set %s", field.Name)
+		}
+	}
+	fromFile, err := LoadFromEnv([]string{databaseURL, "WALERA_CONFIG=" + path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,9 +116,12 @@ func TestConfigFile_Errors(t *testing.T) {
 		"unknown section":   {"[auth]\nurl = '" + secret + "'", `key "auth`},
 		"database url":      {"database_url = 'postgres://u:" + secret + "@db/app'", `line 1, key "database_url": holds a password`},
 		"repeated key":      {"auth_ttl = '1m'\nauth_ttl = '" + secret + "'", `line 2, key "auth_ttl"`},
-		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections"`},
-		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables"`},
-		"no quotes":         {"auth_url = " + secret, `line 1`},
+		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections": cannot decode TOML string`},
+		"huge number":       {"max_connections = 1e98765", `line 1, key "max_connections": unable to parse float`},
+		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables": cannot decode TOML string`},
+		"number in a list":  {"tables = ['" + secret + "', 98765]", `line 1, key "tables": cannot decode TOML integer`},
+		"no quotes":         {"auth_url = " + secret, `line 1: unexpected character at start of value`},
+		"text after value":  {"auth_url = 'https://a'" + secret, `line 1: expected newline`},
 		"open string":       {"auth_url = \"" + secret, `line 1`},
 		"bad duration":      {"auth_ttl = '" + secret + "'", `WALERA_AUTH_TTL must be`},
 		"zero limit":        {"max_connections = 0", `WALERA_MAX_CONNECTIONS must be a positive integer`},
@@ -118,18 +132,12 @@ func TestConfigFile_Errors(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v; want %q", err, tc.want)
 			}
-			if strings.Contains(err.Error(), secret) {
-				t.Errorf("the value is in the error: %v", err)
+			for _, leak := range []string{secret, "98765", "fileConfig", "U+"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("%q is in the error: %v", leak, err)
+				}
 			}
 		})
-	}
-}
-
-// go-toml passes on the error of strconv, which quotes the number.
-func TestConfigFile_HugeNumberIsNotInTheError(t *testing.T) {
-	_, err := readFile(writeConfig(t, "max_connections = 1e98765"))
-	if err == nil || !strings.Contains(err.Error(), `line 1, key "max_connections"`) || strings.Contains(err.Error(), "98765") {
-		t.Errorf("err = %v; want the line and the key without the value", err)
 	}
 }
 
