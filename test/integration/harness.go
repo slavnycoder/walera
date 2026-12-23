@@ -36,6 +36,7 @@ type SpawnBinaryOption func(*spawnConfig)
 type spawnConfig struct {
 	withoutPlaintextEnv bool
 	globalConcurrent    int
+	maxStreamsPerUser   int
 	forwardedCookies    []string
 	forwardedHeaders    []string
 	bootstrapAutoTables []string
@@ -49,6 +50,11 @@ func WithoutPlaintextAllow() SpawnBinaryOption {
 // path is reachable with a handful of held connections.
 func WithGlobalConcurrent(n int) SpawnBinaryOption {
 	return func(c *spawnConfig) { c.globalConcurrent = n }
+}
+
+// WithMaxStreamsPerUser sets WALERA_MAX_STREAMS_PER_USER.
+func WithMaxStreamsPerUser(n int) SpawnBinaryOption {
+	return func(c *spawnConfig) { c.maxStreamsPerUser = n }
 }
 
 // WithForwardedCookies sets WALERA_AUTH_FORWARD_COOKIES so the named client
@@ -167,6 +173,9 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 		"WALERA_AUTH_TTL=1s",
 		"WALERA_MAX_CONNECTIONS=" + strconv.Itoa(sc.globalConcurrent),
 		"WALERA_LOG_LEVEL=debug",
+	}
+	if sc.maxStreamsPerUser > 0 {
+		env = append(env, "WALERA_MAX_STREAMS_PER_USER="+strconv.Itoa(sc.maxStreamsPerUser))
 	}
 	if !sc.withoutPlaintextEnv {
 		env = append(env, "WALERA_AUTH_ALLOW_PLAINTEXT=1")

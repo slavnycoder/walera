@@ -21,6 +21,7 @@ func TestLoadFromEnv_Defaults(t *testing.T) {
 	}
 	if cfg.HTTP.Addr != ":8080" || string(cfg.WAL.PublicationName) != "walera_pub" ||
 		cfg.Auth.DefaultTTLSeconds != 60 || cfg.Limits.GlobalConcurrent != 50000 ||
+		cfg.Limits.PerUserConcurrentMax != 100 ||
 		cfg.Log.Level != "info" || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
@@ -37,6 +38,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=X-Api-Key",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=1",
 		"WALERA_MAX_CONNECTIONS=200",
+		"WALERA_MAX_STREAMS_PER_USER=7",
 		"WALERA_LOG_LEVEL=debug",
 	)
 	env[1] = "WALERA_AUTH_URL=http://auth:8000"
@@ -49,7 +51,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		strings.Join(cfg.HTTP.CORSOrigins, ",") != "https://app.example" ||
 		cfg.Auth.DefaultTTLSeconds != 90 || cfg.Auth.ForwardedCookies[0] != "session" ||
 		cfg.Auth.ForwardedHeaders[0] != "X-Api-Key" || !cfg.Auth.AllowPlaintext ||
-		cfg.Limits.GlobalConcurrent != 200 || cfg.Log.Level != "debug" {
+		cfg.Limits.GlobalConcurrent != 200 || cfg.Limits.PerUserConcurrentMax != 7 || cfg.Log.Level != "debug" {
 		t.Fatalf("parsed wrong: %+v", cfg)
 	}
 }
@@ -131,6 +133,9 @@ func TestLoadFromEnv_InvalidValues(t *testing.T) {
 		"WALERA_AUTH_TTL=soon",
 		"WALERA_MAX_CONNECTIONS=0",
 		"WALERA_MAX_CONNECTIONS=many",
+		"WALERA_MAX_STREAMS_PER_USER=0",
+		"WALERA_MAX_STREAMS_PER_USER=-5",
+		"WALERA_MAX_STREAMS_PER_USER=many",
 		"WALERA_LOG_LEVEL=loud",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=yes",
 		"WALERA_TABLES=no_schema",
@@ -139,8 +144,13 @@ func TestLoadFromEnv_InvalidValues(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=Origin",
 	} {
 		t.Run(kv, func(t *testing.T) {
-			if _, err := LoadFromEnv(append(baseEnv(), kv)); err == nil {
+			_, err := LoadFromEnv(append(baseEnv(), kv))
+			if err == nil {
 				t.Fatalf("%s: err = nil; want validation error", kv)
+			}
+			if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "WALERA_MAX_") &&
+				(!strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "many") || strings.Contains(err.Error(), "-5")) {
+				t.Errorf("err = %q; want %s named without its value", err, name)
 			}
 		})
 	}

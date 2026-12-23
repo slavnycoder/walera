@@ -73,8 +73,8 @@ func Test13SecHandshakeAdmission(t *testing.T) {
 	// stream frees the slot so a new one is admitted (no permanent lockout).
 	t.Run("PerUser_429_AndRelease", func(t *testing.T) {
 		t.Parallel()
-		const perUser = 10 // limits.Defaults().PerUserConcurrentMax
-		h := NewHarness(t)
+		const perUser = 3
+		h := NewHarness(t, WithMaxStreamsPerUser(perUser))
 		h.Auth.SetMap("test-token", "test-user", []string{"users"},
 			map[string][]string{"users": {"id"}})
 		if err := h.Auth.SetTTL("test-token", 60); err != nil {

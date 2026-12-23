@@ -11,12 +11,13 @@ type Config struct {
 	PerUserConcurrentMax int
 }
 
-// Defaults are Walera's admission limits; only GlobalConcurrent is
-// configurable (WALERA_MAX_CONNECTIONS).
+// Defaults are Walera's admission limits, each per instance. GlobalConcurrent
+// (WALERA_MAX_CONNECTIONS) and PerUserConcurrentMax (WALERA_MAX_STREAMS_PER_USER)
+// are configurable.
 func Defaults() Config {
 	return Config{
 		GlobalConcurrent:     50000,
-		PerUserConcurrentMax: 10,
+		PerUserConcurrentMax: 100,
 	}
 }
 
@@ -26,7 +27,7 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("WALERA_MAX_CONNECTIONS must be > 0"))
 	}
 	if c.PerUserConcurrentMax <= 0 {
-		errs = append(errs, errors.New("limits: per-user connection limit must be > 0"))
+		errs = append(errs, errors.New("WALERA_MAX_STREAMS_PER_USER must be > 0"))
 	}
 
 	if len(errs) > 0 {
