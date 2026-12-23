@@ -5,6 +5,7 @@ package integration
 import (
 	"bytes"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -260,13 +262,22 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 	return nil
 }
 
+// Below the range from which the kernel picks ports for outgoing connections: a
+// port from there could be taken before Walera listens on it. The random start
+// separates test processes that run at the same time.
+var nextPort atomic.Uint32
+
+func init() { nextPort.Store(20000 + rand.Uint32N(10000)) } //nolint:gosec // a port number is not a secret
+
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("freePort: listen: %v", err)
+	for range 100 {
+		port := strconv.Itoa(int(nextPort.Add(1)))
+		if l, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
+			_ = l.Close()
+			return port
+		}
 	}
-	addr := l.Addr().(*net.TCPAddr)
-	_ = l.Close()
-	return strconv.Itoa(addr.Port)
+	t.Fatal("no free port")
+	return ""
 }
