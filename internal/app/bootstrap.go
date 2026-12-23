@@ -153,6 +153,13 @@ func errSchemaPublication(name string) error {
 	)
 }
 
+// createdMeanwhile reports whether CREATE PUBLICATION failed because another
+// session created it first: it existed already, or was committed while ours waited.
+func createdMeanwhile(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "42710" || pgErr.Code == "23505")
+}
+
 // bootstrapPublication verifies an existing publication or, when it is
 // missing and WALERA_TABLES lists tables, creates it FOR TABLE. Publications
 // that stream more than a table list are refused.
@@ -172,11 +179,18 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 			"CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete')",
 			cfg.PublicationName, strings.Join(cfg.Tables, ", "),
 		)
-		if _, err := conn.Exec(ctx, ddl); err != nil {
+		_, err := conn.Exec(ctx, ddl)
+		if err == nil {
+			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
+			return nil
+		}
+		if !createdMeanwhile(err) {
 			return fmt.Errorf("failed to create publication %q: %w", cfg.PublicationName, err)
 		}
-		logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
-		return nil
+		logger.Info().Str("publication", cfg.PublicationName).Msg("publication was just created by another instance; checking it")
+		if _, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
+			return err
+		}
 	}
 	if allTables {
 		return errAllTablesPublication(cfg.PublicationName)

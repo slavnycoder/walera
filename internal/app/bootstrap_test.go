@@ -267,6 +267,36 @@ func TestBootstrapPublication_RejectsWideningPublications(t *testing.T) {
 	}
 }
 
+// Instances started together on a new database race to create it.
+func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		create error
+		after  []fakeRow
+		want   string // "" for success
+	}{
+		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}}}, ""},
+		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}}}, ""},
+		{"too wide", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{true}}}, "FOR ALL TABLES"},
+		{"other error", &pgconn.PgError{Code: "42501"}, nil, "failed to create publication"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &fakeBootstrapDB{
+				rowResults: append([]fakeRow{{err: pgx.ErrNoRows}}, tc.after...),
+				queryRows:  []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}}},
+				execErrs:   []error{tc.create},
+			}
+			err := bootstrapPublication(context.Background(), db, bootstrapConfig{PublicationName: "pub", Tables: []string{"public.a"}}, zerolog.Nop())
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("err = %v; want %q", err, tc.want)
+			}
+			if len(db.execSQL) != 1 || len(db.rowResults) != 0 {
+				t.Errorf("exec = %q, %d answers unused; want one CREATE and a full check", db.execSQL, len(db.rowResults))
+			}
+		})
+	}
+}
+
 // PG 14 has no pg_publication_namespace; the check must skip, not query it.
 func TestPublicationHasSchemas_PG14Skips(t *testing.T) {
 	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{140010}}}}
