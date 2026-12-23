@@ -4,8 +4,6 @@ import (
 	"context"
 	"os"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Run serves until ctx is done (nil) or a part of the service fails (its error).
@@ -51,15 +49,6 @@ func (a *App) Shutdown() {
 	}
 
 	for range a.TxCh { // wait for the reader: it closes its connection, then the channel
-	}
-
-	if a.AdminConn != nil {
-		if err := (*pgx.Conn)(a.AdminConn).Close(context.Background()); err != nil {
-			a.Logger.Warn().
-				Err(err).
-				Str("step", "admin_conn_close").
-				Msg("admin conn close error")
-		}
 	}
 
 	a.Logger.Info().

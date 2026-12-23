@@ -2,15 +2,20 @@ package app
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
-
-	"github.com/walera/walera/internal/walconn"
 )
 
-func PrepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger, adminConn walconn.AdminConn) error {
-	conn := (*pgx.Conn)(adminConn)
+// PrepareDatabase checks PostgreSQL and creates a missing publication, over a
+// connection of its own that nothing needs afterwards.
+func PrepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger) error {
+	conn, err := pgx.Connect(ctx, cfg.WAL.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("connect to PostgreSQL: %w", err)
+	}
+	defer conn.Close(context.Background()) //nolint:errcheck
 	return prepareDatabase(ctx, cfg, logger, conn)
 }
 

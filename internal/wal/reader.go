@@ -183,7 +183,7 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	defer r.connected.Store(false)
 
-	pgConn, err := pgconn.Connect(ctx, string(r.cfg.ReplicationDSN))
+	pgConn, err := pgconn.Connect(ctx, r.cfg.ReplicationDSN)
 	if err != nil {
 		return fmt.Errorf("wal: replication connect: %w", err)
 	}

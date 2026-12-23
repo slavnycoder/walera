@@ -55,7 +55,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	t.Parallel()
 
 	t.Run("PublicationReuse", func(t *testing.T) {
-
+		t.Parallel()
 		h := NewHarness(t)
 		h.Auth.SetMap(
 			"test-token", "test-user",
@@ -88,7 +88,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("PublicationMissing", func(t *testing.T) {
-
+		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		auth.SetMap(
@@ -131,7 +131,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("SlotCreate", func(t *testing.T) {
-
+		t.Parallel()
 		h := NewHarness(t)
 		h.Auth.SetMap(
 			"test-token", "test-user",
@@ -151,7 +151,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("SlotAlreadyExists", func(t *testing.T) {
-
+		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		auth.SetMap(
@@ -185,7 +185,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("TemporarySlotLifecycle", func(t *testing.T) {
-
+		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		auth.SetMap(

@@ -11,7 +11,6 @@ import (
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 func TestApp_MetricsRegistrySingleton(t *testing.T) {
@@ -20,13 +19,7 @@ func TestApp_MetricsRegistrySingleton(t *testing.T) {
 	cfg := newSingletonTestConfig(t)
 	logger := zerolog.Nop()
 
-	var adminConn walconn.AdminConn
-
-	a, cleanup, err := InitializeApp(*cfg, logger, adminConn)
-	if err != nil {
-		t.Fatalf("InitializeApp: %v", err)
-	}
-	defer cleanup()
+	a := InitializeApp(*cfg, logger)
 
 	want := a.Metrics
 	if want == nil {

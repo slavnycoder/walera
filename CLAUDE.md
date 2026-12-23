@@ -41,7 +41,7 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 | Module | Use |
 | --- | --- |
 | `github.com/jackc/pglogrepl` | Replication protocol, `pgoutput` decoding |
-| `github.com/jackc/pgx/v5` | Admin connection, `pgconn` for replication |
+| `github.com/jackc/pgx/v5` | Startup checks, `pgconn` for replication |
 | `github.com/prometheus/client_golang` | Metrics |
 | `github.com/rs/zerolog` | JSON logging |
 | `go.uber.org/automaxprocs` | `GOMAXPROCS` from the container CPU quota |

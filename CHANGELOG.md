@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New streams get `503` while Walera has no replication slot: at startup and while the
   connection to PostgreSQL is lost. They used to get a snapshot and no changes until
   the slot existed, and were closed then.
+- The ordinary PostgreSQL connection is closed after the startup checks. It used to
+  stay open, unused.
 - The replication slot is named `walera_<hostname>_<random>` instead of
   `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
   longer names it.

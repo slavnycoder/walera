@@ -10,7 +10,20 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
+
+func queryRow(pg *PG, sql string, dest ...any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, pg.DSN)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx) //nolint:errcheck
+	return conn.QueryRow(ctx, sql).Scan(dest...)
+}
 
 // Supervisors restart on a non-zero exit code.
 func Test26ExitCode(t *testing.T) {
@@ -36,6 +49,13 @@ func Test26ExitCode(t *testing.T) {
 
 	bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
 	bin.WaitForReplication(t, 15*time.Second)
+	var ordinary int
+	if err := queryRow(pg, "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()", &ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if ordinary != 0 {
+		t.Errorf("%d ordinary connections stay open after the startup checks, want 0", ordinary)
+	}
 	if err := bin.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

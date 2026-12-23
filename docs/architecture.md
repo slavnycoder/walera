@@ -132,9 +132,8 @@ every long-running goroutine shares, so the WAL reader and the router's
 ingest loop stop at once; the replication connection closes and the slot is
 dropped. Meanwhile the router marks every subscriber `shutdown` (later
 arrivals too), and each stream loop writes `event: shutdown` and returns; the
-HTTP server stops accepting connections and waits for them. Then the admin
-connection closes. A 10 s timer forces exit if anything hangs, and so does a
-second signal.
+HTTP server stops accepting connections and waits for them. A 10 s timer
+forces exit if anything hangs, and so does a second signal.
 
 ## Security decisions
 
@@ -162,7 +161,6 @@ second signal.
 | `cmd/cdc-sse` | Entry point, `--healthcheck`, `--dev-log`. |
 | `internal/app` | Environment configuration, PostgreSQL startup checks, wiring, shutdown. |
 | `internal/wal` | Replication reader, `pgoutput` decoding, value mapping. |
-| `internal/walconn` | Admin connection and DSN types. |
 | `internal/router` | Subscriber index, per-transaction routing and filtering. |
 | `internal/sse` | HTTP handlers, handshake, stream loop, frame encoding, CORS. |
 | `internal/auth` | Auth backend client, whitelist, refresh loop. |

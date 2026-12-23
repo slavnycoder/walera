@@ -7,13 +7,11 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
 	"go.uber.org/automaxprocs/maxprocs"
 
 	"github.com/walera/walera/internal/app"
-	"github.com/walera/walera/internal/walconn"
 )
 
 // version is set at build time with -ldflags "-X main.version=<tag>".
@@ -55,23 +53,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	adminConn, err := walconn.NewAdminConn(ctx, cfg.WAL.PostgresDSN)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("failed to connect to PostgreSQL (admin connection)")
-	}
-
-	if err := app.PrepareDatabase(ctx, cfg, logger, adminConn); err != nil {
-		closeAdminConnOnErr(logger, adminConn, "PrepareDatabase failure")
+	if err := app.PrepareDatabase(ctx, cfg, logger); err != nil {
 		logger.Fatal().Err(err).Msg("failed to prepare PostgreSQL")
 	}
-
-	a, cleanup, err := app.InitializeApp(*cfg, logger, adminConn)
-	if err != nil {
-
-		closeAdminConnOnErr(logger, adminConn, "InitializeApp failure")
-		logger.Fatal().Err(err).Msg("failed to initialize application")
-	}
-	defer cleanup()
+	a := app.InitializeApp(*cfg, logger)
 
 	runErr := a.Run(ctx)
 	stop() // a second signal kills the process instead of waiting for Shutdown
@@ -83,12 +68,5 @@ func main() {
 	a.Shutdown()
 	if runErr != nil {
 		os.Exit(1) // supervisors restart on failure
-	}
-}
-
-func closeAdminConnOnErr(logger zerolog.Logger, c walconn.AdminConn, where string) {
-	if cerr := (*pgx.Conn)(c).Close(context.Background()); cerr != nil {
-		logger.Warn().Err(cerr).Str("where", where).
-			Msg("failed to close admin conn during startup error cleanup")
 	}
 }

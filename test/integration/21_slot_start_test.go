@@ -12,7 +12,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 // Test21CommitAtSlotStart: slot creation waits for the running transactions
@@ -72,7 +71,7 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 	var slotStart pglogrepl.LSN
 	last := make(chan pgx.Tx, 1)
 	cfg := wal.Defaults()
-	cfg.ReplicationDSN = walconn.ReplicationDSN(pg.ReplicationDSN())
+	cfg.ReplicationDSN = pg.ReplicationDSN()
 	cfg.PublicationName = "cdc_sse_streamer"
 	var reader *wal.Reader
 	reader, txCh := wal.New(cfg, wal.Deps{

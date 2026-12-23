@@ -13,7 +13,6 @@ import (
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 type authWiring struct {
@@ -33,7 +32,7 @@ type httpWiring struct {
 	MainServer   *http.Server
 }
 
-func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.AdminConn) (*App, func(), error) {
+func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	registry := metrics.New()
 	aw := wireAuth(cfg, logger, registry)
 	encoder := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
@@ -50,7 +49,6 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.Admin
 		Config:       &cfg,
 		Logger:       logger,
 		Metrics:      registry,
-		AdminConn:    adminConn,
 		WalReader:    walReader,
 		TxCh:         txCh,
 		AuthClient:   aw.AuthClient,
@@ -62,7 +60,7 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.Admin
 		HTTPServer:   hw.MainServer,
 	}
 	a.runs = []func(context.Context) error{a.WalReader.Run, a.ingest, a.serveHTTP}
-	return a, func() {}, nil
+	return a
 }
 
 func wireCore(cfg AppConfig, logger zerolog.Logger, bc *router.Broadcaster) (*wal.Reader, <-chan wal.Tx) {

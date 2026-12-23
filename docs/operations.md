@@ -65,8 +65,7 @@ Keep in mind:
 - **PostgreSQL.** Every instance takes one replication slot and one WAL sender;
   [leave spare ones](postgres.md#server-settings) for a rolling update. An instance
   without a slot answers `503` on `/readyz` and keeps trying; the others are not
-  affected. Every instance also keeps one ordinary connection open, which counts
-  against `max_connections`.
+  affected.
 - **Restarts of PostgreSQL.** After a restart or a failover the clients of all
   instances reconnect at about the same time: more instances do not soften that load
   on the auth backend.
@@ -173,10 +172,10 @@ On `SIGTERM` or `SIGINT`, at the same time:
   unless it is in the middle of a large frame, and closes; streams still
   opening get `503`. Clients reconnect elsewhere or later.
 
-Finally the admin connection to PostgreSQL is closed. This normally takes well under a second,
-and the exit status is 0. If it is not done after 10 s, or if Walera stopped because of an
-error, such as a busy `WALERA_ADDR`, the status is 1. A second signal kills Walera at once.
-Give the container at least 10 s to stop (the `docker stop` default).
+This normally takes well under a second, and the exit status is 0. If it is not done
+after 10 s, or if Walera stopped because of an error, such as a busy `WALERA_ADDR`, the
+status is 1. A second signal kills Walera at once. Give the container at least 10 s to
+stop (the `docker stop` default).
 
 ## Fixed limits
 

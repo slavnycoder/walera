@@ -13,7 +13,6 @@ import (
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 type App struct {
@@ -22,8 +21,6 @@ type App struct {
 	Logger zerolog.Logger
 
 	Metrics *metrics.Registry
-
-	AdminConn walconn.AdminConn
 
 	WalReader *wal.Reader
 
