@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	mathrand "math/rand/v2"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -186,8 +188,16 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	defer r.connected.Store(false)
 
-	connStr := string(r.cfg.ReplicationDSN)
-	pgConn, err := pgconn.Connect(ctx, connStr)
+	connCfg, err := pgconn.ParseConfig(string(r.cfg.ReplicationDSN))
+	if err != nil {
+		return fmt.Errorf("wal: replication DSN: %w", err)
+	}
+	maps.DeleteFunc(connCfg.RuntimeParams, func(name, _ string) bool {
+		_, ours := sessionParams[strings.ToLower(name)]
+		return ours
+	})
+	maps.Copy(connCfg.RuntimeParams, sessionParams)
+	pgConn, err := pgconn.ConnectConfig(ctx, connCfg)
 	if err != nil {
 		return fmt.Errorf("wal: replication connect: %w", err)
 	}
@@ -218,7 +228,7 @@ func (r *Reader) standbyEvery() time.Duration {
 // concurrent use, and a receive deadline firing breaks any in-flight write.
 func (r *Reader) runLoop(ctx context.Context) error {
 
-	txBld := newTxBuilderWithConfig(r.cfg)
+	txBld := newTxBuilder()
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
 	relCache := newRelationCache()
 	nextStandby := time.Now().Add(r.standbyEvery())

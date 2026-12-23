@@ -56,12 +56,11 @@ func newSingletonTestConfig(t *testing.T) *AppConfig {
 			H2CEnabled:      false,
 		},
 		WAL: wal.Config{
-			PostgresDSN:             "postgres://a:b@127.0.0.1:1/db",
-			ReplicationDSN:          "postgres://r:b@127.0.0.1:1/db?replication=database",
-			PublicationName:         "walera_pub",
-			SlotNamePrefix:          "walera",
-			SlotHeadroomMin:         1,
-			NaiveTimestampAssumeUTC: true,
+			PostgresDSN:     "postgres://a:b@127.0.0.1:1/db",
+			ReplicationDSN:  "postgres://r:b@127.0.0.1:1/db?replication=database",
+			PublicationName: "walera_pub",
+			SlotNamePrefix:  "walera",
+			SlotHeadroomMin: 1,
 		},
 		Router: router.Config{
 			HeartbeatInterval: 30 * time.Second,

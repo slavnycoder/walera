@@ -14,10 +14,9 @@ import (
 // by itself while a logical slot exists.
 func Test24DefaultWALLevel(t *testing.T) {
 	t.Parallel()
+	pg := NewPG(t, "-c", "wal_level=replica")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-
-	pg := NewPG(t, "-c", "wal_level=replica")
 	conn, err := pgx.Connect(ctx, pg.DSN)
 	if err != nil {
 		t.Fatal(err)

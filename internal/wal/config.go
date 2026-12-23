@@ -36,8 +36,6 @@ type Config struct {
 
 	SlotHeadroomMin int
 
-	NaiveTimestampAssumeUTC bool
-
 	Reconnect ReconnectConfig
 }
 
@@ -49,11 +47,10 @@ type ReconnectConfig struct {
 // configurable; the DSNs come from WALERA_DATABASE_URL.
 func Defaults() Config {
 	return Config{
-		PublicationName:         "walera_pub",
-		SlotNamePrefix:          "walera",
-		SlotHeadroomMin:         2,
-		NaiveTimestampAssumeUTC: true,
-		Reconnect:               ReconnectConfig{ResetAfterSuccessDuration: 60 * time.Second},
+		PublicationName: "walera_pub",
+		SlotNamePrefix:  "walera",
+		SlotHeadroomMin: 2,
+		Reconnect:       ReconnectConfig{ResetAfterSuccessDuration: 60 * time.Second},
 	}
 }
 

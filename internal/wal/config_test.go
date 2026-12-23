@@ -22,9 +22,6 @@ func TestDefaults(t *testing.T) {
 	if cfg.SlotHeadroomMin != 2 {
 		t.Errorf("SlotHeadroomMin = %d; want 2", cfg.SlotHeadroomMin)
 	}
-	if !cfg.NaiveTimestampAssumeUTC {
-		t.Error("NaiveTimestampAssumeUTC should default to true")
-	}
 	if cfg.Reconnect.ResetAfterSuccessDuration != 60*time.Second {
 		t.Errorf("ResetAfterSuccessDuration = %s; want 60s", cfg.Reconnect.ResetAfterSuccessDuration)
 	}
