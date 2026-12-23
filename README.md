@@ -257,8 +257,9 @@ order's subscribers.
    usual. To move a child between roots, touch both in one transaction: both
    rows' clients then get a fresh snapshot.
 2. **Touch the root with its children.** A change to a child row reaches the
-   root's subscribers only if the same transaction also changes the root row
-   (an `updated_at` trigger on the child table does this).
+   root's subscribers only if the same transaction also changes the root row.
+   An `updated_at` trigger on the child table does this; it must cover inserts,
+   updates and deletes ([example](docs/django.md#trigger-and-publication)).
 3. **Do not mix children of different roots.** Walera does not follow
    foreign keys: in a transaction that touches `orders` 42 and a line item of
    order 99, the line item reaches order 42's subscribers. Split such
@@ -271,7 +272,8 @@ Walera never decides access itself. On every subscription, and again every
 with the client's credentials and the channel (`items:1`). Your backend
 answers with the user ID and, per table, the columns that user may see.
 Anything else — a denial, an error, a timeout — closes or refuses the
-stream. Contract and example backend: [docs/auth.md](docs/auth.md).
+stream. Contract and example backend: [docs/auth.md](docs/auth.md). For a Django
+project, with triggers, writes and a test: [docs/django.md](docs/django.md).
 
 Table streams (`/all`) reveal every primary key that changes; grant them
 only for publicly enumerable tables.

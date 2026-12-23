@@ -15,7 +15,7 @@ It fails closed — no grant, no data — and re-checks permissions on live
 streams every TTL.
 
 User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
-`docs/operations.md`, `docs/architecture.md`,
+`docs/operations.md`, `docs/architecture.md`, `docs/django.md`,
 `clients/js/client/README.md`, `clients/js/tanstack-db/README.md`. Keep them
 in sync with the code; user-visible changes also go into `CHANGELOG.md` under
 `## [Unreleased]`, those of a JavaScript package into its own.
