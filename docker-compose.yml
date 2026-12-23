@@ -19,7 +19,6 @@ services:
       POSTGRES_USER: walera
       POSTGRES_PASSWORD: walera
       POSTGRES_DB: walera
-    command: ["postgres", "-c", "wal_level=logical"]
     configs:
       - source: demo-schema
         target: /docker-entrypoint-initdb.d/demo.sql

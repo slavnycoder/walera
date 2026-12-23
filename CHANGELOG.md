@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-23
+
 ### Added
 
 - `WALERA_MAX_STREAMS_PER_USER`: streams per `user_id`, 100 by default. It was
