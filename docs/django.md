@@ -264,6 +264,43 @@ The ids are text here, `"42"`. More, React included:
 [`@walera/client`](../clients/js/client/README.md) and
 [`@walera/tanstack-db`](../clients/js/tanstack-db/README.md).
 
+## Counts, sums and other computed values
+
+Walera streams rows, not the results of queries. An `annotate(Count(…))`, a `Sum`, a
+`@property` or a column joined from elsewhere is not in the row, so put into the snapshot
+it would stay as it was when the page opened. There are two ways to keep it live.
+
+**The page has all the rows: compute it in the browser.** The order page above has every
+item, so there is nothing to store:
+
+```ts
+const { order_items } = order.getSnapshot().tables;
+const total = [...order_items.values()].reduce((sum, item) => sum + item.price, 0);
+```
+
+**It does not: store the value in the parent row.** Take a list of orders with their
+totals, or a page that gets only the last 50 items. Give `Order` a column, here
+`total = models.DecimalField(max_digits=12, decimal_places=2, default=0)`, add it to
+`COLUMNS`, and compute it again in every transaction that changes the items:
+
+```python
+with transaction.atomic():
+    order = Order.objects.select_for_update().get(pk=order_id)  # first, see below
+    order.item_set.create(title="Milk", price="1.20")  # or an update, or a delete
+    order.total = order.item_set.aggregate(total=Sum("price", default=0))["total"]
+    order.save(update_fields=["total", "updated_at"])
+```
+
+- This keeps [the rule](#the-rule-your-writes-must-follow) as well: the order is saved,
+  and the item and the new total arrive in one frame.
+- Lock the order before you write. Otherwise two transactions at the same time do not see
+  each other's items, and the later one stores a wrong total.
+- Fill the column for the existing orders in the migration that adds it.
+- The [trigger](#a-trigger-instead) below saves the order but does not compute the total.
+- A page with many orders needs a root of its own, say the customer they belong to: save
+  that row in the same transaction too. `orders/all` has no filter by user, so it is only
+  for orders that everyone may see.
+
 ## Test
 
 A forgotten order fails silently, so let a test notice. PostgreSQL keeps in `xmin` which
