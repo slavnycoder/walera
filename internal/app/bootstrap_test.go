@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -281,10 +280,10 @@ func TestPublicationHasSchemas_PG14Skips(t *testing.T) {
 
 func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{10}}, {values: []any{3}}}}, 2, "slot", zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {values: []any{3}}}}, 2, "slot", zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 2, "slot", zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {err: errors.New("boom")}}}, 2, "slot", zerolog.Nop())
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{10}}, {values: []any{3}}}}, 2, zerolog.Nop())
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {values: []any{3}}}}, 2, zerolog.Nop())
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 2, zerolog.Nop())
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {err: errors.New("boom")}}}, 2, zerolog.Nop())
 }
 
 func TestBootstrapVerifyTablesUnit(t *testing.T) {
@@ -294,26 +293,6 @@ func TestBootstrapVerifyTablesUnit(t *testing.T) {
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryErrs: []error{errors.New("boom")}}, "pub", []string{"public.a"}, zerolog.Nop())
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, scanErr: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, err: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
-}
-
-func TestPrepareDatabase_SlotNameUsesHostnameFn(t *testing.T) {
-	cfg := newSingletonTestConfig(t)
-	cfg.WAL.PublicationName = "pub"
-	cfg.WAL.SlotHeadroomMin = 2
-	db := &fakeBootstrapDB{rowResults: []fakeRow{
-		{values: []any{"logical"}}, {values: []any{"2"}}, {values: []any{"2"}},
-		{values: []any{"repl", true, false}},
-		{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}},
-		{values: []any{10}}, {values: []any{10}}, // no headroom: the warning names the slot
-	}}
-	var buf bytes.Buffer
-	if err := prepareDatabase(context.Background(), cfg, zerolog.New(&buf), db,
-		func() (string, error) { return "Pod-7", nil }, func() int { return 42 }); err != nil {
-		t.Fatalf("prepareDatabase: %v", err)
-	}
-	if !strings.Contains(buf.String(), `"slot":"walera_pod_7_42"`) {
-		t.Fatalf("log = %s; want slot named from hostnameFn", buf.String())
-	}
 }
 
 func TestPrepareDatabaseUnit(t *testing.T) {
@@ -334,12 +313,12 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 		{values: []any{10}},
 		{values: []any{2}},
 	}}
-	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), db, func() (string, error) { return "Host.Name", nil }, func() int { return 123 }); err != nil {
+	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), db); err != nil {
 		t.Fatalf("prepareDatabase ok: %v", err)
 	}
 
 	fail := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{"replica"}}}}
-	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), fail, func() (string, error) { return "", errors.New("host") }, func() int { return 123 }); err == nil {
+	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), fail); err == nil {
 		t.Fatal("prepareDatabase prereq error = nil")
 	}
 }

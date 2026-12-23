@@ -22,7 +22,7 @@ func bootstrapSlot(
 	if hostErr != nil {
 		hostname = "unknown"
 	}
-	typedSlotName := cfg.NewSlotName(hostname, os.Getpid())
+	typedSlotName := cfg.NewSlotName(hostname)
 	slotName = string(typedSlotName)
 
 	if _, err = pglogrepl.IdentifySystem(ctx, pgConn); err != nil {

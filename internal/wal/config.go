@@ -1,6 +1,8 @@
 package wal
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -58,7 +60,9 @@ func Defaults() Config {
 	}
 }
 
-func (w Config) NewSlotName(hostname string, pid int) SlotName {
+// NewSlotName differs on every call: instances may share a hostname, and after
+// a lost connection PostgreSQL may keep the old slot for a while.
+func (w Config) NewSlotName(hostname string) SlotName {
 	var b strings.Builder
 	b.Grow(len(hostname))
 	for _, r := range hostname {
@@ -71,7 +75,14 @@ func (w Config) NewSlotName(hostname string, pid int) SlotName {
 			b.WriteByte('_')
 		}
 	}
-	return SlotName(fmt.Sprintf("%s_%s_%d", w.SlotNamePrefix, b.String(), pid))
+	host := b.String() // ASCII only by now
+	var suffix [4]byte
+	_, _ = rand.Read(suffix[:]) // never fails
+	const maxName = 63          // longer names are cut by PostgreSQL, with the suffix
+	if room := maxName - len(w.SlotNamePrefix) - len("__") - hex.EncodedLen(len(suffix)); len(host) > room {
+		host = host[len(host)-room:]
+	}
+	return SlotName(fmt.Sprintf("%s_%s_%x", w.SlotNamePrefix, host, suffix))
 }
 
 // DeriveDSNs splits WALERA_DATABASE_URL into the admin and replication DSNs.

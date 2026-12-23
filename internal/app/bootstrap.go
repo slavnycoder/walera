@@ -203,7 +203,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 	return nil
 }
 
-func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, slotName string, logger zerolog.Logger) {
+func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, logger zerolog.Logger) {
 	var maxSlots, usedSlots int
 	if err := conn.QueryRow(ctx,
 		"SELECT setting::int FROM pg_settings WHERE name = 'max_replication_slots'",
@@ -220,7 +220,6 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, s
 	freeSlots := maxSlots - usedSlots
 	if freeSlots < headroomMin {
 		logger.Warn().
-			Str("slot", slotName).
 			Int("max_replication_slots", maxSlots).
 			Int("used_slots", usedSlots).
 			Int("free_slots", freeSlots).
