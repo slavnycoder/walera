@@ -50,9 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - After an error of the replication stream Walera stopped streaming but kept reporting
-  itself healthy, for example on PostgreSQL 17 and older when the publication was
-  dropped, even if it was created again. Now it reconnects and closes the open streams
-  with `replication_gap`.
+  itself healthy, for example when the publication was dropped, even if it was created
+  again. PostgreSQL 18 and later only warn about a missing publication, and changes were
+  skipped until it was back. Now Walera reconnects in both cases and closes the open
+  streams with `replication_gap`.
 - Slot names were not unique: instances with the same hostname and PID, such as
   containers on the host network, could not run at the same time, and after a lost
   connection an instance could collide with its own old slot while PostgreSQL still

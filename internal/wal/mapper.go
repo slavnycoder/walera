@@ -66,12 +66,14 @@ var arrayElementOID = map[uint32]uint32{
 }
 
 // sessionSettings make pgoutput print values the way mapValue reads them, whatever
-// the database, the role or WALERA_DATABASE_URL sets.
+// the database, the role or WALERA_DATABASE_URL sets. client_min_messages lets
+// runLoop see the warning about a missing publication.
 const sessionSettings = `SET datestyle = 'ISO';
 SET intervalstyle = 'iso_8601';
 SET timezone = 'UTC';
 SET bytea_output = 'hex';
-SET extra_float_digits = 1;`
+SET extra_float_digits = 1;
+SET client_min_messages = 'warning';`
 
 // mapValue's errors are logged, so they never carry the value, nor wrap an
 // error that quotes it.

@@ -239,9 +239,14 @@ func (r *Reader) runLoop(ctx context.Context) error {
 			return fmt.Errorf("wal: ReceiveMessage: %w", err)
 		}
 
-		// The slot is gone after an ERROR, but the connection stays open. Only
-		// PgError.Error may be logged: DETAIL and CONTEXT can quote row data.
-		if e, ok := rawMsg.(*pgproto3.ErrorResponse); ok {
+		// After an ERROR the slot is gone, but the connection stays open.
+		e, _ := rawMsg.(*pgproto3.ErrorResponse)
+		// PostgreSQL 18+ only warns that the publication is missing, and skips changes.
+		if n, ok := rawMsg.(*pgproto3.NoticeResponse); ok && n.SeverityUnlocalized == "WARNING" && n.Code == "55000" {
+			e = (*pgproto3.ErrorResponse)(n)
+		}
+		if e != nil {
+			// Logged: PgError.Error leaves out DETAIL and CONTEXT, which can quote row data.
 			return fmt.Errorf("wal: replication ended: %w", pgconn.ErrorResponseToPgError(e))
 		}
 

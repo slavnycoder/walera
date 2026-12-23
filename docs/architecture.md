@@ -82,8 +82,9 @@ sending those updates while it waits, so PostgreSQL does not hit
 `wal_sender_timeout` and cut the connection. Back-pressure therefore slows
 reading instead of losing the connection.
 
-If the connection fails, the reader reconnects with backoff (1 s up to 30 s)
-and a new temporary slot. Transactions committed in between are not
+If the connection fails, or PostgreSQL reports an error or a missing
+publication on it, the reader reconnects with backoff (1 s up to 30 s) and a new
+temporary slot. Transactions committed in between are not
 replayed, so after creating any slot, including the first, and before
 starting replication it closes every registered subscriber with
 `replication_gap`. Whoever registers later reads a snapshot newer than the

@@ -215,7 +215,7 @@ header values or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
-| `WAL reader: transient error; reconnecting` | warn | Replication connection lost, or PostgreSQL ended the replication with an error. Streams are closed with `replication_gap` once it is back. |
+| `WAL reader: transient error; reconnecting` | warn | Replication connection lost, or PostgreSQL reported an error, for example that the publication is missing. Streams are closed with `replication_gap` once it is back. |
 | `creating replication slot; waiting for open transactions to finish` | info | Nothing is streamed until `replication started`. If that takes long, look for a long write transaction in `pg_stat_activity`. |
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |

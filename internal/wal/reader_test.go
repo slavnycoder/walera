@@ -597,23 +597,39 @@ func TestRunLoopNonCopyData(t *testing.T) {
 	<-ctx.Done()
 }
 
-// PostgreSQL leaves the connection open after such an error, so nothing else
-// would tell that the slot is gone.
-func TestRunLoopErrorResponseEndsTheRun(t *testing.T) {
+// The connection stays open after these messages, so nothing else would tell that
+// changes are being lost.
+func TestRunLoopEndsOnServerError(t *testing.T) {
 	t.Parallel()
-	fc := newFakeConn([]pgproto3.BackendMessage{&pgproto3.ErrorResponse{
-		Severity: "ERROR", Code: "42704", Message: `publication "p" does not exist`, Detail: "row data", Where: "row data",
-	}})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	err := newReaderForTest(fc, zerolog.Nop()).runLoop(ctx)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42704" {
-		t.Fatalf("runLoop = %v; want the server's error", err)
+	notice := func(severity, code string) *pgproto3.NoticeResponse {
+		return &pgproto3.NoticeResponse{SeverityUnlocalized: severity, Code: code, Message: "m", Detail: "row data", Where: "row data"}
 	}
-	if strings.Contains(err.Error(), "row data") { // the error is logged
-		t.Errorf("the error quotes DETAIL or CONTEXT: %v", err)
+	for name, tc := range map[string]struct {
+		msg      pgproto3.BackendMessage
+		wantCode string // empty: ignored
+	}{
+		"error":               {(*pgproto3.ErrorResponse)(notice("ERROR", "42704")), "42704"},
+		"publication skipped": {notice("WARNING", "55000"), "55000"},
+		"other warning":       {notice("WARNING", "01000"), ""},
+		"other severity":      {notice("NOTICE", "55000"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			err := newReaderForTest(newFakeConn([]pgproto3.BackendMessage{tc.msg}), zerolog.Nop()).runLoop(ctx)
+			var pgErr *pgconn.PgError
+			code := ""
+			if errors.As(err, &pgErr) {
+				code = pgErr.Code
+			}
+			if code != tc.wantCode {
+				t.Fatalf("runLoop = %v; want SQLSTATE %q", err, tc.wantCode)
+			}
+			if strings.Contains(err.Error(), "row data") { // the error is logged
+				t.Errorf("the error quotes DETAIL or CONTEXT: %v", err)
+			}
+		})
 	}
 }
 
