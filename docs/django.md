@@ -5,6 +5,46 @@ and writes through your own views. The example is a page with one order and its
 items. It needs Django with PostgreSQL and nothing else; for a larger example see
 [walera-demo](https://github.com/slavnycoder/walera-demo).
 
+## The rule your writes must follow
+
+Walera holds you to a discipline, and it is better to know it before the first line of
+code:
+
+> **Whoever changes an item saves its order in the same transaction.**
+
+```python
+with transaction.atomic():
+    item.save()
+    item.order.save(update_fields=["updated_at"])
+```
+
+The page is subscribed to one row, order 42: its *root*. PostgreSQL reports "row 7 of
+`order_items` changed", and Walera does not follow foreign keys, so it cannot tell whose
+page that is. The order, changed in the same transaction, is the address.
+
+**Walera does not remind you.** Without the second line the item is saved and nothing is
+logged, but the open pages do not show it until they take a new snapshot. If `synced()`
+(below) takes five seconds, look here first. The rule holds for every write, not only for
+views:
+
+| You write | Save as well |
+| --- | --- |
+| `item.save()`, `Item.objects.create(…)` | its order |
+| `item.delete()` | its order, or the deleted item stays on the open pages |
+| `bulk_create`, `QuerySet.update()`, `QuerySet.delete()` | the order, once |
+| an item that moves to another order | both orders; both pages start over with a fresh snapshot |
+| `order.save()` | nothing, the order is the root itself |
+| admin: `Order` with its items as an inline | nothing, the admin saves the order too |
+| admin: `Item` on its own; commands, Celery tasks, `psql` | the order, in the same transaction |
+
+Keep to one order per transaction: when several change at once, their pages close and
+start over ([all three rules](../README.md#writer-side-discipline)).
+
+In return the rest is seamless. A transaction arrives whole, in one frame, so the page
+never shows half of a change; there are no events to publish by hand and no channels to
+name; and the page knows when its own write has come back. A [test](#test) keeps the rule
+for you, and if too many places write, a [trigger](#a-trigger-instead) does.
+
 ## Models
 
 ```python
@@ -34,50 +74,29 @@ class Item(models.Model):
 `db_table` is optional. The browser sees these names in the address of the stream
 and in the data.
 
-## Trigger and publication
+`updated_at` is what the rule writes: `auto_now` gives it a new value on every save.
 
-The page subscribes to one row of `orders`, its root. Walera sends a change of an
-item only if the same transaction also changes the order
-([why](../README.md#writer-side-discipline)). A trigger does this for every writer:
-your views, the admin, `bulk_create`, `psql`.
+## Publication
+
+It tells PostgreSQL which tables Walera may stream:
 
 ```python
 # shop/migrations/0002_live.py
 from django.db import migrations
 
-FORWARD = """
-CREATE FUNCTION touch_order() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    UPDATE orders SET updated_at = now()
-    WHERE id IN (OLD.order_id, NEW.order_id)
-      AND xmin <> pg_current_xact_id()::xid; -- once per transaction is enough
-    RETURN NULL;
-END $$;
-
-CREATE TRIGGER touch_order AFTER INSERT OR UPDATE OR DELETE ON order_items
-    FOR EACH ROW EXECUTE FUNCTION touch_order();
-
-CREATE PUBLICATION walera_pub FOR TABLE orders, order_items
-    WITH (publish = 'insert, update, delete');
-"""
-
-BACKWARD = """
-DROP PUBLICATION walera_pub;
-DROP TRIGGER touch_order ON order_items;
-DROP FUNCTION touch_order;
-"""
-
 
 class Migration(migrations.Migration):
     dependencies = [("shop", "0001_initial")]
-    operations = [migrations.RunSQL(FORWARD, BACKWARD)]
+    operations = [
+        migrations.RunSQL(
+            "CREATE PUBLICATION walera_pub FOR TABLE orders, order_items"
+            " WITH (publish = 'insert, update, delete')",
+            "DROP PUBLICATION walera_pub",
+        )
+    ]
 ```
 
-- Do not leave out `DELETE`: a deleted item would stay on the open pages.
-- `OLD` and `NEW` together cover an item that moves to another order. Both orders
-  change then, so both pages start over with a fresh snapshot.
-- Each further child table needs the trigger too, and a place in the publication:
-  `ALTER PUBLICATION walera_pub ADD TABLE …`.
+- A further child table needs a place in it: `ALTER PUBLICATION walera_pub ADD TABLE …`.
 - The role that runs the migrations must own the tables and have `CREATE` on the
   database.
 
@@ -138,6 +157,8 @@ needs to reach it, so keep it out of your public proxy if you can.
 
 - The rows are read by the same `COLUMNS` that go into the grant. Walera filters
   the changes but not the snapshot: a column too many here reaches the browser.
+- Grant at least one column of `orders` besides `id`. Otherwise Walera leaves the order
+  out, and the items of that transaction with it.
 - Different users may get different columns. If the answer changes while a stream
   is open, the page starts over with a new snapshot within a minute
   (`WALERA_AUTH_TTL`).
@@ -167,8 +188,8 @@ Walera calls Django as `app.internal` here:
 
 ## Writes
 
-A view returns the ID of its transaction, and the page knows when that change has
-come back:
+Here is [the rule](#the-rule-your-writes-must-follow) in a view. It also returns the ID of
+its transaction, so the page knows when the change has come back:
 
 ```python
 # shop/views.py
@@ -188,6 +209,17 @@ def rename_item(request, pk):
         item = get_object_or_404(Item, pk=pk, order__owner=request.user)
         item.title = request.POST["title"]
         item.save(update_fields=["title"])
+        item.order.save(update_fields=["updated_at"])  # without it the page does not move
+        return JsonResponse({"tx_id": current_tx_id()})
+
+
+@login_required
+@require_POST
+def delete_item(request, pk):
+    with transaction.atomic():
+        item = get_object_or_404(Item, pk=pk, order__owner=request.user)
+        item.delete()
+        item.order.save(update_fields=["updated_at"])
         return JsonResponse({"tx_id": current_tx_id()})
 
 
@@ -197,6 +229,8 @@ def current_tx_id():
         cursor.execute("SELECT pg_current_xact_id()::text")
         return cursor.fetchone()[0]
 ```
+
+The test below expects them at `items/<int:pk>/rename` and `items/<int:pk>/delete`.
 
 ## In the browser
 
@@ -224,9 +258,9 @@ text in the changes. More, React included:
 
 ## Test
 
-A child table without the trigger fails silently: the page just does not move.
-This test notices. PostgreSQL keeps in `xmin` which transaction wrote a row, so it
-must differ after every write:
+A forgotten order fails silently, so let a test notice. PostgreSQL keeps in `xmin` which
+transaction wrote a row; for the order it must differ after every write. Give each view,
+command and task that writes items such a check:
 
 ```python
 # shop/tests.py
@@ -244,22 +278,58 @@ class LiveTest(TransactionTestCase):  # TestCase would put everything into one t
     def assertReachesPage(self, order):
         before = self.last_writer(order)
         yield
-        self.assertNotEqual(self.last_writer(order), before, "the order was not touched")
+        self.assertNotEqual(self.last_writer(order), before, "the order was not saved")
 
     def last_writer(self, order):
         with connection.cursor() as cursor:
             cursor.execute("SELECT xmin::text FROM orders WHERE id = %s", [order.pk])
             return cursor.fetchone()[0]
 
-    def test_items_reach_the_page(self):
-        order = Order.objects.create(owner=User.objects.create(username="ann"), title="Food")
+    def test_writes_reach_the_page(self):
+        ann = User.objects.create(username="ann")
+        self.client.force_login(ann)
+        order = Order.objects.create(owner=ann, title="Food")
+        item = Item.objects.create(order=order, title="Milk", price="1.20")
         with self.assertReachesPage(order):
-            item = Item.objects.create(order=order, title="Milk", price="1.20")
+            self.client.post(f"/items/{item.pk}/rename", {"title": "Oat milk"})
         with self.assertReachesPage(order):
-            Item.objects.filter(pk=item.pk).update(title="Oat milk")
-        with self.assertReachesPage(order):
-            item.delete()
+            self.client.post(f"/items/{item.pk}/delete")
 ```
+
+The check does not see whether both writes shared a transaction; `atomic()` around them
+does that.
+
+## A trigger instead
+
+If items are written from many places, or by programs that are not Django, the database
+can keep the rule for all of them. The views then need no `order.save()`, though it does
+no harm. Add this to the migration:
+
+```python
+FORWARD = """
+CREATE FUNCTION touch_order() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE orders SET updated_at = now()
+    WHERE id IN (OLD.order_id, NEW.order_id)
+      AND xmin <> pg_current_xact_id()::xid; -- once per transaction is enough
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER touch_order AFTER INSERT OR UPDATE OR DELETE ON order_items
+    FOR EACH ROW EXECUTE FUNCTION touch_order();
+"""
+
+BACKWARD = """
+DROP TRIGGER touch_order ON order_items;
+DROP FUNCTION touch_order;
+"""
+
+# operations: migrations.RunSQL(FORWARD, BACKWARD)
+```
+
+- `OLD` and `NEW` together cover an item that moves to another order.
+- Each further child table needs the trigger too.
+- One order per transaction is still up to you.
 
 ## Traps
 
@@ -267,7 +337,7 @@ class LiveTest(TransactionTestCase):  # TestCase would put everything into one t
   close the pages of both with `multi_root`; they come back with a fresh snapshot.
   That is harmless now and then, for example when the admin saves a list with
   `list_editable`. In a loop over many orders give each its own `atomic()`.
-- **`TRUNCATE` is not streamed**, and neither the trigger nor Walera sees it.
+- **`TRUNCATE` is not streamed**, and a row-level trigger does not see it either.
 - **[django-modern-rest](https://github.com/wemake-services/django-modern-rest)**
   answers a `POST` with `201` unless told otherwise, and Walera accepts only `200`.
   Its `DjangoSessionSyncAuth` demands a CSRF token, which Walera does not have:

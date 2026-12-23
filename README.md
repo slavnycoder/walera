@@ -74,9 +74,15 @@ server answers, and goes back if the server refuses.
   with a reason; [the few exceptions](docs/protocol.md#delivery-guarantees) are listed.
 - **One process.** It keeps one replication connection and does no clustering. A second
   instance works on its own.
-- **Your writes follow three rules**, right below. A trigger covers the most important one.
+- **Discipline in your writes.** There are three rules, right below. Walera cannot check
+  them for you, and a page whose rule is broken may just stop moving.
 
 ### Writer-side discipline
+
+Walera knows neither your foreign keys nor your queries: the root row, changed in the
+same transaction, is the only thing that tells it whose page a change belongs to. Keep
+to three rules in every piece of code that writes, and the rest is seamless: whole
+transactions in order, no events to publish by hand, no channels to name.
 
 1. **One root row per transaction.** A transaction that changes two different
    rows of the subscribed table (say `orders` 42 and 99) closes the streams of
@@ -84,9 +90,11 @@ server answers, and goes back if the server refuses.
    usual. To move a child between roots, touch both in one transaction: both
    rows' clients then get a fresh snapshot.
 2. **Touch the root with its children.** A change to a child row reaches the
-   root's subscribers only if the same transaction also changes the root row.
-   An `updated_at` trigger on the child table does this; it must cover inserts,
-   updates and deletes ([example](docs/django.md#trigger-and-publication)).
+   root's subscribers only if the same transaction also changes the root row;
+   otherwise it is left out, without an error. This goes for inserts, updates
+   and deletes. Updating the root's `updated_at` next to the write is enough
+   ([example](docs/django.md#the-rule-your-writes-must-follow)); a
+   [trigger](docs/django.md#a-trigger-instead) can do it for every writer.
 3. **Do not mix children of different roots.** Walera does not follow
    foreign keys: in a transaction that touches `orders` 42 and a line item of
    order 99, the line item reaches order 42's subscribers. Split such
@@ -152,7 +160,7 @@ change that.
 
 ## Documentation
 
-- [Walera and Django](docs/django.md): a whole example with triggers, writes and a test
+- [Walera and Django](docs/django.md): a whole example: the rule for writes, permissions, the page and a test
 - [Auth backend](docs/auth.md): the one endpoint you write, with an example in Python
 - JavaScript: [`@walera/client`](clients/js/client/README.md),
   [`@walera/tanstack-db`](clients/js/tanstack-db/README.md)
