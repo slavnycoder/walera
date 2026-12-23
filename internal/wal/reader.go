@@ -15,16 +15,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-var lastCommittedLSN atomic.Uint64
-
-func CurrentLSN() pglogrepl.LSN {
-	return pglogrepl.LSN(lastCommittedLSN.Load())
-}
-
-func setLSN(lsn pglogrepl.LSN) {
-	lastCommittedLSN.Store(uint64(lsn))
-}
-
 type replConn interface {
 	ReceiveMessage(ctx context.Context) (pgproto3.BackendMessage, error)
 
@@ -60,6 +50,9 @@ type Reader struct {
 	standbyInterval time.Duration
 
 	connected atomic.Bool
+
+	// lsn is the last commit handed to the router, or where the slot starts.
+	lsn atomic.Uint64
 
 	// ackLSN is the position reported in standby updates. Unlike CurrentLSN it
 	// also follows idle keepalives, so WAL from unpublished tables is released.
@@ -100,9 +93,13 @@ func New(cfg Config, deps Deps) (*Reader, <-chan Tx) {
 	return r, txCh
 }
 
-func (r *Reader) IsConnected() bool {
+// Connected reports whether there is a slot, so that no change is missed.
+func (r *Reader) Connected() bool {
 	return r.connected.Load()
 }
+
+// CurrentLSN is where a new stream starts: later commits are still to come.
+func (r *Reader) CurrentLSN() pglogrepl.LSN { return pglogrepl.LSN(r.lsn.Load()) }
 
 func (r *Reader) CheckPG(_ context.Context) error {
 	if r.connected.Load() {
@@ -198,11 +195,10 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	r.replConn = &pgConnAdapter{conn: pgConn}
 
-	slotName, _, err := bootstrapSlot(ctx, pgConn, r.cfg, r.log, r.onSlotCreated)
+	slotName, err := r.startSlot(ctx, pgConn)
 	if err != nil {
 		return err
 	}
-	r.connected.Store(true) // not earlier: creating the slot can take long, and nothing streams meanwhile
 	r.log.Info().Str("slot", slotName).Msg("starting WAL reader")
 
 	return r.runLoop(ctx)
@@ -381,7 +377,7 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 	case *pglogrepl.CommitMessage:
 		tx := txBld.HandleCommit(m)
 		if tx != nil {
-			setLSN(m.CommitLSN)
+			r.lsn.Store(uint64(m.CommitLSN))
 			r.advanceAck(m.CommitLSN)
 			if err := r.deliver(ctx, *tx); err != nil {
 				return err

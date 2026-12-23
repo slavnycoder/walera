@@ -36,8 +36,14 @@ type httpWiring struct {
 func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.AdminConn) (*App, func(), error) {
 	registry := metrics.New()
 	aw := wireAuth(cfg, logger, registry)
-	dp := wireDataPlane(cfg, logger, registry, aw)
-	walReader, txCh := wireCore(cfg, logger, dp.Broadcaster)
+	encoder := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
+	broadcaster := router.New(cfg.Router, router.Deps{
+		Logger:  logger,
+		Metrics: registry,
+		Encoder: encoder,
+	})
+	walReader, txCh := wireCore(cfg, logger, broadcaster)
+	dp := wireDataPlane(cfg, logger, registry, aw, encoder, broadcaster, walReader)
 	hw := wireHTTP(cfg, logger, registry, walReader, aw, dp.Handler)
 
 	a := &App{
@@ -84,15 +90,7 @@ func wireAuth(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry) 
 	}
 }
 
-func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, aw authWiring) dataPlaneWiring {
-	encoder := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
-
-	broadcaster := router.New(cfg.Router, router.Deps{
-		Logger:  logger,
-		Metrics: registry,
-		Encoder: encoder,
-	})
-
+func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, aw authWiring, encoder *sse.Encoder, broadcaster *router.Broadcaster, walReader *wal.Reader) dataPlaneWiring {
 	handler := sse.NewHandler(
 		sse.Config{
 			Addr:              cfg.HTTP.Addr,
@@ -105,6 +103,7 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 		},
 		sse.Deps{
 			Broadcaster: broadcaster,
+			WAL:         walReader,
 			Auth: sse.AuthDeps{
 				Client: aw.AuthClient,
 			},

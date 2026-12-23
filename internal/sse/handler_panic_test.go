@@ -39,6 +39,7 @@ func newHandlerPanicValidDeps(t *testing.T) (Config, Deps) {
 	}
 	deps := Deps{
 		Broadcaster: &fakeBroadcaster{},
+		WAL:         &stubWAL{},
 		Auth:        AuthDeps{Client: authClient},
 		Limits:      lim,
 		Logger:      logger,
@@ -58,6 +59,11 @@ func TestNewHandler_PanicsOnNilDeps(t *testing.T) {
 			name:    "Broadcaster",
 			mutate:  func(d *Deps) { d.Broadcaster = nil },
 			wantMsg: "sse.NewHandler: Deps.Broadcaster is required",
+		},
+		{
+			name:    "WAL",
+			mutate:  func(d *Deps) { d.WAL = nil },
+			wantMsg: "sse.NewHandler: Deps.WAL is required",
 		},
 		{
 			name:    "AuthClient",

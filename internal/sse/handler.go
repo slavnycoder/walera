@@ -19,6 +19,11 @@ type broadcaster interface {
 	Deregister(sub *router.Subscriber)
 }
 
+type walReader interface {
+	Connected() bool
+	CurrentLSN() pglogrepl.LSN
+}
+
 var tableNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 func validTableName(s string) bool {
@@ -34,6 +39,7 @@ type errorBody struct {
 
 type Handler struct {
 	bc               broadcaster
+	wal              walReader
 	routerCfg        router.Config
 	cfg              Config
 	enc              *Encoder
@@ -52,6 +58,8 @@ type AuthDeps struct {
 type Deps struct {
 	Broadcaster broadcaster
 
+	WAL walReader
+
 	Auth AuthDeps
 
 	Limits *limits.Limits
@@ -64,6 +72,9 @@ type Deps struct {
 func validateDeps(deps Deps) {
 	if deps.Broadcaster == nil {
 		panic("sse.NewHandler: Deps.Broadcaster is required")
+	}
+	if deps.WAL == nil {
+		panic("sse.NewHandler: Deps.WAL is required")
 	}
 	if deps.Auth.Client == nil {
 		panic("sse.NewHandler: Deps.Auth.Client is required")
@@ -80,6 +91,7 @@ func NewHandler(cfg Config, deps Deps) *Handler {
 	validateDeps(deps)
 	return &Handler{
 		bc:               deps.Broadcaster,
+		wal:              deps.WAL,
 		routerCfg:        cfg.Router,
 		cfg:              cfg,
 		enc:              NewEncoder(cfg.MaxPayloadBytes),

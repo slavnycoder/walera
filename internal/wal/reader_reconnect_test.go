@@ -67,8 +67,8 @@ func TestReader_Run_BackoffAndReconnects(t *testing.T) {
 		t.Fatalf("did not reach successful runOnce within 6s; calls=%d", calls.Load())
 	}
 
-	if !r.IsConnected() {
-		t.Errorf("IsConnected() during successful attempt: false; want true")
+	if !r.Connected() {
+		t.Errorf("Connected() during successful attempt: false; want true")
 	}
 
 	cancel()
@@ -85,8 +85,8 @@ func TestReader_Run_BackoffAndReconnects(t *testing.T) {
 		t.Errorf("runOnceFn calls: %d; want >= 4", got)
 	}
 
-	if r.IsConnected() {
-		t.Errorf("IsConnected() after Run exit: true; want false (deferred Store(false) in runOnce)")
+	if r.Connected() {
+		t.Errorf("Connected() after Run exit: true; want false (deferred Store(false) in runOnce)")
 	}
 }
 

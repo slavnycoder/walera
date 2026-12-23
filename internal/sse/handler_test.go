@@ -139,6 +139,7 @@ func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandl
 	cfg.Auth = authCfg
 	h := NewHandler(cfg, Deps{
 		Broadcaster: bc,
+		WAL:         &stubWAL{},
 		Auth:        AuthDeps{Client: authClient},
 		Limits:      lim,
 		Logger:      logger,

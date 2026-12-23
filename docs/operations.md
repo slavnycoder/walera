@@ -72,10 +72,9 @@ Keep in mind:
   on the auth backend.
 - **Balancer.** Send new streams to the instance with the fewest connections
   (nginx: `least_conn`) and only while its `/readyz` answers `200`: otherwise it
-  still accepts streams, but they get no changes and close with `replication_gap`
-  once its slot exists. Open-source nginx has no active health checks: wait for the
-  `200` yourself before you add an instance. Open streams do not move, so a new
-  instance fills up as clients reconnect.
+  refuses them with `503`. Open-source nginx has no active health checks: let it
+  try another instance (`proxy_next_upstream error timeout http_503`). Open streams
+  do not move, so a new instance fills up as clients reconnect.
 - **Limits are per instance.** With three instances a user can have up to three
   times `WALERA_MAX_STREAMS_PER_USER` streams.
 - **Metrics are per instance.** Scrape each one directly, not through the balancer.
@@ -94,7 +93,8 @@ new streams with `503` instead.
 
 When the replication connection drops, Walera reconnects by itself with
 backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
-meanwhile.
+meanwhile. So do new streams: without a slot a snapshot would look live and never
+change. Open streams stay until the new slot exists.
 
 At startup and after a reconnect the endpoints stay `503` until the new slot
 exists. PostgreSQL creates it only after the write transactions open at that

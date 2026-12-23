@@ -23,6 +23,31 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
+type stubWAL struct{ down bool }
+
+func (s *stubWAL) Connected() bool           { return !s.down }
+func (s *stubWAL) CurrentLSN() pglogrepl.LSN { return 0 }
+
+// A stream without a slot would show its snapshot as live and never change it.
+func TestOpen_NoSlot_503(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil, nil)
+	kit.h.wal = &stubWAL{down: true}
+	srv := newTestServer(t, kit.h)
+
+	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "5" {
+		t.Errorf("got %d, Retry-After %q; want 503, 5", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	if got := kit.backend.hits.Load(); got != 0 {
+		t.Errorf("backend calls = %d; want 0", got)
+	}
+}
+
 // routeThrough swaps the fake broadcaster for a real one. The returned func
 // comes back only after its transactions have been routed.
 func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(txs ...wal.Tx)) {

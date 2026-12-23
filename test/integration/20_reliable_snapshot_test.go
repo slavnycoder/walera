@@ -210,8 +210,8 @@ func Test20ReliableSnapshot(t *testing.T) {
 		}
 	})
 
-	// Walera listens before its first slot exists; such a stream has a gap too.
-	t.Run("SubscribedBeforeFirstSlot", func(t *testing.T) {
+	// Walera listens before its first slot exists, but opens no streams yet.
+	t.Run("BeforeFirstSlot", func(t *testing.T) {
 		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
@@ -232,10 +232,6 @@ func Test20ReliableSnapshot(t *testing.T) {
 		}
 
 		bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
-		events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
-		defer closeFn()
-		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
-
 		for waiting := false; !waiting; time.Sleep(20 * time.Millisecond) {
 			if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND transactionid = pg_current_xact_id()::xid)").Scan(&waiting); err != nil {
 				t.Fatalf("slot creation never waited: %v; stderr:\n%s", err, bin.Stderr())
@@ -252,6 +248,9 @@ func Test20ReliableSnapshot(t *testing.T) {
 		if got := healthz(); got != http.StatusServiceUnavailable {
 			t.Errorf("healthz without a slot = %d; want 503", got)
 		}
+		if got, _ := rawHandshake(ctx, bin.BaseURL(), "todo_lists/1", "tok"); got != http.StatusServiceUnavailable {
+			t.Errorf("a stream without a slot = %d; want 503", got)
+		}
 		if !strings.Contains(bin.Stderr(), "waiting for open transactions") {
 			t.Errorf("the wait is not logged; stderr:\n%s", bin.Stderr())
 		}
@@ -259,14 +258,12 @@ func Test20ReliableSnapshot(t *testing.T) {
 		if _, err := conn.Exec(ctx, "ROLLBACK"); err != nil {
 			t.Fatal(err)
 		}
-		if ev := awaitEvent(t, events, errCh, "error", 20*time.Second); !strings.Contains(string(ev.Data), "replication_gap") {
-			t.Fatalf("error = %s; want replication_gap", ev.Data)
+		bin.WaitForReplication(t, 20*time.Second)
+		if got := healthz(); got != http.StatusOK {
+			t.Errorf("healthz with a slot = %d; want 200", got)
 		}
-		bin.WaitForReplication(t, 5*time.Second)
-		for deadline := time.Now().Add(5 * time.Second); healthz() != http.StatusOK; time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("healthz not 200 after replication started")
-			}
-		}
+		events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
+		defer closeFn()
+		awaitEvent(t, events, errCh, "initial_data", 10*time.Second)
 	})
 }

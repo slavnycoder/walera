@@ -255,6 +255,9 @@ func Test23NoFreeSlot(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("/healthz without a slot = %d; want 503", resp.StatusCode)
 	}
+	if status, _ := rawHandshake(ctx, second.BaseURL(), "todo_lists/1", "tok"); status != http.StatusServiceUnavailable {
+		t.Errorf("a stream without a slot = %d; want 503", status)
+	}
 	mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'x')")
 	awaitEvent(t, events, errCh, "tx", 10*time.Second)
 

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -72,6 +73,9 @@ func Test07RestartResume(t *testing.T) {
 		t.Fatalf("walera_pg_connection_status never reached 0 within 30s: %v; stderr:\n%s", err, h.Binary.Stderr())
 	}
 	h.Binary.WaitForStderr(t, "reconnect", 30*time.Second)
+	if got, _ := rawHandshake(ctx, h.Binary.BaseURL(), "users/1", "test-token"); got != http.StatusServiceUnavailable {
+		t.Errorf("a new stream without PostgreSQL = %d; want 503", got)
+	}
 
 	for _, s := range subscribers {
 		expectNoTxWithin(t, s.events, s.errCh, 2*time.Second)

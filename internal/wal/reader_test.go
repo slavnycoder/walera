@@ -452,7 +452,7 @@ func TestProcessWALMessageRelationError(t *testing.T) {
 	}
 }
 
-func TestReaderIsConnectedAtConstruction(t *testing.T) {
+func TestReaderConnectedAtConstruction(t *testing.T) {
 	cfg := Config{
 		PostgresDSN:     "postgres://localhost/test",
 		ReplicationDSN:  "postgres://localhost/test",
@@ -460,8 +460,8 @@ func TestReaderIsConnectedAtConstruction(t *testing.T) {
 		SlotNamePrefix:  "walera",
 	}
 	r, _ := New(cfg, Deps{Logger: zerolog.Nop()})
-	if r.IsConnected() {
-		t.Error("IsConnected() at construction: got true; want false")
+	if r.Connected() {
+		t.Error("Connected() at construction: got true; want false")
 	}
 }
 
@@ -504,16 +504,6 @@ func TestNewReader(t *testing.T) {
 	if ch == nil {
 		t.Error("New returned nil channel")
 	}
-}
-
-func TestCurrentLSN(t *testing.T) {
-	initial := CurrentLSN()
-	testLSN := pglogrepl.LSN(0xDEAD0000BEEF)
-	setLSN(testLSN)
-	if got := CurrentLSN(); got != testLSN {
-		t.Errorf("CurrentLSN() = %v, want %v", got, testLSN)
-	}
-	setLSN(initial)
 }
 
 func TestPgConnAdapterInterface(t *testing.T) {
@@ -823,6 +813,7 @@ func TestRunLoopContextCancelledOnReceive(t *testing.T) {
 }
 
 type standbyRun struct {
+	r    *Reader
 	fc   *fakeReplConn
 	stop func()
 }
@@ -851,7 +842,7 @@ func startStandbyLoopLog(t *testing.T, fc *fakeReplConn, interval time.Duration,
 		}
 	}
 	t.Cleanup(cancel)
-	return standbyRun{fc: fc, stop: stop}
+	return standbyRun{r: r, fc: fc, stop: stop}
 }
 
 func (s standbyRun) waitACKs(t *testing.T, n int) {
@@ -923,8 +914,6 @@ func TestStandby_KeepaliveAdvancesAckWhenIdle(t *testing.T) {
 }
 
 func TestStandby_KeepaliveDoesNotAdvancePastOpenTx(t *testing.T) {
-	setLSN(0)
-	t.Cleanup(func() { setLSN(0) })
 	fc := newFakeConn([]pgproto3.BackendMessage{
 		buildKeepaliveAt(0x100, false),
 		buildXLogData(encodeBeginMsg(7, 0x500)),
@@ -940,8 +929,6 @@ func TestStandby_KeepaliveDoesNotAdvancePastOpenTx(t *testing.T) {
 }
 
 func TestStandby_CommitAdvancesAck(t *testing.T) {
-	setLSN(0)
-	t.Cleanup(func() { setLSN(0) })
 	fc := newFakeConn([]pgproto3.BackendMessage{
 		buildKeepaliveAt(0x100, false),
 		buildXLogData(encodeBeginMsg(7, 0x500)),
@@ -956,8 +943,8 @@ func TestStandby_CommitAdvancesAck(t *testing.T) {
 	if got := fc.AckCalls()[0].WALFlushPosition; got != 0x500 {
 		t.Errorf("ACK flush after commit = %v; want 0/500", got)
 	}
-	if CurrentLSN() != 0x500 {
-		t.Errorf("CurrentLSN = %v; want 0/500", CurrentLSN())
+	if got := run.r.CurrentLSN(); got != 0x500 {
+		t.Errorf("CurrentLSN = %v; want 0/500", got)
 	}
 }
 

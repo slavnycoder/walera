@@ -49,10 +49,11 @@ PostgreSQL
 The subscriber is registered before the backend reads its snapshot, so no
 transaction can fall between the two:
 
-1. Take a connection slot and check that the client sent credentials. Take, or
-   wait for, one of their [opening slots](operations.md#fixed-limits), kept until
-   the backend has answered for the last time (step 4): answers can be large, and
-   the user is unknown until the first one.
+1. Refuse if there is no replication slot: a snapshot would look live and never
+   change. Take a connection slot and check that the client sent credentials.
+   Take, or wait for, one of their [opening slots](operations.md#fixed-limits),
+   kept until the backend has answered for the last time (step 4): answers can be
+   large, and the user is unknown until the first one.
 2. Register with the router, starting at the client's `since_lsn` or at the last
    WAL position processed by now, not on arrival: a change that passed during the
    wait will be in the snapshot and must not cost a second one.

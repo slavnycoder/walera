@@ -10,7 +10,6 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +34,12 @@ const writeChunk = 256 << 10
 // serveStream runs one subscription end to end. The subscriber is registered
 // before the backend reads its snapshot, so no change can fall between the two.
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
+	// A snapshot would look live, but no change could follow it, and the next
+	// slot closes the stream.
+	if !h.wal.Connected() {
+		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+		return
+	}
 	if !h.limits.AcquireGlobal() {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
@@ -59,7 +64,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	// Read after the wait: an older position lets in changes the snapshot will
 	// have, and one from before a failover could skip new ones.
 	if sc.StartLSN == 0 {
-		sc.StartLSN = wal.CurrentLSN()
+		sc.StartLSN = h.wal.CurrentLSN()
 	}
 	sub := router.NewSubscriber(sc)
 	queue := h.wireQueue(sub)

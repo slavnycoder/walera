@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With the default limit a user can hold up to ten times more snapshots in memory
   than before: lower `WALERA_MAX_STREAMS_PER_USER` if yours are large
   ([docs/operations.md](docs/operations.md#fixed-limits)).
+- New streams get `503` while Walera has no replication slot: at startup and while the
+  connection to PostgreSQL is lost. They used to get a snapshot and no changes until
+  the slot existed, and were closed then.
 - The replication slot is named `walera_<hostname>_<random>` instead of
   `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
   longer names it.

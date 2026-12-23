@@ -134,9 +134,9 @@ func (b *Binary) WaitForStderr(t *testing.T, substr string, d time.Duration) {
 	}
 }
 
-// WaitForReplication blocks until Walera streams from its first slot. Streams
-// opened earlier are dropped with replication_gap. It cannot wait for a
-// reconnect: the first start's log line would satisfy it at once.
+// WaitForReplication blocks until Walera streams from its first slot; before
+// that it refuses streams. It cannot wait for a reconnect: the first start's
+// log line would satisfy it at once.
 func (b *Binary) WaitForReplication(t *testing.T, d time.Duration) {
 	t.Helper()
 	b.WaitForStderr(t, "replication started", d)

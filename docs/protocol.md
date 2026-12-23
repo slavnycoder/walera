@@ -79,7 +79,8 @@ A `tx` frame:
   `bytea` becomes base64, supported arrays become JSON arrays, and everything else (including `bigint` and
   `numeric`, to keep precision) is a string. Dates and intervals are ISO 8601
   strings (`"2026-02-01"`, `"P1DT2H"`), whatever the settings of the database.
-  Dates and timestamps can also be `"infinity"` and `"-infinity"`.
+  Dates, timestamps and, from PostgreSQL 17, intervals can also be `"infinity"`
+  and `"-infinity"`.
 - An `update` that leaves no allowed column besides the primary key is not
   sent.
 
@@ -116,7 +117,7 @@ itself, **every time a stream opens, automatic reconnects included**:
 | `auth_unavailable` | A permission refresh kept failing after retries. |
 | `slow_consumer` | The client did not keep up (its queue filled up). |
 | `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |
-| `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. While the connection is down, streams stay open and carry only heartbeats. |
+| `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. While the connection is down, open streams stay and carry only heartbeats; new ones get `503`. |
 | `multi_root` | A transaction changed two rows of the subscribed table (row streams only). |
 | `grants_changed` | A permission refresh returned a different set of tables or columns. |
 
@@ -138,7 +139,7 @@ fetch-based client.
 | `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
 | `404` | The auth backend answered `404` (body passed through). |
 | `429` | Too many streams of this user, or too many being opened with the same credentials (see [the limits](operations.md#fixed-limits)). |
-| `503` | `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
+| `503` | Walera is not streaming from PostgreSQL yet or at the moment, `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
 
 ## Delivery guarantees
 

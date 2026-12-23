@@ -200,7 +200,7 @@ func Test14SlotLifecycle(t *testing.T) {
 			t.Fatalf("slot never appeared; stderr:\n%s", bin.Stderr())
 		}
 		if !temporary {
-			t.Fatalf("slot %q is not temporary; fix internal/wal/slot.go::bootstrapSlot to pass Temporary: true", slotName)
+			t.Fatalf("slot %q is not temporary; fix internal/wal/slot.go::startSlot to pass Temporary: true", slotName)
 		}
 
 		if err := bin.Signal(syscall.SIGTERM); err != nil {
