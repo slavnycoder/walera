@@ -22,9 +22,13 @@ type stubEncoder struct {
 	overflow bool
 	mu       sync.Mutex
 	last     Event
+	calls    int
 }
 
 func (e *stubEncoder) Encode(ev Event) ([]byte, bool) {
+	e.mu.Lock()
+	e.calls++
+	e.mu.Unlock()
 	if e.overflow {
 		return nil, true
 	}
@@ -97,6 +101,14 @@ func mkTx(commitLSN pglogrepl.LSN, txID uint32, changes ...wal.Change) wal.Tx {
 // allowAll is a test-only Filter that admits every change unchanged.
 func allowAll(c wal.Change) (wal.Change, bool) { return c, false }
 
+type testGrant struct {
+	key    string
+	filter Filter
+}
+
+func (g testGrant) Key() string                            { return g.key }
+func (g testGrant) Filter(c wal.Change) (wal.Change, bool) { return g.filter(c) }
+
 var (
 	recordersMu sync.Mutex
 	recorders   = map[*Subscriber]*recordedSub{}
@@ -122,7 +134,7 @@ func newRecordedExactSubWithPK(schema, table, pk string, startLSN pglogrepl.LSN,
 			StartLSN: startLSN,
 		},
 	)
-	s.Activate(allowAll)
+	s.Activate(testGrant{"all", allowAll})
 	rec := &recordedSub{sub: s, limit: limit}
 	s.WireSendFunc(recordingSendFunc(rec))
 	recordersMu.Lock()
@@ -140,7 +152,7 @@ func newRecordedWildcardSubWithCap(schema, table string, startLSN pglogrepl.LSN,
 			StartLSN: startLSN,
 		},
 	)
-	s.Activate(allowAll)
+	s.Activate(testGrant{"all", allowAll})
 	rec := &recordedSub{sub: s, limit: limit}
 	s.WireSendFunc(recordingSendFunc(rec))
 	recordersMu.Lock()
@@ -781,7 +793,7 @@ func TestRouteTx_PendingStoresNothing(t *testing.T) {
 	if got := sub.Reason(); got != "" {
 		t.Errorf("Reason = %q; want alive", got)
 	}
-	if sub.Activate(allowAll) {
+	if sub.Activate(testGrant{"all", allowAll}) {
 		t.Error("Activate = true; want the missed transaction reported")
 	}
 }
@@ -793,7 +805,7 @@ func TestRouteTx_PendingIgnoresOldTx(t *testing.T) {
 	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x300})
 	b.Register(sub)
 	b.routeTx(mkTx(pglogrepl.LSN(0x300), 3, mkChange(wal.OpUpdate, "public", "users", "42")))
-	if !sub.Activate(allowAll) {
+	if !sub.Activate(testGrant{"all", allowAll}) {
 		t.Error("Activate = false; want clean")
 	}
 }
@@ -1057,7 +1069,7 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 // TestBroadcaster_FanOutRaceStress:
 // Many subscribers + large tx routed under -race with no data race.
 // All routing occurs in the single routeTx goroutine (WAL ingest goroutine).
-// fullIndices is read-only across sequential dispatchEvent calls; no new goroutines.
+// The shared frames are read-only once sent; no new goroutines.
 func TestBroadcaster_FanOutRaceStress(t *testing.T) {
 	t.Parallel()
 
@@ -1281,5 +1293,65 @@ func TestBroadcaster_DroppedSubscriber_Skipped(t *testing.T) {
 	expectNoFrame(t, sub, 20*time.Millisecond)
 	if n := strings.Count(logs.String(), "slow_consumer"); n != 0 {
 		t.Errorf("slow_consumer log lines: got %d; want 0", n)
+	}
+}
+
+// A grant names tables without their schema, so equal grants in two schemas
+// must not share a frame.
+func TestRouteTx_SchemasDoNotShareFrame(t *testing.T) {
+	t.Parallel()
+	b, _ := mkBroadcaster(10000)
+	subs := map[string]*Subscriber{}
+	for _, schema := range []string{"public", "private"} {
+		subs[schema] = mkWildcardSub(schema, "users", 0, 4)
+		recordedFor(t, subs[schema]).useEncoder(b.enc.(*stubEncoder))
+		b.Register(subs[schema])
+	}
+	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1,
+		mkChange(wal.OpInsert, "private", "users", "1"),
+		mkChange(wal.OpInsert, "public", "users", "2"),
+	))
+	for schema, sub := range subs {
+		if ev := drainOne(t, sub, 200*time.Millisecond); len(ev.Tx.Changes) != 1 || ev.Tx.Changes[0].Schema != schema {
+			t.Errorf("%s: got %+v; want its own row only", schema, ev.Tx.Changes)
+		}
+	}
+}
+
+// Equal grants cost one filter pass and one encoding, whatever the channels;
+// a frame nobody receives is not encoded.
+func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
+	t.Parallel()
+	b, _ := mkBroadcaster(10000)
+	filtered := 0
+	add := func(sub *Subscriber, grantKey string) *Subscriber {
+		sub.Activate(testGrant{grantKey, func(c wal.Change) (wal.Change, bool) { filtered++; return c, false }})
+		b.Register(sub)
+		return sub
+	}
+	receivers := []*Subscriber{
+		add(mkWildcardSub("public", "users", 0, 4), "a"),
+		add(mkWildcardSub("public", "users", 0, 4), "a"),
+		add(mkExactSub("public", "users", "42", 0, 4), "a"),
+		add(mkWildcardSub("public", "users", 0, 4), "b"),
+	}
+	hidden := mkWildcardSub("public", "users", 0, 4)
+	hidden.Activate(testGrant{"c", func(wal.Change) (wal.Change, bool) { return wal.Change{}, true }})
+	b.Register(hidden)
+
+	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
+
+	for _, sub := range receivers {
+		drainOne(t, sub, 200*time.Millisecond)
+	}
+	expectNoFrame(t, hidden, 10*time.Millisecond)
+	if calls := b.enc.(*stubEncoder).calls; filtered != 2 || calls != 2 {
+		t.Errorf("two grants cost %d filter passes and %d encodings; want 2 and 2", filtered, calls)
+	}
+
+	// The next transaction starts afresh.
+	b.routeTx(mkTx(pglogrepl.LSN(0x200), 2, mkChange(wal.OpUpdate, "public", "users", "42")))
+	if ev := drainOne(t, receivers[0], 200*time.Millisecond); ev.Tx.ID != 2 {
+		t.Errorf("second transaction: got frame of tx %d; want 2", ev.Tx.ID)
 	}
 }

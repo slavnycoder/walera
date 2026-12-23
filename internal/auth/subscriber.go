@@ -10,7 +10,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 var initialJitterFunc = func(ttl time.Duration) time.Duration {
@@ -105,8 +104,6 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 }
 
 func (s *Subscriber) ID() string { return s.Sub.ID() }
-
-func (s *Subscriber) Filter(c wal.Change) (wal.Change, bool) { return s.grant.Filter(c) }
 
 // Recheck compares a fresh answer with the grant the stream was opened with.
 // A client cannot patch its state to a different grant, so any difference

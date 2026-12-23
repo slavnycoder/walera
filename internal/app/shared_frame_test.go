@@ -1,0 +1,164 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"math/rand/v2"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/auth"
+	"github.com/walera/walera/internal/metrics"
+	"github.com/walera/walera/internal/router"
+	"github.com/walera/walera/internal/sse"
+	"github.com/walera/walera/internal/wal"
+)
+
+type frameStream struct {
+	cfg    router.SubscriberConfig
+	grant  string
+	sub    *router.Subscriber
+	frames []string
+}
+
+func (s *frameStream) open(t *testing.T, bc *router.Broadcaster) {
+	t.Helper()
+	grant, err := auth.ParseWhitelist([]byte(s.grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sub = router.NewSubscriber(s.cfg)
+	s.sub.WireSendFunc(func(f []byte) bool { s.frames = append(s.frames, string(f)); return true })
+	s.sub.Activate(grant)
+	bc.Register(s.sub)
+}
+
+// Streams that are served together get byte for byte what each would get alone,
+// whatever the others are granted.
+func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: a repeatable test
+	tables := map[string][]string{
+		"orders":     {"id", "status", "total", "note"},
+		"line_items": {"id", "order_id", "sku"},
+		"audits":     {"id", "actor"},
+	}
+	names := []string{"orders", "line_items", "audits"}
+	value := func() string { return "v" + strconv.Itoa(rng.IntN(1000)) }
+
+	registry := metrics.New()
+	newBroadcaster := func() *router.Broadcaster {
+		cfg := router.Defaults()
+		cfg.MaxChangesPerTx = 6 // some transactions are too large for some grants
+		return router.New(cfg, router.Deps{Logger: zerolog.Nop(), Metrics: registry, Encoder: sse.NewEncoder(1 << 20)})
+	}
+
+	grant := func() string {
+		granted := map[string][]string{}
+		for _, table := range names {
+			if table != "orders" && rng.IntN(2) == 0 {
+				continue
+			}
+			cols := []string{}
+			for _, i := range rng.Perm(len(tables[table])) { // the backend's order does not matter
+				if rng.IntN(3) > 0 {
+					cols = append(cols, tables[table][i])
+				}
+			}
+			granted[table] = cols
+		}
+		body, _ := json.Marshal(map[string]any{"user_id": "u" + value(), "tables": granted})
+		return string(body)
+	}
+
+	tx := func(lsn int) wal.Tx {
+		out := wal.Tx{ID: uint32(lsn), CommitLSN: 100, CommitTS: time.Unix(int64(lsn), 0)}
+		root := strconv.Itoa(1 + rng.IntN(3))
+		for range 1 + rng.IntN(9) {
+			table := names[rng.IntN(len(names))]
+			ch := wal.Change{Schema: "public", Table: table, PK: value(), PKCol: "id"}
+			if table == "orders" {
+				ch.PK = root
+				if rng.IntN(20) == 0 {
+					ch.PK = "2" // sometimes a second root
+				}
+			}
+			if rng.IntN(10) == 0 {
+				ch.Schema = "private"
+			}
+			row := map[string]any{"id": ch.PK}
+			for _, col := range tables[table][1:] {
+				if rng.IntN(3) > 0 {
+					row[col] = value()
+				}
+			}
+			switch rng.IntN(3) {
+			case 0:
+				ch.Op, ch.Data = wal.OpInsert, row
+			case 1:
+				ch.Op, ch.Changed = wal.OpUpdate, row
+			case 2:
+				ch.Op = wal.OpDelete
+			}
+			out.Changes = append(out.Changes, ch)
+		}
+		return out
+	}
+
+	sharing, delivered, dropped := 0, 0, 0
+	for range 150 {
+		grants := []string{grant(), grant(), grant()}
+		var together []*frameStream
+		for range 12 {
+			cfg := router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: names[rng.IntN(len(names))]}
+			if rng.IntN(2) == 0 {
+				cfg.Kind, cfg.Table, cfg.PK = router.KindExact, "orders", strconv.Itoa(1+rng.IntN(3))
+			}
+			together = append(together, &frameStream{cfg: cfg, grant: grants[rng.IntN(len(grants))]})
+		}
+		txs := []wal.Tx{tx(1), tx(2), tx(3)}
+		run := func(streams ...*frameStream) {
+			bc := newBroadcaster()
+			for _, s := range streams {
+				s.open(t, bc)
+			}
+			txCh := make(chan wal.Tx, len(txs))
+			for _, tx := range txs {
+				txCh <- tx
+			}
+			close(txCh)
+			if err := bc.Ingest(context.Background(), txCh); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(together...)
+		seen := map[string]bool{}
+		for _, s := range together {
+			alone := &frameStream{cfg: s.cfg, grant: s.grant}
+			run(alone)
+			if s.sub.Reason() != alone.sub.Reason() || len(s.frames) != len(alone.frames) {
+				t.Fatalf("%+v with %s: %d frames, reason %q; alone %d, %q",
+					s.cfg, s.grant, len(s.frames), s.sub.Reason(), len(alone.frames), alone.sub.Reason())
+			}
+			for i := range s.frames {
+				if s.frames[i] != alone.frames[i] {
+					t.Fatalf("%+v with %s:\n got %s\nwant %s", s.cfg, s.grant, s.frames[i], alone.frames[i])
+				}
+				if seen[s.frames[i]] {
+					sharing++
+				}
+				seen[s.frames[i]] = true
+				delivered++
+			}
+			if s.sub.Reason() != "" {
+				dropped++
+			}
+		}
+	}
+	if sharing < 100 || delivered < 500 || dropped < 100 {
+		t.Fatalf("the test lost its coverage: %d frames, %d shared, %d dropped streams", delivered, sharing, dropped)
+	}
+}

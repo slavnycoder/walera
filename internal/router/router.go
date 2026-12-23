@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 
 	"github.com/jackc/pglogrepl"
@@ -117,15 +118,9 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 		return
 	}
 
-	// fullIndices is allocated once and shared read-only across the sequential
-	// dispatch loop (dispatchEvent spawns no goroutines).
-	fullIndices := make([]int, len(tx.Changes))
-	for i := range fullIndices {
-		fullIndices[i] = i
-	}
-
+	frames := make(map[frameKey]*txFrame, 1)
 	for sub := range eligible {
-		b.dispatchEvent(tx, sub, fullIndices)
+		b.dispatchEvent(tx, sub, frames)
 	}
 }
 
@@ -173,10 +168,55 @@ func matchesAnchor(sub *Subscriber, ch wal.Change) bool {
 	}
 }
 
-// dispatchEvent applies the subscriber's whitelist filter to the full tx index
-// set, enforces the post-filter MaxChangesPerTx cap, encodes, and sends.
+// frameKey names the subscribers for which a transaction filters down to the same frame.
+type frameKey struct{ schema, grant string }
+
+// txFrame is a transaction as one grant sees it, shared read-only by every
+// subscriber with that grant.
+type txFrame struct {
+	rows     []int // surviving changes, as indices into the transaction
+	changes  []wal.Change
+	encoded  bool
+	data     []byte
+	overflow bool
+}
+
+func filterTx(tx wal.Tx, schema string, filter Filter) *txFrame {
+	f := &txFrame{}
+	for i, raw := range tx.Changes {
+		if raw.Schema != schema {
+			continue
+		}
+		if ch, drop := filter(raw); !drop {
+			f.rows = append(f.rows, i)
+			f.changes = append(f.changes, ch)
+		}
+	}
+	return f
+}
+
+func (f *txFrame) hasAnchor(tx wal.Tx, sub *Subscriber) bool {
+	return slices.ContainsFunc(f.rows, func(i int) bool { return matchesAnchor(sub, tx.Changes[i]) })
+}
+
+// encode runs once, and only for a frame that somebody receives.
+func (f *txFrame) encode(tx wal.Tx, enc encoderIface) ([]byte, bool) {
+	if !f.encoded {
+		tx.Changes = f.changes
+		indices := make([]int, len(f.changes))
+		for i := range indices {
+			indices[i] = i
+		}
+		f.data, f.overflow = enc.Encode(Event{Tx: tx, MatchedIndices: indices})
+		f.encoded = true
+	}
+	return f.data, f.overflow
+}
+
+// dispatchEvent decides whether the subscriber gets the transaction, and sends
+// the frame of its grant, which the first such subscriber builds.
 // All Drop call sites must stay inside this function.
-func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
+func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, frames map[frameKey]*txFrame) {
 	if tx.CommitLSN <= sub.StartLSN() {
 		return
 	}
@@ -191,13 +231,9 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
 		return
 	}
 
-	capLimit := b.cfg.MaxChangesPerTx
-	subSchema := sub.Schema()
-	subTable := sub.Table()
-
 	// Wildcard subscribers may see every row; the guard only stops an exact
 	// subscriber from receiving another root's rows and children.
-	if sub.Kind() == KindExact && hasMultipleAnchorRoots(tx, subSchema, subTable) {
+	if sub.Kind() == KindExact && hasMultipleAnchorRoots(tx, sub.Schema(), sub.Table()) {
 		b.log.Warn().
 			Str("subscriber_id", sub.ID()).
 			Str("channel", subChannelKey(sub)).
@@ -207,52 +243,34 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, indices []int) {
 		return
 	}
 
-	filtered := make([]wal.Change, 0, len(indices))
-	anchorSurvived := false
-	for _, i := range indices {
-		raw := tx.Changes[i]
-		if raw.Schema != subSchema {
-			continue
-		}
-		rawAnchor := matchesAnchor(sub, raw)
-		ch, drop := sub.filter(raw)
-		if drop {
-			continue
-		}
-		if rawAnchor {
-			anchorSurvived = true
-		}
-		filtered = append(filtered, ch)
+	key := frameKey{sub.Schema(), sub.grantKey}
+	frame := frames[key]
+	if frame == nil {
+		frame = filterTx(tx, sub.Schema(), sub.filter)
+		frames[key] = frame
 	}
-	if len(filtered) == 0 || !anchorSurvived {
+	if !frame.hasAnchor(tx, sub) {
 		return // silent drop — no Drop()
 	}
 	// Cap is post-filter, not pre-filter: pre-filter would falsely drop
 	// narrow-whitelist subscribers on large txs.
-	if len(filtered) > capLimit {
-		b.dropTxTooLarge(sub, tx.CommitLSN, "filtered_count", len(filtered), capLimit)
+	if len(frame.changes) > b.cfg.MaxChangesPerTx {
+		b.dropTxTooLarge(sub, tx.CommitLSN, "filtered_count", len(frame.changes), b.cfg.MaxChangesPerTx)
 		return
 	}
-	subTx := tx
-	subTx.Changes = filtered
-	newIdx := make([]int, len(filtered))
-	for i := range filtered {
-		newIdx[i] = i
-	}
-	ev := Event{Tx: subTx, MatchedIndices: newIdx}
 
-	frame, overflow := b.enc.Encode(ev)
+	data, overflow := frame.encode(tx, b.enc)
 	if overflow {
 		sub.Drop("tx_too_large")
 		b.log.Warn().
 			Str("subscriber_id", sub.ID()).
 			Str("commit_lsn", tx.CommitLSN.String()).
-			Int("matched_changes", len(ev.MatchedIndices)).
+			Int("matched_changes", len(frame.changes)).
 			Msg("subscriber dropped: tx_too_large (payload cap)")
 		return
 	}
 
-	if !sub.Send(frame) {
+	if !sub.Send(data) {
 		sub.Drop("slow_consumer")
 		b.log.Warn().
 			Str("subscriber_id", sub.ID()).

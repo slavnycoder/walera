@@ -53,6 +53,40 @@ func Test03WhitelistFilter(t *testing.T) {
 		}
 	})
 
+	// Frames are shared between equal grants only.
+	t.Run("TwoGrantsOnOneRow", func(t *testing.T) {
+		t.Parallel()
+		h := NewHarness(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		for user, cols := range map[string][]string{"full": {"id", "email", "name"}, "same": {"name", "email", "id"}, "narrow": {"id", "name"}} {
+			h.Auth.SetMap(user, user, []string{"users"}, map[string][]string{"users": cols})
+		}
+		type stream struct {
+			events <-chan SSEEvent
+			errCh  <-chan error
+		}
+		streams := map[string]stream{}
+		for _, user := range []string{"full", "same", "narrow"} {
+			events, errCh, closeFn := h.Client.Connect(ctx, "users/all", user)
+			defer closeFn()
+			streams[user] = stream{events, errCh}
+		}
+		if err := h.PG.Exec(ctx, "INSERT INTO users (id, email, name) VALUES (78, 'secret@x', 'Name')"); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+		for user, s := range streams {
+			c := readTxEvent(ctx, t, h, s.events, s.errCh).Changes[0]
+			if c.Data["name"] != "Name" {
+				t.Errorf("%s: name = %v, want Name", user, c.Data["name"])
+			}
+			if _, ok := c.Data["email"]; ok != (user != "narrow") {
+				t.Errorf("%s: email present = %v; data %v", user, ok, c.Data)
+			}
+		}
+	})
+
 	t.Run("HiddenUpdateOnly_SilentDrop", func(t *testing.T) {
 		t.Parallel()
 		h := NewHarness(t)

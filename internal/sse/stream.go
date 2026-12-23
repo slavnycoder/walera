@@ -109,7 +109,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		auth.SubscriberDeps{Sub: sub, Client: h.authClient, Logger: h.logger},
 	)
 
-	if clean := sub.Activate(sess.Filter); !clean && len(snapshot) > 0 {
+	if clean := sub.Activate(grant); !clean && len(snapshot) > 0 {
 		// The root changed while the backend was reading it. Delivery is on
 		// now, so a second snapshot cannot be older than the stream.
 		var fresh *auth.Whitelist

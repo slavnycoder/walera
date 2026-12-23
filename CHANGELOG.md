@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A transaction is filtered and encoded once for each different set of allowed tables and
+  columns, not once for every stream, so many streams with the same rights cost
+  far less CPU ([docs/architecture.md](docs/architecture.md#filtering)).
+
 ## [5.1.0] - 2026-12-23
 
 ### Added

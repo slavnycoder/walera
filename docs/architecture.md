@@ -37,9 +37,9 @@ PostgreSQL
    hands the committed transaction to the router.
 2. **Router.** For each transaction it collects every row subscriber
    (`public.items:1`) and table subscriber (`public.items`) touched by any
-   change, builds the subscriber's own copy (filtered by its whitelist),
-   encodes one `tx` frame and offers it to the subscriber's queue. Offering
-   never blocks.
+   change, filters the transaction and encodes one `tx` frame for each
+   different whitelist among them, and offers it to the subscribers' queues.
+   Offering never blocks.
 3. **Stream loop.** Each client's HTTP handler goroutine owns its response.
    It writes queued frames (several at once when they pile up), heartbeats
    when idle, and the final `error` or `shutdown` frame.
@@ -104,8 +104,10 @@ subscriber and transaction the router:
   transaction changed two different rows of the subscribed table, because the
   other row's children would otherwise reach this subscriber.
 
-Each subscriber gets its own filtered copy; one subscriber's grant never
-shapes another's frame.
+Subscribers share a frame only if their whitelists list exactly the same tables
+and columns, so one subscriber's grant never shapes the frame of another with a
+different one. The cost of a transaction therefore grows with the number of
+different whitelists: give users of one role the same columns.
 
 ## Refresh
 

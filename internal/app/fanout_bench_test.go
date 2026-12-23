@@ -49,7 +49,7 @@ func BenchmarkFanOut(b *testing.B) {
 					}
 					sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "orders"})
 					sub.WireSendFunc(func([]byte) bool { frames++; return true })
-					sub.Activate(grant.Filter)
+					sub.Activate(grant)
 					bc.Register(sub)
 				}
 				b.ReportAllocs()

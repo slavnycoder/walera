@@ -23,6 +23,13 @@ const (
 // Filter reduces a change to what the subscriber may see; drop hides it.
 type Filter func(c wal.Change) (out wal.Change, drop bool)
 
+// Grant is what a subscriber may see. Subscribers whose grants have equal keys
+// get the same frames, so equal keys must mean equal filters.
+type Grant interface {
+	Key() string
+	Filter(c wal.Change) (out wal.Change, drop bool)
+}
+
 const (
 	statePending int32 = iota // no grant yet: matching transactions are noted, not kept
 	stateMissed               // a matching transaction passed while pending
@@ -60,8 +67,10 @@ type Subscriber struct {
 
 	reasonPtr atomic.Pointer[string]
 
-	state  atomic.Int32
-	filter Filter // written once, before state becomes stateLive
+	state atomic.Int32
+	// Written once, before state becomes stateLive.
+	grantKey string
+	filter   Filter
 }
 
 func NewSubscriber(cfg SubscriberConfig) *Subscriber {
@@ -88,8 +97,8 @@ func NewSubscriber(cfg SubscriberConfig) *Subscriber {
 
 // Activate installs the grant and starts delivery. It returns false when a
 // matching transaction passed before the call: a snapshot read earlier may be stale.
-func (s *Subscriber) Activate(f Filter) (clean bool) {
-	s.filter = f
+func (s *Subscriber) Activate(g Grant) (clean bool) {
+	s.grantKey, s.filter = g.Key(), g.Filter
 	return s.state.Swap(stateLive) == statePending
 }
 
