@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -169,6 +170,116 @@ func waitForOpens(t *testing.T, h *Harness, n int64) {
 	for deadline := time.Now().Add(10 * time.Second); h.Auth.OpenCount() < n; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d snapshots requested; want %d", h.Auth.OpenCount(), n)
+		}
+	}
+}
+
+// Two instances behind a balancer: both stream every change, and stopping one
+// moves only its own clients.
+func Test23TwoInstances(t *testing.T) {
+	t.Parallel()
+	pg, auth := NewPG(t), NewMockAuth(t)
+	grantLists(auth)
+	auth.SetSnapshot(func(ch string) json.RawMessage { return listSnapshot(t, pg, ch) })
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'start')")
+
+	type stream struct {
+		events <-chan SSEEvent
+		errCh  <-chan error
+	}
+	connect := func(b *Binary) stream {
+		events, errCh, closeFn := NewClient(b.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
+		t.Cleanup(closeFn)
+		return stream{events, errCh}
+	}
+	// next fails if the stream ended or anything but typ came first.
+	next := func(s stream, typ, title string) {
+		t.Helper()
+		select {
+		case ev, ok := <-s.events:
+			if !ok || ev.Type != typ || !strings.Contains(string(ev.Data), `"`+title+`"`) {
+				t.Fatalf("got %q %s (open: %t); want %q with %q", ev.Type, ev.Data, ok, typ, title)
+			}
+		case err := <-s.errCh:
+			t.Fatalf("client error: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("no %q with %q", typ, title)
+		}
+	}
+	rename := func(title string) {
+		t.Helper()
+		mustExec(ctx, t, pg, "UPDATE todo_lists SET title = $1 WHERE id = 1", title)
+	}
+
+	first := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
+	second := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
+	first.WaitForReplication(t, 15*time.Second)
+	second.WaitForReplication(t, 15*time.Second)
+	moving, staying := connect(first), connect(second)
+	next(moving, "initial_data", "start")
+	next(staying, "initial_data", "start")
+
+	rename("both")
+	next(moving, "tx", "both")
+	next(staying, "tx", "both")
+
+	if err := first.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM: %v", err)
+	}
+	next(moving, "shutdown", "service_restart")
+	rename("between")
+	next(staying, "tx", "between") // so it cannot follow the new snapshot too
+	moving = connect(second)
+	next(moving, "initial_data", "between")
+
+	rename("after")
+	next(moving, "tx", "after")
+	next(staying, "tx", "after")
+}
+
+// An instance that gets no replication slot waits for one and disturbs nobody.
+func Test23NoFreeSlot(t *testing.T) {
+	t.Parallel()
+	pg, auth := NewPG(t), NewMockAuth(t)
+	grantLists(auth)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	ready := func(b *Binary) bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.BaseURL()+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
+
+	first := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
+	first.WaitForReplication(t, 15*time.Second)
+	events, errCh, closeFn := NewClient(first.BaseURL()).Connect(ctx, "todo_lists/1", "tok")
+	defer closeFn()
+	for i := range 9 { // max_replication_slots is 10
+		pg.CreateLogicalSlot(t, "taken_"+strconv.Itoa(i), false)
+	}
+
+	second := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
+	second.WaitForStderr(t, "all replication slots are in use", 10*time.Second)
+	if ready(second) {
+		t.Error("healthy without a slot")
+	}
+	mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'x')")
+	awaitEvent(t, events, errCh, "tx", 10*time.Second)
+
+	pg.DropSlot(t, "taken_0")
+	second.WaitForReplication(t, 15*time.Second)
+	for deadline := time.Now().Add(5 * time.Second); !ready(second); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("not healthy with a slot")
 		}
 	}
 }

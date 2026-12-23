@@ -10,7 +10,7 @@ WAL through `pgoutput` logical replication, and delivers each committed
 transaction as one SSE frame filtered down to the allowed columns.
 
 The goal is a lightweight, secure real-time layer for small projects: one
-binary, configured by 12 environment variables, no broker and no storage.
+binary, configured by 13 environment variables, no broker and no storage.
 It fails closed — no grant, no data — and re-checks permissions on live
 streams every TTL.
 
@@ -27,7 +27,8 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
   no Debezium/Kafka.
 - PostgreSQL ≥ 14, `wal_level = logical`, direct connection (no PgBouncer),
   temporary replication slot only.
-- Single instance; no clustering, no persistence, no `Last-Event-ID` resume.
+- Instances share nothing; no clustering, no persistence, no `Last-Event-ID`
+  resume. Limits are per instance.
 - Must be `-race`-clean.
 - Security/PII: never log row data, tokens, or secrets; PK values are OK (identifiers, not content); wildcards intended for publicly-enumerable entities only.
 - Configuration errors name the variable, never its value; DSNs in errors

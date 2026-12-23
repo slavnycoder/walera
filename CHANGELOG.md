@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `WALERA_MAX_STREAMS_PER_USER`: streams per `user_id`, 100 by default. It was
+  fixed at 10, too few for a dashboard or a user with many tabs.
+- Running several instances behind a load balancer is documented and tested
+  ([docs/operations.md](docs/operations.md#running-several-instances)).
+
+### Changed
+
+- When more than 10 streams are being opened with the same credentials, the
+  rest wait up to 10 s for their turn instead of getting `429` at once. Keep the
+  proxy's read timeout above 30 s.
+- The replication slot is named `walera_<hostname>_<random>` instead of
+  `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
+  longer names it.
+
+### Fixed
+
+- Instances with the same hostname and PID, such as containers on the host
+  network, could not run at the same time: their slots had the same name.
+- Instances started together on a database without the publication raced to
+  create it, and the losers exited.
+
 ## [5.0.0] - 2026-12-22
 
 ### Changed

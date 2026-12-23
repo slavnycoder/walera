@@ -65,7 +65,7 @@ interface Waiter {
   reject(error: Error): void;
 }
 
-const SILENCE_MS = 40_000; // Walera sends something every 15 s and may take 20 s to open
+const SILENCE_MS = 40_000; // Walera sends something every 15 s and may take 30 s to open
 const CHECK_MS = 5_000;
 const STEADY_MS = 10_000;
 const SPREAD_MS = 2_000; // after replication_gap every client comes back at once

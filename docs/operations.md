@@ -19,14 +19,17 @@ variables Kubernetes injects for a Service named `walera` or `walera-…`
 such as `WALERA_POSTGRESQL_SERVICE_HOST` or `WALERA_PORT_8080_TCP_ADDR`.
 Every other unknown `WALERA_*` variable stops startup.
 
-Instances are independent: each holds its own replication slot (and WAL
-sender) and serves only its own subscribers.
-
 The listener speaks HTTP/1.1 and unencrypted HTTP/2 (h2c) and has no TLS.
 Put a reverse proxy in front for TLS, and disable response buffering for
 `/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). Keep the
-proxy's read timeout above 20 s: opening a stream can take two auth backend
-calls of up to 10 s each.
+proxy's read timeout above 30 s: a stream can wait 10 s for
+[its turn to open](#fixed-limits) and then take two auth backend calls of up to
+10 s each.
+
+Browsers send all streams of a page, and often of several tabs, over one HTTP/2
+connection. If a user may have more than about 100 streams, raise the proxy's limit
+of streams per connection too (nginx: `http2_max_concurrent_streams`, 128 by
+default); beyond it further requests to that host wait.
 
 Two flags exist besides the environment:
 
@@ -41,6 +44,36 @@ Two flags exist besides the environment:
   ```
 
 - `--dev-log` — human-readable console logs instead of JSON.
+
+## Running several instances
+
+Instances share nothing and do not know about each other: start as many as you
+need with the same configuration and put a load balancer in front. Each holds
+its own replication slot, receives every change and serves its own clients.
+
+What more instances give you:
+
+- **Availability.** When one stops, only its clients reconnect. They get a fresh
+  snapshot through another instance, so sticky sessions are not needed.
+- **Connections and fan-out.** Clients, and the work of filtering and encoding
+  changes for them, are divided between the instances.
+
+They do not help with a heavy write load: every instance decodes the whole
+stream of changes, and PostgreSQL does that work once more for each of them.
+
+Keep in mind:
+
+- **PostgreSQL.** Every instance takes one replication slot and one WAL sender.
+  Leave spare ones for a rolling update, when old and new instances overlap (see
+  [docs/postgres.md](postgres.md#server-settings)). An instance that gets no slot
+  answers `503` on `/readyz` and keeps trying; the others are not affected.
+- **Balancer.** Send new streams to the instance with the fewest connections
+  (nginx: `least_conn`) and only to those that are ready (`/readyz`). Open streams
+  do not move, so a new instance fills up as clients reconnect.
+- **Limits are per instance.** With three instances a user can have up to three
+  times `WALERA_MAX_STREAMS_PER_USER` streams.
+- **After a PostgreSQL restart or failover** every instance closes its streams, and
+  the auth backend has to serve a snapshot for all of them at about the same time.
 
 ## Health and readiness
 
@@ -77,7 +110,7 @@ collectors:
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` — includes streams still being opened |
+| `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` — includes streams still being opened, but not those waiting for their turn |
 | `walera_events_sent_total` | counter | `type`: `exact`, `wildcard` — `tx` frames written |
 | `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` — opened streams only |
 | `walera_auth_requests_total` | counter | `result`: `ok`, `unauthorized`, `forbidden`, `not_found`, `unavailable` (handshakes and refreshes) |
@@ -139,13 +172,15 @@ Walera exits with status 1. Give the container at least 10 s to stop (the
 
 ## Fixed limits
 
-Only `WALERA_MAX_CONNECTIONS` is configurable.
+Only `WALERA_MAX_CONNECTIONS` and `WALERA_MAX_STREAMS_PER_USER` are configurable.
+All limits are per instance.
 
 | Limit | Value | When exceeded |
 | --- | --- | --- |
 | Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
-| Streams per `user_id` | 10 | `429` |
-| Streams being opened with the same credentials | 10 | `429` |
+| Streams per `user_id` | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
+| Streams being opened with the same credentials | 10 at once | the rest wait up to 10 s, then `429` |
+| Streams being opened or waiting with the same credentials | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
 | Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |

@@ -8,12 +8,13 @@ Walera reads changes through logical replication with the built-in
 ```ini
 # postgresql.conf — changing wal_level needs a restart
 wal_level = logical
-max_replication_slots = 10   # Walera uses 1 while running
-max_wal_senders = 10         # Walera uses 1 while running
+max_replication_slots = 10   # each Walera instance uses 1
+max_wal_senders = 10         # each Walera instance uses 1
 ```
 
 The defaults for `max_replication_slots` and `max_wal_senders` (10) are
-enough; Walera only requires at least 1 of each and warns
+enough for a few instances, including the extra ones during a rolling update;
+Walera only requires at least 1 of each and warns
 (`low replication slot headroom`) when fewer than 2 slots are free.
 
 Connect Walera to PostgreSQL directly. PgBouncer and other poolers do not
@@ -57,6 +58,7 @@ CREATE PUBLICATION walera_pub FOR TABLE public.items, public.item_tags
 
 or set `WALERA_TABLES=public.items,public.item_tags` and Walera runs exactly
 that statement on first start, when the publication does not exist yet.
+Instances started together agree on it: one creates it, the others check it.
 `TRUNCATE` is never streamed.
 
 Add or remove tables later with `ALTER PUBLICATION walera_pub ADD TABLE …` /
@@ -81,9 +83,10 @@ running with the publication as it is.
 
 ## Replication slot
 
-Walera creates a **temporary** slot (`walera_<hostname>_<pid>`) on every
-connection. PostgreSQL drops it as soon as the connection closes, so a
-stopped Walera never holds back WAL and there is nothing to clean up.
+Walera creates a **temporary** slot on every connection, each time with a new
+name: `walera_<hostname>_<random>`, with only the end of a long hostname.
+PostgreSQL drops the slot as soon as the connection closes, so a stopped
+Walera never holds back WAL and there is nothing to clean up.
 Creating the slot waits for every write transaction open at that moment, so
 avoid long ones: Walera streams nothing and reports itself unhealthy until
 they end. The

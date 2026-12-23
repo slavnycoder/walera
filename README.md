@@ -75,8 +75,9 @@ server answers, and goes back if the server refuses.
 - **No offline work and no replay.** After a break the page gets a new snapshot from your
   backend. When Walera knows that a stream has missed something, it closes the stream
   with a reason; [the few exceptions](docs/protocol.md#delivery-guarantees) are listed.
-- **One process.** It keeps one replication connection and does no clustering. A second
-  instance works on its own.
+- **No clustering.** Instances share nothing. Several behind a load balancer carry more
+  clients and survive the loss of one, but each reads every change, so they do not help
+  with a heavy write load ([how to run them](docs/operations.md#running-several-instances)).
 - **Discipline in your writes.** There are three rules, right below. Walera cannot check
   them for you, and a page whose rule is broken may just stop moving.
 
@@ -188,7 +189,8 @@ command-line configuration.
 | `WALERA_AUTH_FORWARD_COOKIES` | no | empty | Comma-separated cookie names forwarded from the client to the auth backend. |
 | `WALERA_AUTH_FORWARD_HEADERS` | no | empty | Comma-separated header names forwarded from the client to the auth backend. |
 | `WALERA_AUTH_ALLOW_PLAINTEXT` | no | `0` | `1` allows an `http://` auth URL. For local development only. |
-| `WALERA_MAX_CONNECTIONS` | no | `50000` | Maximum concurrent SSE connections; beyond it new ones get `503`. |
+| `WALERA_MAX_CONNECTIONS` | no | `50000` | Maximum concurrent SSE connections; beyond it new ones get `503`. Per instance. |
+| `WALERA_MAX_STREAMS_PER_USER` | no | `100` | Maximum concurrent streams of one `user_id`, over all tabs and devices; beyond it new ones get `429`. Per instance. |
 | `WALERA_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error`. |
 
 Startup fails on any other `WALERA_*` variable, so a typo or an outdated
