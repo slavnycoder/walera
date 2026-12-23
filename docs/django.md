@@ -147,9 +147,19 @@ def read_screen(order_id):
         with connection.cursor() as cursor:
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         return {
-            "orders": list(Order.objects.filter(pk=order_id).values(*COLUMNS["orders"])),
-            "order_items": list(Item.objects.filter(order=order_id).values(*COLUMNS["order_items"])),
+            "orders": read(Order.objects.filter(pk=order_id), COLUMNS["orders"]),
+            "order_items": read(Item.objects.filter(order=order_id), COLUMNS["order_items"]),
         }
+
+
+def read(queryset, columns):
+    """The rows as Walera sends them later: bigint as text."""
+    model = queryset.model._meta
+    big = [name for name in columns if model.get_field(name).db_type(connection) == "bigint"]
+    rows = list(queryset.values(*columns))
+    for row in rows:
+        row.update({name: str(row[name]) for name in big if row[name] is not None})
+    return rows
 ```
 
 Add it to the root URLs as `path("auth/sessions", live.sessions)`. Only Walera
@@ -162,7 +172,10 @@ needs to reach it, so keep it out of your public proxy if you can.
 - Different users may get different columns. If the answer changes while a stream
   is open, the page starts over with a new snapshot within a minute
   (`WALERA_AUTH_TTL`).
-- `JsonResponse` already writes a `Decimal` as text, as Walera does.
+- Ids are `bigint` in Django by default, and Walera sends `bigint` as text, because
+  JavaScript numbers are not exact above 2^53. `read` does the same, or an id would
+  turn from a number into text when its row changes. `JsonResponse` already writes a
+  `Decimal` as text.
 
 ## Settings
 
@@ -241,9 +254,10 @@ const order = createStore({
   url: location.origin,
   table: "orders",
   pk: 42,
-  tables: {
-    orders: { parse: { id: Number, updated_at: (v) => new Date(v) } },
-    order_items: { parse: { id: Number, order_id: Number, price: Number } },
+  tables: ["orders", "order_items"],
+  parse: {
+    orders: { updated_at: (v) => new Date(v) },
+    order_items: { price: Number },
   },
 });
 
@@ -251,8 +265,7 @@ const { tx_id } = await renameItem(7, "Milk"); // your fetch, with the CSRF toke
 await order.synced(tx_id); // the new title is in order.getSnapshot() now
 ```
 
-Convert the ids as here: Django's `bigint` keys are numbers in the snapshot and
-text in the changes. More, React included:
+The ids are text here, `"42"`. More, React included:
 [`@walera/client`](../clients/js/client/README.md) and
 [`@walera/tanstack-db`](../clients/js/tanstack-db/README.md).
 

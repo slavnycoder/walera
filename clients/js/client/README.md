@@ -15,7 +15,8 @@ npm install @walera/client
 It needs a Walera server and an auth backend that returns the snapshot, the
 full state of the screen, as
 [`initial_data`](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#snapshot).
-The example backend of Walera's quick start does not.
+The example backend of Walera's quick start does not. The types need TypeScript
+5.4 or later.
 
 Do not filter rows in the snapshot, by status for example: Walera does not
 filter changes. A row that stops matching would stay, and an excluded one would
@@ -32,8 +33,8 @@ import { createStore } from "@walera/client";
 
 // Rows as your code sees them, after `parse`.
 interface Tables {
-  orders: { id: number; title: string };
-  items: { id: number; order_id: number; title: string; price: number; created_at: Date };
+  orders: { id: string; title: string };
+  items: { id: string; order_id: string; title: string; price: number; created_at: Date };
 }
 
 const openOrder = (id: number) =>
@@ -42,13 +43,8 @@ const openOrder = (id: number) =>
     table: "orders", // the root table
     pk: id, // its row, or "all" for the whole table
     token: () => getAccessToken(), // yours; called before every connection attempt
-    tables: {
-      // every table of the screen; others are ignored with a warning
-      orders: { parse: { id: Number } },
-      items: {
-        parse: { id: Number, order_id: Number, price: Number, created_at: (v) => new Date(v) },
-      },
-    },
+    tables: ["orders", "items"], // every table of the screen
+    parse: { items: { price: Number, created_at: (v) => new Date(v) } }, // optional
   });
 
 const order = openOrder(42);
@@ -59,7 +55,14 @@ order.subscribe(() => {
 ```
 
 - Rows are in a `Map` by primary key, always as text: `tables.items.get("7")`.
-  The key column is `id`; set another with `key`, next to `parse`.
+  The key column is `id`; set another with `key: { tags: "slug" }`.
+- `tables` says what the client keeps. It is not sent to the server: your backend
+  decides what arrives. Rows of a table that is not listed are ignored with a
+  warning.
+- `<Tables>` gives the rows their types and has the names of tables and columns
+  checked; without it the rows are `any`. TypeScript does not notice a table that
+  is missing from `tables`. A list kept in a variable needs `as const`;
+  `TablesOptions<Tables>` is the type of `tables`, `parse` and `key` together.
 - Every table needs a single-column primary key of type `smallint`, `integer`,
   `bigint`, `uuid` or `text`. Walera sends no changes for other tables.
 - Write `pk` as PostgreSQL prints it: `42`, not `042`; UUIDs in lower case.
@@ -69,10 +72,15 @@ order.subscribe(() => {
   `bigint` and `numeric` as strings and timestamps as RFC 3339
   ([value types](https://github.com/slavnycoder/walera/blob/master/docs/protocol.md#frames)). It is not
   called for `null`.
-- Convert `bigint` ids, Django's default, and the columns that refer to them, as
-  above. If your backend sends them as numbers, they otherwise turn into text when
-  the row changes, and `item.order_id === order.id` stops matching. Ids above
-  2^53 must be strings in the snapshot too; do not convert them.
+- `bigint` ids, Django's default, are text in changes. Send them as text in the
+  snapshot too ([with Django](https://github.com/slavnycoder/walera/blob/master/docs/django.md#permissions-and-snapshot)).
+  Numbers would turn into text when the row changes, and
+  `item.order_id === order.id` would stop matching.
+- Text sorts `"10"` before `"9"`. If you want ids as numbers, convert each of them
+  and every column that refers to them:
+  `parse: { orders: { id: Number }, items: { id: Number, order_id: Number } }`. This
+  also helps when you cannot change what the backend sends. Do not convert ids above
+  2^53.
 
 ## React
 

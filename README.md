@@ -34,8 +34,8 @@ every minute:
   "user_id": "alice",
   "tables": {"orders": ["id", "title"], "items": ["id", "order_id", "title"]},
   "initial_data": {
-    "orders": [{"id": 42, "title": "Food"}],
-    "items": [{"id": 7, "order_id": 42, "title": "Milk"}]
+    "orders": [{"id": "42", "title": "Food"}],
+    "items": [{"id": "7", "order_id": "42", "title": "Milk"}]
   }
 }
 ```
@@ -48,7 +48,7 @@ const order = createStore({
   table: "orders",
   pk: 42,
   token: () => getAccessToken(),
-  tables: { orders: { parse: { id: Number } }, items: { parse: { id: Number, order_id: Number } } },
+  tables: ["orders", "items"],
 });
 order.subscribe(() => render(order.getSnapshot().tables));
 ```

@@ -12,7 +12,7 @@ npm install @walera/tanstack-db @tanstack/react-db
 It needs a Walera server and an auth backend that returns a snapshot. Start with
 the [README of `@walera/client`](https://github.com/slavnycoder/walera/tree/master/clients/js/client#readme):
 the connection options are the same, and so are the rules for snapshots, ids and
-`parse`.
+`parse`. The types need TypeScript 5.4 or later.
 
 ## Quick start
 
@@ -33,11 +33,9 @@ function openOrder(id: number) {
     table: "orders", // the root table
     pk: id, // its row, or "all" for the whole table
     token: () => getAccessToken(), // yours
-    tables: {
-      // every table of the screen
-      orders: { parse: { id: Number } },
-      items: { parse: { id: Number, order_id: Number } },
-    },
+    tables: ["orders", "items"], // every table of the screen
+    // bigint ids come as text, which would sort "10" before "9"
+    parse: { orders: { id: Number }, items: { id: Number, order_id: Number } },
   });
   const orders = createCollection(source.options("orders"));
   const items = createCollection(source.options("items"));
