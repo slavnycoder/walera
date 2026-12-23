@@ -3,10 +3,12 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -22,18 +24,20 @@ type PG struct {
 	DSN       string
 }
 
-func NewPG(t *testing.T) *PG {
+// NewPG starts the PostgreSQL of TEST_POSTGRES_IMAGE; args go to the server.
+func NewPG(t *testing.T, args ...string) *PG {
 	t.Helper()
 	ctx := context.Background()
 
 	c, err := postgres.Run(ctx,
-		"postgres:18-alpine",
+		cmp.Or(os.Getenv("TEST_POSTGRES_IMAGE"), "postgres:19-alpine"),
 		postgres.WithDatabase("walera_test"),
 		postgres.WithUsername("walera"),
 		postgres.WithPassword("walera"),
 		postgres.WithConfigFile("testdata/postgresql-walera.conf"),
 		postgres.WithInitScripts("testdata/001_publication.sql", "testdata/002_tx_scoped_tables.sql"),
 		postgres.WithSQLDriver("pgx"),
+		testcontainers.WithCmdArgs(args...),
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
 				WithOccurrence(2).

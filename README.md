@@ -214,8 +214,8 @@ with six ways to try to break in.
 
 ## PostgreSQL requirements
 
-- PostgreSQL 14 or newer with `wal_level = logical`, connected directly (not
-  through PgBouncer).
+- PostgreSQL 14 or newer, connected directly (not through PgBouncer). Before
+  PostgreSQL 19 it needs `wal_level = logical`; 19 works with its defaults.
 - A role with the `REPLICATION` attribute. Walera itself needs no `SELECT` on
   the published tables (it does not copy initial data).
 - A publication listing tables explicitly (`FOR TABLE …`), or `WALERA_TABLES`

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Running several instances behind a load balancer is documented and tested
   ([docs/operations.md](docs/operations.md#running-several-instances)).
 
+- PostgreSQL 19 works with its default `wal_level = replica`: `logical` is no longer
+  required there ([docs/postgres.md](docs/postgres.md#server-settings)).
+
 ### Changed
 
 - When more than 10 streams are being opened with the same credentials, the

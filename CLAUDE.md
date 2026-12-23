@@ -25,8 +25,8 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 - Go 1.26 (`go.mod`: `go 1.26.12`).
 - Replication via `github.com/jackc/pglogrepl` and `pgoutput`; no `wal2json`,
   no Debezium/Kafka.
-- PostgreSQL ≥ 14, `wal_level = logical`, direct connection (no PgBouncer),
-  temporary replication slot only.
+- PostgreSQL ≥ 14, `wal_level = logical` (19+ also `replica`), direct
+  connection (no PgBouncer), temporary replication slot only.
 - Instances share nothing; no clustering, no persistence, no `Last-Event-ID`
   resume. Limits are per instance.
 - Must be `-race`-clean.
@@ -60,7 +60,7 @@ with one version and tag (`js-v*`); each has its own `CHANGELOG.md`.
 ```bash
 make build                                      # ./cdc-sse
 make test                                       # go test -race ./...
-make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+
+make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+; TEST_POSTGRES_IMAGE picks the server
 go vet ./... && go vet -tags=integration ./...
 golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # golangci-lint v2.15.0
 make deps-check                                 # one-way internal/ import graph

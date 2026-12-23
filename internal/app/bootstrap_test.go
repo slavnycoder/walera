@@ -142,9 +142,26 @@ func TestVerifyPGPrereqsUnit(t *testing.T) {
 		t.Fatalf("verifyPGPrereqs ok: %v", err)
 	}
 
-	badWal := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{"replica"}}}}
-	if err := verifyPGPrereqs(ctx, badWal, zerolog.Nop()); err == nil || !strings.Contains(err.Error(), "wal_level") {
-		t.Fatalf("verifyPGPrereqs wal_level err = %v", err)
+	// PostgreSQL 19 raises replica to logical by itself while a slot exists.
+	for _, tc := range []struct {
+		level   string
+		version int
+		ok      bool
+	}{
+		{"replica", 180003, false},
+		{"replica", 190000, true},
+		{"minimal", 190000, false},
+	} {
+		db := &fakeBootstrapDB{rowResults: []fakeRow{
+			{values: []any{tc.level}},
+			{values: []any{tc.version}},
+			{values: []any{"2"}},
+			{values: []any{"3"}},
+		}}
+		err := verifyPGPrereqs(ctx, db, zerolog.Nop())
+		if tc.ok && err != nil || !tc.ok && (err == nil || !strings.Contains(err.Error(), "wal_level")) {
+			t.Errorf("wal_level = %s on %d: err = %v", tc.level, tc.version, err)
+		}
 	}
 
 	badSlots := &fakeBootstrapDB{rowResults: []fakeRow{

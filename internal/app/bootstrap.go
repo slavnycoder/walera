@@ -60,7 +60,17 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 		return err
 	}
 	if setting != "logical" {
-		return failPGSetting("wal_level", setting, "logical")
+		version, err := serverVersion(ctx, conn)
+		if err != nil {
+			return err
+		}
+		// PostgreSQL 19 raises replica to logical by itself while a slot exists.
+		if version < 190000 {
+			return failPGSetting("wal_level", setting, "logical")
+		}
+		if setting != "replica" {
+			return failPGSetting("wal_level", setting, "replica or logical")
+		}
 	}
 	logger.Info().Str("setting", "wal_level").Str("value", setting).Msg("postgres prereq verified")
 	if err := verifyAtLeastOne("max_replication_slots"); err != nil {
@@ -70,6 +80,17 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 		return err
 	}
 	return nil
+}
+
+// serverVersion returns server_version_num, for example 190000.
+func serverVersion(ctx context.Context, conn bootstrapDB) (int, error) {
+	var version int
+	if err := conn.QueryRow(ctx,
+		"SELECT current_setting('server_version_num')::int",
+	).Scan(&version); err != nil {
+		return 0, fmt.Errorf("server version check failed: %w", err)
+	}
+	return version, nil
 }
 
 func verifyReplicationRole(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) error {
@@ -126,11 +147,9 @@ func errAllTablesPublication(name string) error {
 // publicationHasSchemas reports whether the publication includes whole
 // schemas (FOR TABLES IN SCHEMA, PG 15+). PG 14 has no such publications.
 func publicationHasSchemas(ctx context.Context, conn bootstrapDB, name string) (bool, error) {
-	var version int
-	if err := conn.QueryRow(ctx,
-		"SELECT current_setting('server_version_num')::int",
-	).Scan(&version); err != nil {
-		return false, fmt.Errorf("server version check failed: %w", err)
+	version, err := serverVersion(ctx, conn)
+	if err != nil {
+		return false, err
 	}
 	if version < 150000 {
 		return false, nil

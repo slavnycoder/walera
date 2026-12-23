@@ -26,16 +26,11 @@ testbin/cdc-sse: $(shell find cmd internal -name '*.go') go.mod go.sum
 	@mkdir -p testbin
 	go build -o testbin/cdc-sse $(CMD)
 
-# The `-tags=integration` flag and the explicit
-# `./test/integration/...` path are MANDATORY. Without the tag, the
-# `//go:build integration`-gated test files compile to zero tests and the
-# target appears to pass while running nothing. Without the explicit path
-# `./test/integration/...`, `./...` would still pass because the build tag
-# filters every file; this restriction documents intent and prevents future
-# accidental "go test -tags=integration ./..." invocations from sweeping in
-# unintended packages. Needs Docker and Node.js 22.6+ (the JavaScript client).
+# Without `-tags=integration` these packages run no integration tests and still
+# pass. Needs Docker and Node.js 22.6+ (the JavaScript client). Another
+# PostgreSQL: TEST_POSTGRES_IMAGE=postgres:18-alpine make test-integration.
 test-integration: testbin/cdc-sse
-	go test -tags=integration -race -timeout $(INTEGRATION_TIMEOUT) ./test/integration/...
+	go test -tags=integration -race -timeout $(INTEGRATION_TIMEOUT) ./internal/app/ ./test/integration/
 
 # `test-all` runs the unit suite first (fast feedback) then integration. It
 # has no recipe — Make handles the prerequisite chain.

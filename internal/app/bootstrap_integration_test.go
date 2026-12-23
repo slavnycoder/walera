@@ -3,8 +3,10 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +23,7 @@ func bootPGSuper(t *testing.T) (host string, port string) {
 	ctx := context.Background()
 
 	c, err := postgres.Run(ctx,
-		"postgres:18-alpine",
+		cmp.Or(os.Getenv("TEST_POSTGRES_IMAGE"), "postgres:19-alpine"),
 		postgres.WithDatabase("walera_test"),
 		postgres.WithUsername("walera"),
 		postgres.WithPassword("walera"),

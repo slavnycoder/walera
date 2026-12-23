@@ -69,7 +69,7 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 	}
 
 	var start pglogrepl.LSN
-	var slotStart string
+	var slotStart pglogrepl.LSN
 	last := make(chan pgx.Tx, 1)
 	cfg := wal.Defaults()
 	cfg.ReplicationDSN = walconn.ReplicationDSN(pg.ReplicationDSN())
@@ -80,7 +80,7 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 			start = wal.CurrentLSN()
 			select {
 			case tx := <-last:
-				if err := tx.QueryRow(ctx, "SELECT confirmed_flush_lsn::text FROM pg_replication_slots").Scan(&slotStart); err != nil {
+				if err := tx.QueryRow(ctx, "SELECT confirmed_flush_lsn FROM pg_replication_slots").Scan(&slotStart); err != nil {
 					t.Error(err)
 				}
 				if err := tx.Commit(ctx); err != nil {
@@ -108,7 +108,7 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 		if tx.CommitLSN <= start {
 			t.Errorf("CommitLSN = %s, CurrentLSN at slot creation = %s; a new stream would skip this transaction", tx.CommitLSN, start)
 		}
-		return tx.CommitLSN.String() == slotStart
+		return tx.CommitLSN == slotStart
 	case <-ctx.Done():
 		t.Fatal("the transaction was not streamed")
 		return false
