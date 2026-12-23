@@ -363,6 +363,19 @@ func (r *Reader) deliver(ctx context.Context, tx Tx) error {
 	}
 }
 
+// dropQueued empties the queue. After a failover the new server's positions can
+// be lower, and transactions of the old one would pass as new changes. Whoever
+// waited for them is dropped with the new slot.
+func (r *Reader) dropQueued() {
+	for {
+		select {
+		case <-r.txCh:
+		default:
+			return
+		}
+	}
+}
+
 func handleKeepaliveMsg(pkm pglogrepl.PrimaryKeepaliveMessage, sendStandby func(context.Context)) bool {
 	if pkm.ReplyRequested {
 		sendStandby(context.Background())

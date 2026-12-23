@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   end ([docs/operations.md](docs/operations.md#health-and-readiness)). For its replication
   connection Walera sets `wal_sender_timeout` to 60 s
   ([docs/postgres.md](docs/postgres.md#replication-slot)).
+- After a failover to a server with a lower WAL position, a new stream could receive
+  transactions of the old server that were still queued.
 
 ## [5.1.0] - 2026-12-23
 

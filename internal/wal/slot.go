@@ -34,6 +34,7 @@ func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) error {
 	// and including their start.
 	r.lsn.Store(uint64(start - 1))
 	r.log.Info().Str("start_lsn", start.String()).Str("slot", name).Msg("replication slot created")
+	r.dropQueued()
 	// The slot holds every change from here on. Streams dropped next may be back
 	// at once and must not be refused.
 	r.connected.Store(true)
