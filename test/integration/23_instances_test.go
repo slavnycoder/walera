@@ -246,13 +246,14 @@ func Test23NoFreeSlot(t *testing.T) {
 
 	second := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
 	second.WaitForStderr(t, "all replication slots are in use", 10*time.Second)
-	resp, err := http.Get(second.BaseURL() + "/readyz")
+	// Not /readyz: it answers 503 before its first probe too.
+	resp, err := http.Get(second.BaseURL() + "/healthz")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("/readyz without a slot = %d; want 503", resp.StatusCode)
+		t.Errorf("/healthz without a slot = %d; want 503", resp.StatusCode)
 	}
 	mustExec(ctx, t, pg, "INSERT INTO todo_lists (id, title) VALUES (1, 'x')")
 	awaitEvent(t, events, errCh, "tx", 10*time.Second)
