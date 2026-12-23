@@ -36,11 +36,7 @@ const writeChunk = 256 << 10
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
 	// A snapshot would look live, but no change could follow it, and the next
 	// slot closes the stream.
-	if !h.wal.Connected() {
-		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
-		return
-	}
-	if !h.limits.AcquireGlobal() {
+	if !h.wal.Connected() || !h.limits.AcquireGlobal() {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
@@ -63,7 +59,8 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 
 	// Read after the wait: an older position lets in changes the snapshot will
 	// have, and one from before a failover could skip new ones.
-	if sc.StartLSN == 0 {
+	defaultStart := sc.StartLSN == 0
+	if defaultStart {
 		sc.StartLSN = h.wal.CurrentLSN()
 	}
 	sub := router.NewSubscriber(sc)
@@ -73,6 +70,13 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		sub.Drop("client_closed")
 		h.bc.Deregister(sub)
 	}()
+	// The slot may have gone during the wait. A position that moved back means a
+	// new slot after a failover, which may have dropped the old streams before
+	// this one was registered. A client's own position may be ahead of ours.
+	if !h.wal.Connected() || defaultStart && h.wal.CurrentLSN() < sc.StartLSN {
+		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+		return
+	}
 
 	// A dropped subscriber must not wait for a slow backend.
 	ctx, cancel := context.WithCancel(r.Context())

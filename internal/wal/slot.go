@@ -10,12 +10,12 @@ import (
 )
 
 // startSlot creates a temporary slot and starts streaming from it.
-func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) (name string, err error) {
+func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) error {
 	hostname, err := os.Hostname()
 	if err != nil {
 		hostname = "unknown"
 	}
-	name = r.cfg.NewSlotName(hostname)
+	name := r.cfg.NewSlotName(hostname)
 
 	r.log.Info().Str("slot", name).Msg("creating replication slot; waiting for open transactions to finish")
 	slot, err := pglogrepl.CreateReplicationSlot(ctx, conn, name, "pgoutput",
@@ -24,11 +24,11 @@ func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) (name strin
 			Mode:      pglogrepl.LogicalReplication,
 		})
 	if err != nil {
-		return "", fmt.Errorf("wal: CreateReplicationSlot %q: %w", name, err)
+		return fmt.Errorf("wal: CreateReplicationSlot %q: %w", name, err)
 	}
 	start, err := pglogrepl.ParseLSN(slot.ConsistentPoint)
 	if err != nil {
-		return "", fmt.Errorf("wal: ParseLSN %q: %w", slot.ConsistentPoint, err)
+		return fmt.Errorf("wal: ParseLSN %q: %w", slot.ConsistentPoint, err)
 	}
 	// A commit can sit exactly at start, and subscribers skip commits up to
 	// and including their start.
@@ -48,8 +48,8 @@ func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) (name strin
 			},
 		})
 	if err != nil {
-		return "", fmt.Errorf("wal: StartReplication %q: %w", name, err)
+		return fmt.Errorf("wal: StartReplication %q: %w", name, err)
 	}
 	r.log.Info().Str("publication", string(r.cfg.PublicationName)).Msg("replication started")
-	return name, nil
+	return nil
 }

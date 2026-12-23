@@ -73,8 +73,11 @@ Keep in mind:
 - **Balancer.** Send new streams to the instance with the fewest connections
   (nginx: `least_conn`) and only while its `/readyz` answers `200`: otherwise it
   refuses them with `503`. Open-source nginx has no active health checks: let it
-  try another instance (`proxy_next_upstream error timeout http_503`). Open streams
-  do not move, so a new instance fills up as clients reconnect.
+  try one more instance with `proxy_next_upstream error timeout http_503` and
+  `proxy_next_upstream_tries 2`, and set `max_fails=0` on every `server`, or a
+  single `503` takes that instance out for 10 s. Walera also answers `503` when the
+  auth backend fails, so those handshakes are repeated on another instance too.
+  Open streams do not move, so a new instance fills up as clients reconnect.
 - **Limits are per instance.** With three instances a user can have up to three
   times `WALERA_MAX_STREAMS_PER_USER` streams.
 - **Metrics are per instance.** Scrape each one directly, not through the balancer.
@@ -83,7 +86,7 @@ Keep in mind:
 
 | Endpoint | `200` | `503` |
 | --- | --- | --- |
-| `GET /healthz` | Connected to PostgreSQL and streaming from a replication slot. | Body `pg disconnected`. |
+| `GET /healthz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
 | `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` (or `not yet probed` right after start). |
 
 Both report PostgreSQL only. `/readyz` serves the result of a probe that
@@ -153,7 +156,6 @@ groups:
         annotations:
           summary: Clients are being dropped for not keeping up.
       - alert: WaleraReplicationGap
-        # Also fires when clients connect at startup before the first slot exists.
         expr: increase(walera_subscriber_disconnects_total{reason="replication_gap"}[15m]) > 0
         annotations:
           summary: Replication was interrupted; all streams were closed for a fresh snapshot.

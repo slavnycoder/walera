@@ -23,16 +23,33 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
-type stubWAL struct{ down bool }
+type stubWAL struct {
+	down atomic.Bool
+	lsn  atomic.Uint64
+}
 
-func (s *stubWAL) Connected() bool           { return !s.down }
-func (s *stubWAL) CurrentLSN() pglogrepl.LSN { return 0 }
+func (s *stubWAL) Connected() bool           { return !s.down.Load() }
+func (s *stubWAL) CurrentLSN() pglogrepl.LSN { return pglogrepl.LSN(s.lsn.Load()) }
+
+// beforeRegister runs its hook when the stream has its start position but the
+// router does not know the stream yet.
+type beforeRegister struct {
+	broadcaster
+	hook func()
+}
+
+func (b beforeRegister) Register(sub *router.Subscriber) {
+	b.hook()
+	b.broadcaster.Register(sub)
+}
 
 // A stream without a slot would show its snapshot as live and never change it.
 func TestOpen_NoSlot_503(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
-	kit.h.wal = &stubWAL{down: true}
+	stub := &stubWAL{}
+	stub.down.Store(true)
+	kit.h.wal = stub
 	srv := newTestServer(t, kit.h)
 
 	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
@@ -45,6 +62,41 @@ func TestOpen_NoSlot_503(t *testing.T) {
 	}
 	if got := kit.backend.hits.Load(); got != 0 {
 		t.Errorf("backend calls = %d; want 0", got)
+	}
+}
+
+// The slot can go, or be replaced after a failover, while a stream is opening.
+func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, query string
+		change      func(*stubWAL)
+		status      int
+	}{
+		{"slot_lost", "", func(s *stubWAL) { s.down.Store(true) }, http.StatusServiceUnavailable},
+		{"slot_lost_since_lsn", "?since_lsn=0/300", func(s *stubWAL) { s.down.Store(true) }, http.StatusServiceUnavailable},
+		{"position_moved_back", "", func(s *stubWAL) { s.lsn.Store(0x100) }, http.StatusServiceUnavailable},
+		{"position_moved_on", "", func(s *stubWAL) { s.lsn.Store(0x280) }, http.StatusOK},
+		{"since_lsn_ahead", "?since_lsn=0/300", func(*stubWAL) {}, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, nil, nil)
+			validMapBackend(kit.backend)
+			stub := &stubWAL{}
+			stub.lsn.Store(0x200)
+			kit.h.wal = stub
+			kit.h.bc = beforeRegister{kit.bc, func() { tc.change(stub) }}
+			srv := newTestServer(t, kit.h)
+
+			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42"+tc.query)
+			if resp.StatusCode != tc.status {
+				t.Errorf("status = %d; want %d", resp.StatusCode, tc.status)
+			}
+			if got := kit.backend.hits.Load(); tc.status != http.StatusOK && got != 0 {
+				t.Errorf("backend calls = %d; want 0", got)
+			}
+		})
 	}
 }
 

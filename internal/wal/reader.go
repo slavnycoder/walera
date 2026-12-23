@@ -195,12 +195,9 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	r.replConn = &pgConnAdapter{conn: pgConn}
 
-	slotName, err := r.startSlot(ctx, pgConn)
-	if err != nil {
+	if err := r.startSlot(ctx, pgConn); err != nil {
 		return err
 	}
-	r.log.Info().Str("slot", slotName).Msg("starting WAL reader")
-
 	return r.runLoop(ctx)
 }
 

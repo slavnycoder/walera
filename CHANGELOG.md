@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IntervalStyle` and `TimeZone` for its own connection. This also changes types sent as
   plain text: `tstzrange` is always in UTC, `interval[]` always in ISO 8601.
 - The string `"NULL"` in an array arrived as `null`.
+- After a failover to a server with a lower WAL position, a stream opened at that
+  moment could skip changes silently. It now gets `503`.
 - Walera exited with code 0 when it could not listen on `WALERA_ADDR`. Now it is 1, so
   that `restart: on-failure` and similar rules work.
 - Instances started together on a database without the publication raced to
