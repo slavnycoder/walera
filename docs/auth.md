@@ -106,11 +106,13 @@ reconnect.
 
 ### Changing or removing an alias
 
-Follow the same steps. The rule for the new name holds too, except that after a removal
-it is the table's own name.
+Follow the same steps. The rule for the new name holds too. After a removal the new name
+is the table's own: if clients know it as another table, stop all instances, update the
+backend, and only then start them.
 
 One thing differs: Walera does not refuse the old alias, so pages that still use it get
-a snapshot and then no changes. Do step 4 right after step 2, and they get `403`.
+a snapshot and then no changes. Do step 4 right after step 2: new streams of the old name
+then get `403`, and open ones end with `auth_revoked` at their next refresh.
 
 ### Renaming a table that has an alias
 
