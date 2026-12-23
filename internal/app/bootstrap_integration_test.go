@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,6 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
-
-	"github.com/walera/walera/internal/wal"
 )
 
 func bootPGSuper(t *testing.T) (host string, port string) {
@@ -92,7 +91,7 @@ func TestPublicationHasSchemas_RealPG(t *testing.T) {
 }
 
 // Which names PostgreSQL lists for a publication decides whether an alias fits.
-func TestBootstrapPublication_AliasesRealPG(t *testing.T) {
+func TestPublicationTables_RealPG(t *testing.T) {
 	host, port := bootPGSuper(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -108,24 +107,14 @@ func TestBootstrapPublication_AliasesRealPG(t *testing.T) {
 			t.Fatalf("%s: %v", ddl, err)
 		}
 	}
-	for _, tc := range []struct {
-		publication, table string
-		tables             []string
-		ok                 bool
-	}{
-		{"pub_leaf", "public.Order", nil, true},
-		{"pub_leaf", "public.order", nil, false},
-		{"pub_leaf", "public.events", nil, false},
-		{"pub_leaf", "public.events_1", nil, true},
-		{"pub_root", "public.events", nil, true},
-		{"pub_root", "public.events_1", nil, false},
-		{"pub_created", "public.events", []string{"public.events"}, false},
+	for name, want := range map[string][]string{
+		"pub_leaf": {"public.Order", "public.events_1"},
+		"pub_root": {"public.Order", "public.events"},
 	} {
-		err := bootstrapPublication(ctx, conn, bootstrapConfig{
-			PublicationName: tc.publication, Tables: tc.tables, Aliases: wal.Aliases{tc.table: "alias"},
-		}, zerolog.Nop())
-		if tc.ok && err != nil || !tc.ok && (err == nil || !strings.Contains(err.Error(), "is not in the publication")) {
-			t.Errorf("%s, alias of %s: err = %v; want ok = %v", tc.publication, tc.table, err, tc.ok)
+		got, err := publicationTables(ctx, conn, name)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v; want %q, nil", name, got, err, want)
 		}
 	}
 }

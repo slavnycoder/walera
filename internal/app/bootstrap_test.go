@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -322,46 +323,58 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 }
 
 func TestBootstrapPublication_Aliases(t *testing.T) {
-	existing := []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{2}}}
 	missing := []fakeRow{{err: pgx.ErrNoRows}}
-	published := func(tables ...string) []pgx.Rows {
-		var rows [][]any
-		for _, t := range tables {
-			rows = append(rows, []any{t})
-		}
-		return []pgx.Rows{&fakeRows{values: rows}}
-	}
+	existing := []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{2}}}
+	fits := []string{"public.shop_order", "public.tags"}
+	taken := []string{"public.shop_order", "public.orders"}
+	boom := errors.New("boom")
+	const (
+		wouldCreate  = "the publication would be created from WALERA_TABLES: aliases: "
+		notPublished = `"public.shop_order" is not in the publication`
+		nameTaken    = `"public.orders" is published under its own name`
+		unchecked    = "aliases cannot be checked"
+	)
 	for name, tc := range map[string]struct {
-		db      *fakeBootstrapDB
-		tables  []string
-		want    string // "" for success
-		creates int
+		answers                              []fakeRow
+		tables, published                    []string
+		createErr, queryErr, scanErr, rowErr error
+		want                                 string // "" for success
+		creates                              int
 	}{
-		"existing": {&fakeBootstrapDB{rowResults: existing, queryRows: published("public.shop_order", "public.tags")}, nil, "", 0},
-		"existing, not published": {&fakeBootstrapDB{rowResults: existing, queryRows: published("public.tags")}, nil,
-			`"public.shop_order" is not in the publication`, 0},
-		"existing, name taken": {&fakeBootstrapDB{rowResults: existing, queryRows: published("public.shop_order", "public.orders")}, nil,
-			`"public.orders" is published under its own name`, 0},
-		"existing, unknown tables": {&fakeBootstrapDB{rowResults: existing, queryErrs: []error{errors.New("boom")}}, nil,
-			"aliases cannot be checked", 0},
-		"created": {&fakeBootstrapDB{rowResults: missing, queryRows: published("public.shop_order")}, []string{"public.shop_order"}, "", 1},
-		"not created without the table": {&fakeBootstrapDB{rowResults: missing}, []string{"public.tags"},
-			`"public.shop_order" is not in the publication`, 0},
-		"not created with the name taken": {&fakeBootstrapDB{rowResults: missing}, []string{"public.shop_order", "public.orders"},
-			`"public.orders" is published under its own name`, 0},
+		"existing":                {answers: existing, published: fits},
+		"existing, not published": {answers: existing, published: []string{"public.tags"}, want: notPublished},
+		"existing, name taken":    {answers: existing, published: taken, want: nameTaken},
+		"existing, query fails":   {answers: existing, queryErr: boom, want: unchecked},
+		"existing, scan fails":    {answers: existing, published: fits, scanErr: boom, want: unchecked},
+		"existing, list cut off":  {answers: existing, published: fits, rowErr: boom, want: unchecked},
+		"created":                 {answers: missing, tables: fits, published: fits, creates: 1},
+		"not created without the table": {answers: missing, tables: []string{"public.tags"},
+			want: wouldCreate + "table " + notPublished},
+		"not created with the name taken": {answers: missing, tables: taken, want: wouldCreate + nameTaken},
 		// PostgreSQL lists the partitions of a partitioned table, not the table.
-		"created, another table listed": {&fakeBootstrapDB{rowResults: missing, queryRows: published("public.shop_order_2026")}, []string{"public.shop_order"},
-			`"public.shop_order" is not in the publication`, 1},
+		"created, another table listed": {answers: missing, tables: fits, published: []string{"public.shop_order_2026"},
+			want: notPublished, creates: 1},
+		"created by another instance, name taken": {answers: slices.Concat(missing, existing), tables: fits, published: taken,
+			createErr: &pgconn.PgError{Code: "42710"}, want: nameTaken, creates: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := bootstrapPublication(context.Background(), tc.db, bootstrapConfig{
+			db := &fakeBootstrapDB{rowResults: tc.answers, execErrs: []error{tc.createErr}}
+			for range 2 { // WALERA_TABLES and the aliases are compared with a list each
+				rows := &fakeRows{scanErr: tc.scanErr, err: tc.rowErr}
+				for _, table := range tc.published {
+					rows.values = append(rows.values, []any{table})
+				}
+				db.queryRows = append(db.queryRows, rows)
+				db.queryErrs = append(db.queryErrs, tc.queryErr)
+			}
+			err := bootstrapPublication(context.Background(), db, bootstrapConfig{
 				PublicationName: "pub", Tables: tc.tables, Aliases: wal.Aliases{"public.shop_order": "orders"},
 			}, zerolog.Nop())
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("err = %v; want %q", err, tc.want)
 			}
-			if len(tc.db.execSQL) != tc.creates {
-				t.Errorf("exec = %q; want %d statements", tc.db.execSQL, tc.creates)
+			if len(db.execSQL) != tc.creates {
+				t.Errorf("exec = %q; want %d statements", db.execSQL, tc.creates)
 			}
 		})
 	}
@@ -399,8 +412,16 @@ func TestCheckSlotHeadroomUnit(t *testing.T) {
 func TestBootstrapVerifyTablesUnit(t *testing.T) {
 	ctx := context.Background()
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.b"}, {"public.a"}}}}}, "pub", []string{"public.a", "public.b"}, zerolog.Nop())
-	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.extra"}}}}}, "pub", []string{"public.missing"}, zerolog.Nop())
-	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryErrs: []error{errors.New("boom")}}, "pub", []string{"public.a"}, zerolog.Nop())
+	var buf bytes.Buffer
+	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.extra"}, {"public.a"}}}}}, "pub", []string{"public.a", "public.missing"}, zerolog.New(&buf))
+	if got := buf.String(); !strings.Contains(got, `"missing_from_publication":["public.missing"]`) || !strings.Contains(got, `"extra_in_publication":["public.extra"]`) {
+		t.Errorf("different lists: log = %s; want one missing and one extra table", got)
+	}
+	buf.Reset()
+	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryErrs: []error{errors.New("boom")}}, "pub", []string{"public.a"}, zerolog.New(&buf))
+	if !strings.Contains(buf.String(), `"publication":"pub"`) {
+		t.Errorf("failed listing: log = %s; want the publication field", buf.String())
+	}
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, scanErr: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, err: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
 }
@@ -411,7 +432,7 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 	cfg.WAL.PublicationName = "pub"
 	cfg.WAL.SlotHeadroomMin = 2
 
-	db := &fakeBootstrapDB{rowResults: []fakeRow{
+	answers := []fakeRow{
 		{values: []any{"logical"}},
 		{values: []any{"2"}},
 		{values: []any{"2"}},
@@ -422,9 +443,15 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 		{values: []any{1}},
 		{values: []any{10}},
 		{values: []any{2}},
-	}}
-	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), db); err != nil {
+	}
+	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), &fakeBootstrapDB{rowResults: answers}); err != nil {
 		t.Fatalf("prepareDatabase ok: %v", err)
+	}
+
+	cfg.WAL.Aliases = wal.Aliases{"public.shop_order": "orders"}
+	aliased := &fakeBootstrapDB{rowResults: answers, queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.tags"}}}}}
+	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), aliased); err == nil || !strings.Contains(err.Error(), "is not in the publication") {
+		t.Errorf("alias of an unpublished table: err = %v", err)
 	}
 
 	fail := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{"replica"}}}}

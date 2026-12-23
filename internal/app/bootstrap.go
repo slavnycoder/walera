@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -199,7 +199,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 		}
 		// Before CREATE: a publication made from a wrong list would stay.
 		if err := cfg.Aliases.CheckTables(cfg.Tables); err != nil {
-			return err
+			return fmt.Errorf("the publication would be created from WALERA_TABLES: %w", err)
 		}
 		ddl := fmt.Sprintf(
 			"CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete')",
@@ -262,19 +262,11 @@ func publicationTables(ctx context.Context, conn bootstrapDB, publication string
 		"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
 		publication,
 	)
-	if err != nil {
-		return nil, fmt.Errorf("list the tables of publication %q: %w", publication, err)
-	}
-	defer rows.Close()
 	var tables []string
-	for rows.Next() {
-		var table string
-		if err := rows.Scan(&table); err != nil {
-			return nil, fmt.Errorf("list the tables of publication %q: %w", publication, err)
-		}
-		tables = append(tables, table)
+	if err == nil {
+		tables, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	if err := rows.Err(); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("list the tables of publication %q: %w", publication, err)
 	}
 	return tables, nil
@@ -313,29 +305,23 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, l
 func bootstrapVerifyTables(ctx context.Context, conn bootstrapDB, publication string, want []string, logger zerolog.Logger) {
 	published, err := publicationTables(ctx, conn, publication)
 	if err != nil {
-		logger.Warn().Err(err).Msg("bootstrap: could not compare the publication with WALERA_TABLES")
+		logger.Warn().Err(err).Str("publication", publication).
+			Msg("bootstrap: could not compare the publication with WALERA_TABLES")
 		return
 	}
-	have := make(map[string]struct{}, len(published))
-	for _, t := range published {
-		have[t] = struct{}{}
-	}
-	wantSet := make(map[string]struct{}, len(want))
-	var missing []string
+	var missing, extra []string
 	for _, t := range want {
-		wantSet[t] = struct{}{}
-		if _, ok := have[t]; !ok {
+		if !slices.Contains(published, t) {
 			missing = append(missing, t)
 		}
 	}
-	var extra []string
-	for t := range have {
-		if _, ok := wantSet[t]; !ok {
+	for _, t := range published {
+		if !slices.Contains(want, t) {
 			extra = append(extra, t)
 		}
 	}
-	sort.Strings(missing)
-	sort.Strings(extra)
+	slices.Sort(missing)
+	slices.Sort(extra)
 	if len(missing) == 0 && len(extra) == 0 {
 		logger.Info().Str("publication", publication).
 			Int("table_count", len(want)).
