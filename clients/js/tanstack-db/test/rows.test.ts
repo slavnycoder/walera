@@ -138,6 +138,10 @@ test("tables that are not a list throw at once", () => {
   }
 });
 
+test("an unlisted root table throws at once", () => {
+  assert.throws(() => sourceOf<Tables>(fakeServer(), "orders", { tables: ["items"] }), /"tables" does not list the root table "orders"/);
+});
+
 test("a table may be named like an Object method", async (t) => {
   const server = fakeServer();
   const source = sourceOf<{ constructor: { id: number } }>(server, "constructor", { tables: ["constructor"] });
