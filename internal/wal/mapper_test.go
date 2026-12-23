@@ -166,6 +166,7 @@ func TestMapValueErrorsDoNotQuoteTheValue(t *testing.T) {
 		{"bytea_prefix", OIDBytea, "s3cret"},
 		{"bytea_hex", OIDBytea, `\xs3cret`},
 		{"array", OIDInt4Array, "{1,s3cret}"},
+		{"array_malformed", OIDTextArray, "{1}s3cret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

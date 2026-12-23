@@ -9,7 +9,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -192,31 +191,20 @@ func parseTimestamp(layout, s string) (any, error) {
 	return t.UTC().Format(time.RFC3339Nano), nil
 }
 
-// arrayMap caches scan plans, so it is not safe for concurrent use.
-var (
-	arrayMu  sync.Mutex
-	arrayMap = pgtype.NewMap()
-)
-
 // parseArray decodes a one-dimensional array; others stay text.
 func parseArray(s string, elemOID uint32) (any, error) {
 	if !strings.HasPrefix(s, "{") || strings.HasPrefix(s, "{{") {
 		return s, nil
 	}
 	// As text[] whatever the element type: mapValue reads the elements.
-	var elems []*string
-	arrayMu.Lock()
-	err := arrayMap.Scan(pgtype.TextArrayOID, pgtype.TextFormatCode, []byte(s), &elems)
-	arrayMu.Unlock()
+	var elems []pgtype.Text
+	err := pgtype.NewMap().Scan(pgtype.TextArrayOID, pgtype.TextFormatCode, []byte(s), &elems)
 	if err != nil {
 		return nil, errors.New("wal: malformed array")
 	}
 	result := make([]any, len(elems))
 	for i, elem := range elems {
-		if elem == nil {
-			continue
-		}
-		v, err := mapValue(elemOID, []byte(*elem), false)
+		v, err := mapValue(elemOID, []byte(elem.String), !elem.Valid)
 		if err != nil {
 			return nil, fmt.Errorf("wal: parse array element: %w", err)
 		}

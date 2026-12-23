@@ -75,10 +75,11 @@ A `tx` frame:
 - Value types: `smallint`/`integer`/`real`/`double precision` become JSON
   numbers (but `"NaN"`, `"Infinity"` and `"-Infinity"` are strings),
   `boolean` becomes a boolean, `json`/`jsonb` are embedded as JSON,
-  timestamps become RFC 3339 UTC strings (or `"infinity"` and `"-infinity"`),
+  timestamps become RFC 3339 UTC strings,
   `bytea` becomes base64, supported arrays become JSON arrays, and everything else (including `bigint` and
   `numeric`, to keep precision) is a string. Dates and intervals are ISO 8601
   strings (`"2026-02-01"`, `"P1DT2H"`), whatever the settings of the database.
+  Dates and timestamps can also be `"infinity"` and `"-infinity"`.
 - An `update` that leaves no allowed column besides the primary key is not
   sent.
 
