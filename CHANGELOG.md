@@ -21,8 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still the answer beyond `WALERA_MAX_STREAMS_PER_USER` opening and waiting in
   all. Keep the proxy's read timeout above 30 s.
 - With the default limit a user can hold up to ten times more snapshots in memory
-  than before, one per stream until the client has taken it. If your snapshots are
-  large, lower `WALERA_MAX_STREAMS_PER_USER`
+  than before: lower `WALERA_MAX_STREAMS_PER_USER` if yours are large
   ([docs/operations.md](docs/operations.md#fixed-limits)).
 - The replication slot is named `walera_<hostname>_<random>` instead of
   `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no

@@ -334,49 +334,28 @@ func TestOpen_ExtraStreamsWait(t *testing.T) {
 }
 
 // A second read is an answer as large as the first: it keeps the opening slot.
+// The open stream does not.
 func TestOpen_SecondReadKeepsSlot(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 10 * time.Second})
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
 	_, route := routeThrough(t, kit)
-	release := make(chan struct{})
-	answer := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(answer)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+	key := credentials{bearer: "valid"}.limitKey()
+	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
 		if kit.backend.hits.Load() == 1 {
 			route(userTx(0x200, "new"))
-		} else {
-			<-release
+		} else if _, ok := kit.limits.AcquireOpening(r.Context(), key); ok {
+			t.Error("the opening slot is free during the second read")
 		}
 		writeSession(w, "x")
 	})
 	srv := newTestServer(t, kit.h)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	t.Cleanup(cancel)
-	statuses := make(chan int, 2)
-	open := func(pk string) {
-		resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/"+pk).WithContext(ctx))
-		if err != nil {
-			t.Errorf("Do: %v", err)
-			statuses <- 0
-			return
-		}
-		t.Cleanup(func() { _ = resp.Body.Close() })
-		statuses <- resp.StatusCode
-	}
 
-	go open("42")
-	waitFor(t, "the second read", func() bool { return kit.backend.hits.Load() == 2 })
-	go open("7")
-	time.Sleep(50 * time.Millisecond)
-	if got := kit.backend.hits.Load(); got != 2 {
-		t.Errorf("backend calls = %d; want the other stream to wait for the second read", got)
+	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+	if got := kit.backend.hits.Load(); resp.StatusCode != http.StatusOK || got != 2 {
+		t.Fatalf("status = %d after %d backend calls; want 200 after 2", resp.StatusCode, got)
 	}
-
-	answer()
-	for range 2 {
-		if status := <-statuses; status != http.StatusOK {
-			t.Errorf("status = %d; want 200", status)
-		}
+	if _, ok := kit.limits.AcquireOpening(t.Context(), key); !ok {
+		t.Error("the open stream still holds the opening slot")
 	}
 }
 
