@@ -139,7 +139,7 @@ fetch-based client.
 | `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
 | `404` | The auth backend answered `404` (body passed through). |
 | `429` | Too many streams of this user, or too many being opened with the same credentials (see [the limits](operations.md#fixed-limits)). |
-| `503` | Walera is not streaming from PostgreSQL yet or at the moment, `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
+| `503` | Walera has no replication slot (starting, or PostgreSQL is unreachable), `WALERA_MAX_CONNECTIONS` reached, the auth backend is unreachable or answered anything else, or the stream was interrupted while opening. Sent with `Retry-After: 5`. |
 
 ## Delivery guarantees
 

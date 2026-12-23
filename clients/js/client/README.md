@@ -155,8 +155,11 @@ once, because the new snapshot shows what the user may see now.
 
 A connection that dies silently stays `live` for up to 45 s.
 
-While Walera itself has lost PostgreSQL, the state stays `live` but no changes
-arrive. Once Walera is back, streams end with `replication_gap`.
+While Walera itself has lost PostgreSQL, an open stream stays `live` but no changes
+arrive. Once Walera is back, streams end with `replication_gap`. A new stream cannot
+open meanwhile: it stays `connecting` with `http_error` and `httpStatus` 503, and
+`refresh()`, or `synced()` when it falls back to a snapshot, turns a `live` store
+`stale` until Walera is back.
 
 ## After a write
 

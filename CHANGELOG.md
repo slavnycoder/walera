@@ -13,7 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixed at 10, too few for a dashboard or a user with many tabs.
 - Running several instances behind a load balancer is documented and tested
   ([docs/operations.md](docs/operations.md#running-several-instances)).
-
 - PostgreSQL 19 works with its default `wal_level = replica`: `logical` is no longer
   required there ([docs/postgres.md](docs/postgres.md#server-settings)).
 
@@ -28,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([docs/operations.md](docs/operations.md#fixed-limits)).
 - New streams get `503` while Walera has no replication slot: at startup and while the
   connection to PostgreSQL is lost. They used to get a snapshot and no changes until
-  the slot existed, and were closed then.
+  the slot existed, and were closed then. A native `EventSource` does not reconnect
+  after a `503`: create a new one ([docs/protocol.md](docs/protocol.md#error-reasons)).
 - The ordinary PostgreSQL connection is closed after the startup checks. It used to
   stay open, unused.
 - `/readyz` and `walera_pg_connection_status` show the current state. They were up to 5 s
@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After an error of the replication stream Walera stopped streaming but kept reporting
+  itself healthy, for example on PostgreSQL 17 and older when the publication was
+  dropped, even if it was created again. Now it reconnects and closes the open streams
+  with `replication_gap`.
 - Slot names were not unique: instances with the same hostname and PID, such as
   containers on the host network, could not run at the same time, and after a lost
   connection an instance could collide with its own old slot while PostgreSQL still
