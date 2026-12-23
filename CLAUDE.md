@@ -31,8 +31,8 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
   resume. Limits are per instance.
 - Must be `-race`-clean.
 - Security/PII: never log row data, tokens, or secrets; PK values are OK (identifiers, not content); wildcards intended for publicly-enumerable entities only.
-- Configuration errors name the variable, never its value; DSNs in errors
-  go through `config.RedactDSN`.
+- Configuration errors name the variable, never its value; errors never
+  contain the DSN.
 - SSE endpoint is versioned (`/sse/v1/`); frame format changes need `/v2/`.
 - Do not add dependencies without a strong reason.
 

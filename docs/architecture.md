@@ -147,7 +147,7 @@ forces exit if anything hangs, and so does a second signal.
   to the backend needs an explicit opt-in.
 - **Nothing sensitive in logs or errors.** Row data, tokens, cookies and
   secrets are never logged; primary keys and user IDs are. Configuration
-  errors name the variable, not its value, and database URLs are redacted.
+  errors name the variable, not its value; that includes the database URL.
 - **No broad publications.** `FOR ALL TABLES` and `FOR TABLES IN SCHEMA`
   are refused at startup: every streamed table is listed on purpose.
 - **Strict configuration.** Unknown `WALERA_*` variables stop startup.
@@ -167,7 +167,7 @@ forces exit if anything hangs, and so does a second signal.
 | `internal/limits` | Global and per-user connection limits. |
 | `internal/health` | `/healthz`, `/readyz`, `/metrics`. |
 | `internal/metrics` | Prometheus registry. |
-| `internal/config` | Error formatting and DSN redaction. |
+| `internal/config` | Error formatting. |
 
 `make deps-check` keeps the import graph one-way: `router` does not import
 `auth` or `sse`, and `wal` does not import `sse`.
