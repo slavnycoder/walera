@@ -6,6 +6,7 @@
   Before: `tables: { orders: {}, items: { key: "uuid", parse: { price: Number } } }`.
   Now: `tables: ["orders", "items"], parse: { items: { price: Number } }, key: { items: "uuid" }`.
   The old form fails at once with `walera: "tables" must be a list of table names`.
+  TypeScript no longer reports a table that is missing from the list.
   The type `TableOptions` is now `TablesOptions`.
 - The types need TypeScript 5.4 or later.
 

@@ -3,7 +3,8 @@
 ## 0.2.0
 
 - **Breaking:** `tables` is a list of names; `parse` and `key` stand beside it, as in
-  `@walera/client` 0.2.0, which this version needs.
+  `@walera/client` 0.2.0, which this version needs. TypeScript no longer reports a
+  table that is missing from the list.
 - `createSource` throws at once when `tables` does not list the root table.
 - The types need TypeScript 5.4 or later.
 

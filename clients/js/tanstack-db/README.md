@@ -89,8 +89,8 @@ function OrderPage({ id }: { id: number }) {
   after the page is left. A user may have
   [10 streams](https://github.com/slavnycoder/walera/tree/master/clients/js/client#good-to-know).
 - Collections are keyed by the primary key as `parse` returns it, a number or a
-  string: `items.update(7, …)`. With a `bigint`, or the `NaN` that `Number` makes
-  of a uuid, the client keeps reconnecting with `handler_error`.
+  string: `items.update(7, …)`. With a JavaScript `BigInt`, or the `NaN` that
+  `Number` makes of a uuid, the client keeps reconnecting with `handler_error`.
 
 ## Writes
 

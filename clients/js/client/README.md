@@ -62,8 +62,9 @@ order.subscribe(() => {
 - `<Tables>` gives the rows their types and has the names of tables and columns
   checked; without it the rows are `any`. TypeScript does not notice a table that
   is missing from the list: `tables.items` is then `undefined`, and reading it
-  fails. A list kept in a variable needs `as const`;
-  `TablesOptions<Tables>` is the type of `tables`, `parse` and `key` together.
+  fails. A list kept in a variable needs `as const`; for names known only at run
+  time use `createStore<Record<string, any>>`. `TablesOptions<Tables>` is the type
+  of `tables`, `parse` and `key` together.
 - Every table needs a single-column primary key of type `smallint`, `integer`,
   `bigint`, `uuid` or `text`. Walera sends no changes for other tables.
 - Write `pk` as PostgreSQL prints it: `42`, not `042`; UUIDs in lower case.
