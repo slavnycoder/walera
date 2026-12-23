@@ -58,6 +58,7 @@ function deliver(run: Run, messages: Message[], snapshot: boolean): void {
 
 /** One Walera connection that feeds a collection per table. */
 export function createSource<T extends { [K in keyof T]: object }>(options: SourceOptions<T>): Source<T> {
+  if (!Array.isArray(options.tables)) throw new Error('walera: "tables" must be a list of table names');
   const untyped = options as unknown as SourceOptions<Record<string, Row>>;
   const runs = new Set<Run>();
   let connection: Connection | undefined;

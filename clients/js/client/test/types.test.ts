@@ -37,6 +37,15 @@ export function types(): void {
   createStore<{ orders: Order }>({ ...base, tables: ["orders", "itmes"] });
   // @ts-expect-error: no such table to convert
   createStore<{ orders: Order }>({ ...base, tables: ["orders"], parse: { itmes: { price: Number } } });
+  // @ts-expect-error: no such table to key
+  createStore<{ orders: Order }>({ ...base, tables: ["orders"], key: { itmes: "id" } });
+
+  // Without <Tables> the names come from the list, and the rows are any.
+  const inferred = createStore({ ...base, tables: ["orders", "items"], parse: { items: { price: Number } }, key: { items: "uuid" } });
+  inferred.getSnapshot().tables.orders.get("42")?.title.trim();
+  // @ts-expect-error: no such table to convert
+  createStore({ ...base, tables: ["orders", "items"], parse: { itmes: { price: Number } } });
+
   // @ts-expect-error: the snapshot is read-only
   order.getSnapshot().tables.items.clear();
   // @ts-expect-error: the snapshot is read-only

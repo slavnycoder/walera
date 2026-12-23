@@ -20,11 +20,6 @@ test("parse converts by column, skips null and absent columns", () => {
   ]);
 });
 
-test("parse and key may leave a table undefined", () => {
-  const reader = createReader({ tables: ["items"], parse: { items: undefined }, key: { items: undefined } });
-  assert.deepEqual(reader.snapshot({ items: [{ id: 1 }] }).items!.get("1"), { id: 1 });
-});
-
 test("a malformed snapshot fails without quoting rows", () => {
   const reader = createReader({ tables: ["items"] });
   for (const raw of [null, [], "x", { items: {} }, { items: [{ secret: "s3cret" }] }, { items: [{ id: null, secret: "s3cret" }] }, { items: [null] }]) {

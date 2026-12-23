@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { createCollection } from "@tanstack/db";
-import { fakeServer, fakeTime, live, milk, order, plain, put, remove, settle, setup, show, sourceOf } from "./helpers.ts";
+import { fakeServer, fakeTime, live, milk, order, plain, put, remove, settle, setup, show, sourceOf, type Tables } from "./helpers.ts";
 
 test("a snapshot fills the collections and the next one replaces the rows", async (t) => {
   const tick = fakeTime(t);
@@ -130,6 +130,12 @@ test("reload() of a healthy collection keeps the connection and the rows", async
 
 test("a collection without readers is dropped after a second", (t) => {
   assert.equal(setup(t).source.options("items").gcTime, 1_000);
+});
+
+test("tables that are not a list throw at once", () => {
+  for (const tables of [{ orders: {} }, "orders", undefined]) {
+    assert.throws(() => sourceOf<Tables>(fakeServer(), "orders", { tables: tables as never }), /"tables" must be a list/);
+  }
 });
 
 test("a table may be named like an Object method", async (t) => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { inspect } from "node:util";
 import { connect, type ConnectOptions, type Status } from "../src/connect.ts";
+import { createStore } from "../src/store.ts";
 import { fakeServer, fakeTime, settle } from "./helpers.ts";
 
 interface Tables {
@@ -64,6 +65,13 @@ test("the key is encoded; an empty key or an unlisted root table throws", async 
     assert.throws(() => connect<Tables>({ ...bare, pk: pk as never }), /"pk" is empty/);
   }
   assert.throws(() => connect<Tables>({ ...bare, table: "order" as never }), /does not list/);
+});
+
+test("tables that are not a list throw at once", () => {
+  for (const tables of [{ orders: {} }, "orders", undefined]) {
+    assert.throws(() => connect<Tables>({ ...bare, tables: tables as never }), /"tables" must be a list/);
+    assert.throws(() => createStore<Tables>({ ...bare, tables: tables as never }), /"tables" must be a list/);
+  }
 });
 
 test("a steady stream that closes is reopened within 2 s", async (t) => {

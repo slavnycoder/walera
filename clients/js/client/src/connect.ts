@@ -97,10 +97,10 @@ function hide<R>(run: () => R, message: string): R {
 export function connect<T extends { [K in keyof T]: object }>(options: ConnectOptions<T>): Connection {
   const { table, pk } = options;
   if (pk == null || pk === "") throw new Error('walera: "pk" is empty; use "all" for the whole table');
+  const reader = createReader(options);
   if (!options.tables.includes(table)) throw new Error(`walera: "tables" does not list the root table "${table}"`);
   const url = `${options.url.replace(/\/+$/, "")}/sse/v1/${table}/${encodeURIComponent(String(pk))}`;
   const request = options.fetch ?? fetch;
-  const reader = createReader(options);
 
   let status: Status = { state: "connecting" };
   let closed = false;

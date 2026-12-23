@@ -2,9 +2,9 @@ export interface TablesOptions<T> {
   /** Every table of the screen, the root included. Rows of other tables are ignored with a warning. */
   tables: readonly (keyof T & string)[];
   /** Converts column values, in snapshots and changes alike. Not called for null. */
-  parse?: { [K in keyof T]?: { [C in keyof T[K]]?: (value: any) => T[K][C] } };
+  parse?: NoInfer<{ [K in keyof T]?: { [C in keyof T[K]]?: (value: any) => T[K][C] } }>;
   /** The primary key columns that are not called "id". */
-  key?: { [K in keyof T]?: keyof T[K] & string };
+  key?: NoInfer<{ [K in keyof T]?: keyof T[K] & string }>;
 }
 
 interface RawChange {
@@ -19,9 +19,8 @@ type Row = Record<string, unknown>;
 /** Turns what Walera sends into keyed, parsed rows of the listed tables. */
 export function createReader(options: TablesOptions<any>) {
   const { tables } = options;
-  // Maps, not the objects: a table may be called "constructor".
-  const converters = new Map(Object.entries(options.parse ?? {}));
-  const keyColumns = new Map(Object.entries(options.key ?? {}));
+  if (!Array.isArray(tables)) throw new Error('walera: "tables" must be a list of table names');
+  const keyColumns = new Map(Object.entries(options.key ?? {})); // not the object: a table may be called "constructor"
   const warned = new Set<string>();
 
   function known(table: string): boolean {
@@ -35,7 +34,7 @@ export function createReader(options: TablesOptions<any>) {
 
   /** Converts in place: the row is fresh from JSON.parse. */
   function parse(table: string, row: Row): Row {
-    for (const [column, convert] of Object.entries(converters.get(table) ?? {})) {
+    for (const [column, convert] of Object.entries(options.parse?.[table] ?? {})) {
       if (row[column] != null) row[column] = convert!(row[column]);
     }
     return row;

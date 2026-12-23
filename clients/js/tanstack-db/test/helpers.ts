@@ -1,8 +1,8 @@
 import { createCollection, type Collection } from "@tanstack/db";
-import type { Status } from "@walera/client";
+import type { Status, TablesOptions } from "@walera/client";
 import type { TestContext } from "node:test";
 import { fakeServer, settle } from "../../client/test/helpers.ts";
-import { createSource, type SourceOptions } from "../src/index.ts";
+import { createSource } from "../src/index.ts";
 
 export { fakeServer, fakeTime, settle } from "../../client/test/helpers.ts";
 
@@ -22,10 +22,10 @@ type Server = ReturnType<typeof fakeServer>;
 export function sourceOf<T extends { [K in keyof T]: object }>(
   server: Server,
   table: keyof T & string,
-  tables: Pick<SourceOptions<T>, "tables" | "parse" | "key">,
+  options: TablesOptions<T>,
   onStatus?: (status: Status) => void,
 ) {
-  return createSource<T>({ url: "https://live.test", table, pk: 1, fetch: server.fetch, ...tables, onStatus });
+  return createSource<T>({ url: "https://live.test", table, pk: 1, fetch: server.fetch, ...options, onStatus });
 }
 
 export function setup(t: TestContext, onStatus?: (status: Status) => void) {

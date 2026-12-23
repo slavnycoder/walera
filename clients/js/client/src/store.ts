@@ -1,4 +1,5 @@
 import { connect, type Connection, type Options, type Status } from "./connect.ts";
+import { createReader } from "./rows.ts";
 
 export interface StoreSnapshot<T> {
   readonly status: Status;
@@ -15,7 +16,7 @@ export interface Store<T> extends Connection {
 /** A connection that keeps the rows. */
 export function createStore<T extends { [K in keyof T]: object }>(options: Options<T>): Store<T> {
   type Tables = Record<string, Map<string, object>>;
-  const empty = (): Tables => Object.fromEntries(options.tables.map((name) => [name, new Map()]));
+  const empty = (): Tables => createReader(options).snapshot({});
 
   let tables = empty();
   let snapshot = { status: { state: "connecting" } as Status, tables };
