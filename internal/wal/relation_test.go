@@ -32,7 +32,7 @@ func makeRelMsg(id uint32, schema, table string, cols []struct {
 
 func TestRelationCacheUpdate(t *testing.T) {
 	t.Parallel()
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 
 	msg := makeRelMsg(100, "public", "users", []struct {
 		name     string
@@ -74,7 +74,7 @@ func TestRelationCacheUpdate(t *testing.T) {
 
 func TestRelationCacheCompositePKRejected(t *testing.T) {
 	t.Parallel()
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 
 	msg := makeRelMsg(101, "public", "order_items", []struct {
 		name     string
@@ -117,7 +117,7 @@ func TestRelationCacheUnsupportedPKOID(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cache := newRelationCache()
+			cache := newRelationCache(nil)
 			msg := makeRelMsg(200, "public", "bad_table", []struct {
 				name     string
 				dataType uint32
@@ -155,7 +155,7 @@ func TestRelationCacheUUIDDataType(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cache := newRelationCache()
+			cache := newRelationCache(nil)
 			msg := makeRelMsg(300, "app", "entities", []struct {
 				name     string
 				dataType uint32
@@ -180,7 +180,7 @@ func TestRelationCacheUUIDDataType(t *testing.T) {
 
 func TestRelationCacheOverwrite(t *testing.T) {
 	t.Parallel()
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 
 	msg1 := makeRelMsg(400, "public", "products", []struct {
 		name     string
@@ -225,7 +225,7 @@ func TestRelationCacheOverwrite(t *testing.T) {
 
 func TestRelationCacheNoPKRejected(t *testing.T) {
 	t.Parallel()
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 
 	msg := makeRelMsg(500, "public", "logs", []struct {
 		name     string
@@ -248,7 +248,7 @@ func TestRelationCacheNoPKRejected(t *testing.T) {
 
 func TestRelationCacheGetMiss(t *testing.T) {
 	t.Parallel()
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	info, ok := cache.Get(9999)
 	if ok {
 		t.Error("expected ok=false for unknown OID")
@@ -267,7 +267,7 @@ func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
 		dataType uint32
 		isPK     bool
 	}
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
 		{"id", OIDInt4, true}, {"title", OIDText, false}, {"secret", OIDText, false},
 	})); err != nil {

@@ -32,6 +32,8 @@ type Config struct {
 	// publication and to cross-check an existing one.
 	Tables []string
 
+	Aliases Aliases
+
 	SlotNamePrefix string
 
 	SlotHeadroomMin int
@@ -43,8 +45,8 @@ type ReconnectConfig struct {
 	ResetAfterSuccessDuration time.Duration
 }
 
-// Defaults are Walera's WAL settings. Only PublicationName and Tables are
-// configurable; the DSNs come from WALERA_DATABASE_URL.
+// Defaults are Walera's WAL settings. Only PublicationName, Tables and Aliases
+// are configurable; the DSNs come from WALERA_DATABASE_URL.
 func Defaults() Config {
 	return Config{
 		PublicationName: "walera_pub",
@@ -136,6 +138,9 @@ func (c Config) Validate() error {
 				"qualify each table as `<schema>.<table>`",
 			))
 		}
+	}
+	if err := c.Aliases.validate(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.SlotNamePrefix != "" && c.SlotNamePrefix == string(c.PublicationName) {
 		errs = append(errs, config.FormatError(

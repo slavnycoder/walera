@@ -52,7 +52,7 @@ func (b *txBuilder) HandleInsert(msg *pglogrepl.InsertMessage, cache *relationCa
 
 	ch := Change{
 		Schema: rel.Schema,
-		Table:  rel.Table,
+		Table:  rel.Name,
 		Op:     OpInsert,
 	}
 
@@ -80,7 +80,7 @@ func (b *txBuilder) HandleUpdate(msg *pglogrepl.UpdateMessage, cache *relationCa
 
 	ch := Change{
 		Schema: rel.Schema,
-		Table:  rel.Table,
+		Table:  rel.Name,
 		Op:     OpUpdate,
 	}
 
@@ -116,7 +116,7 @@ func (b *txBuilder) HandleDelete(msg *pglogrepl.DeleteMessage, cache *relationCa
 
 	ch := Change{
 		Schema: rel.Schema,
-		Table:  rel.Table,
+		Table:  rel.Name,
 		Op:     OpDelete,
 	}
 

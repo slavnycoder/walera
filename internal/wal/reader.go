@@ -217,7 +217,7 @@ func (r *Reader) runLoop(ctx context.Context) error {
 
 	txBld := newTxBuilder()
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
-	relCache := newRelationCache()
+	relCache := newRelationCache(r.cfg.Aliases)
 	nextStandby := time.Now().Add(r.standbyEvery())
 
 	for {
@@ -361,11 +361,11 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 
 	case *pglogrepl.RelationMessage:
 		if err := txBld.HandleRelation(m, relCache); err != nil {
-
-			r.log.Warn().
-				Err(err).
-				Str("table", m.Namespace+"."+m.RelationName).
-				Msg("relation skipped: PK constraint not met")
+			ev, msg := r.log.Warn(), "relation skipped: PK constraint not met"
+			if errors.Is(err, errNameTaken) {
+				ev, msg = r.log.Error(), "relation skipped: its name is the alias of another table"
+			}
+			ev.Err(err).Str("table", m.Namespace+"."+m.RelationName).Msg(msg)
 		}
 
 	case *pglogrepl.InsertMessage:

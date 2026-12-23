@@ -390,7 +390,7 @@ func TestProcessWALMessageAllTypes(t *testing.T) {
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
 	txBld := newTxBuilder()
-	relCache := newRelationCache()
+	relCache := newRelationCache(nil)
 
 	relWAL := encodeRelationMsg(11, "public", "items", []testColumn{
 		{flags: 0x01, name: "id", dataType: OIDInt4},
@@ -436,7 +436,7 @@ func TestProcessWALMessageRelationError(t *testing.T) {
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
 	txBld := newTxBuilder()
-	relCache := newRelationCache()
+	relCache := newRelationCache(nil)
 
 	relWAL := encodeRelationMsg(77, "public", "bad_table", []testColumn{
 		{flags: 0x01, name: "a", dataType: OIDInt4},
@@ -497,7 +497,7 @@ func TestProcessWALMessageUpdateAndDelete(t *testing.T) {
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
 	txBld := newTxBuilder()
-	relCache := newRelationCache()
+	relCache := newRelationCache(nil)
 
 	relWAL := encodeRelationMsg(22, "public", "products", []testColumn{
 		{flags: 0x01, name: "id", dataType: OIDInt4},
@@ -541,7 +541,7 @@ func TestProcessWALMessageTruncateAndIgnored(t *testing.T) {
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
 	txBld := newTxBuilder()
-	relCache := newRelationCache()
+	relCache := newRelationCache(nil)
 
 	truncWAL := encodeTruncateMsg([]uint32{42})
 	err := r.processWALMessage(ctx, truncWAL, txBld, relCache)
@@ -725,7 +725,7 @@ func TestProcessWALMessageBadWALData(t *testing.T) {
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
 	txBld := newTxBuilder()
-	relCache := newRelationCache()
+	relCache := newRelationCache(nil)
 
 	err := r.processWALMessage(ctx, []byte{}, txBld, relCache)
 
@@ -743,7 +743,7 @@ func TestProcessWALMessageCommitCtxCancelled(t *testing.T) {
 	cancel()
 
 	txBld := newTxBuilder()
-	relCache := newRelationCache()
+	relCache := newRelationCache(nil)
 
 	for i := 0; i < 8; i++ {
 		r.txCh <- Tx{}

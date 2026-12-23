@@ -1,11 +1,14 @@
 package app
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/walera/walera/internal/wal"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -41,7 +44,7 @@ log_level = "debug"
 	}
 	// A key missing here would not be compared below.
 	for field, value := range reflect.ValueOf(file).Fields() {
-		if value.IsZero() {
+		if value.IsZero() && field.Name != "Aliases" {
 			t.Errorf("the test does not set %s", field.Name)
 		}
 	}
@@ -76,12 +79,31 @@ log_level = "debug"
 func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
 	keys := map[string]bool{}
 	for f := range reflect.TypeFor[fileConfig]().Fields() {
+		if f.Name == "Aliases" {
+			continue
+		}
 		keys["WALERA_"+strings.ToUpper(f.Tag.Get("toml"))] = true
 	}
 	for _, name := range envVars {
 		if want := name != "WALERA_DATABASE_URL" && name != "WALERA_CONFIG"; keys[name] != want {
 			t.Errorf("%s has a key in the file: %v; want %v", name, keys[name], want)
 		}
+	}
+}
+
+// Aliases are matched exactly; WALERA_TABLES is folded and replaced on its own.
+func TestConfigFile_Aliases(t *testing.T) {
+	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_TABLES=public.x", "WALERA_CONFIG="+writeConfig(t, `
+tables = ["public.shop_order"]
+[aliases]
+"public.shop_order" = "orders"
+"public.Item" = "items"
+`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (wal.Aliases{"public.shop_order": "orders", "public.Item": "items"}); !maps.Equal(cfg.WAL.Aliases, want) {
+		t.Errorf("aliases = %v; want %v", cfg.WAL.Aliases, want)
 	}
 }
 
@@ -126,6 +148,10 @@ func TestConfigFile_Errors(t *testing.T) {
 		"open string":       {"auth_url = \"" + secret, `line 1`},
 		"bad duration":      {"auth_ttl = '" + secret + "'", `WALERA_AUTH_TTL must be`},
 		"zero limit":        {"max_connections = 0", `WALERA_MAX_CONNECTIONS must be a positive integer`},
+		"alias, no quotes":  {"[aliases]\npublic.shop_order = '" + secret + "'", `line 2, key "aliases.public.shop_order": must be "public.<table>"`},
+		"number at the end": {"[aliases]\n'public.a' = 'b'\nmax_connections = 5", `line 3, key "aliases.max_connections": must be "public.<table>"`},
+		"text at the end":   {"[aliases]\n'public.a' = 'b'\nauth_ttl = '" + secret + "'", `aliases: key "auth_ttl" must be "public.<table>"; put other settings above`},
+		"bad alias":         {"[aliases]\n'public.a' = '" + secret + "!'", `aliases: the alias of "public.a" must match`},
 		"comma in a list":   {"cors_origins = ['https://a.example,https://" + secret + "']", `WALERA_CORS_ORIGINS: an entry`},
 	} {
 		t.Run(name, func(t *testing.T) {

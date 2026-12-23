@@ -29,7 +29,7 @@ func fakeRelationCache() (*relationCache, *pglogrepl.RelationMessage) {
 			{Name: "name", DataType: OIDText, Flags: 0x00},
 		},
 	}
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	if err := cache.Update(relMsg); err != nil {
 		panic("fakeRelationCache: Update failed: " + err.Error())
 	}
@@ -170,7 +170,7 @@ func TestHandleUpdateAbsenceNotNull(t *testing.T) {
 			{Name: "b", DataType: OIDText, Flags: 0x00},
 		},
 	}
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	if err := cache.Update(relMsg); err != nil {
 		t.Fatalf("cache.Update: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestHandleInsertNilTuple(t *testing.T) {
 }
 
 func TestHandleRelationDelegates(t *testing.T) {
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	b := newTxBuilder()
 
 	relMsg := &pglogrepl.RelationMessage{
@@ -418,7 +418,7 @@ func TestHandleRelationDelegates(t *testing.T) {
 }
 
 func TestHandleInsertUnknownRelation(t *testing.T) {
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	b := newTxBuilder()
 	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
 
@@ -470,7 +470,7 @@ func TestHandleDeleteWithoutBegin(t *testing.T) {
 }
 
 func TestHandleUpdateUnknownRelation(t *testing.T) {
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	b := newTxBuilder()
 	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
 	updMsg := &pglogrepl.UpdateMessage{
@@ -483,7 +483,7 @@ func TestHandleUpdateUnknownRelation(t *testing.T) {
 }
 
 func TestHandleDeleteUnknownRelation(t *testing.T) {
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	b := newTxBuilder()
 	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
 	delMsg := &pglogrepl.DeleteMessage{
@@ -505,7 +505,7 @@ func TestBuildDataMapMalformedValue(t *testing.T) {
 			{Name: "id", DataType: OIDInt4, Flags: 0x01},
 		},
 	}
-	cache := newRelationCache()
+	cache := newRelationCache(nil)
 	if err := cache.Update(relMsg); err != nil {
 		t.Fatalf("cache.Update: %v", err)
 	}

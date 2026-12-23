@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/walera/walera/internal/wal"
 )
 
 // fileConfig is the TOML file named by WALERA_CONFIG. A key is the name of its
@@ -28,6 +30,8 @@ type fileConfig struct {
 	MaxConnections     *int     `toml:"max_connections"`
 	MaxStreamsPerUser  *int     `toml:"max_streams_per_user"`
 	LogLevel           string   `toml:"log_level"`
+
+	Aliases wal.Aliases `toml:"aliases"` // has no variable
 }
 
 // tomlNoiseRe is what the errors of go-toml must lose: its prefix, numbers from
@@ -57,7 +61,11 @@ func readFile(path string) (fileConfig, error) {
 		}
 		return fileConfig{}, errors.Join(errs...)
 	case errors.As(err, &invalid):
-		return fileConfig{}, fileError(invalid, tomlNoiseRe.ReplaceAllString(invalid.Error(), ""))
+		problem := tomlNoiseRe.ReplaceAllString(invalid.Error(), "")
+		if key := invalid.Key(); len(key) > 1 && key[0] == "aliases" {
+			problem = `must be "public.<table>" = "<alias>", both in quotes; put other settings above [aliases]`
+		}
+		return fileConfig{}, fileError(invalid, problem)
 	case err != nil:
 		return fileConfig{}, errors.New("WALERA_CONFIG: the file is not valid TOML")
 	}

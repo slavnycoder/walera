@@ -26,6 +26,9 @@ type relationInfo struct {
 
 	Table string
 
+	// Name is what clients call the table: its alias, or Table.
+	Name string
+
 	PKCols []string
 
 	PKColOID uint32
@@ -33,17 +36,26 @@ type relationInfo struct {
 	Columns []*pglogrepl.RelationMessageColumn
 }
 
+var errNameTaken = errors.New("relation: the table's name is the alias of another table")
+
 type relationCache struct {
-	m map[uint32]*relationInfo
+	m       map[uint32]*relationInfo
+	aliases Aliases
 }
 
-func newRelationCache() *relationCache {
-	return &relationCache{m: make(map[uint32]*relationInfo)}
+func newRelationCache(aliases Aliases) *relationCache {
+	return &relationCache{m: make(map[uint32]*relationInfo), aliases: aliases}
 }
 
 func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
 	// Rows that follow use the new layout, even when it is rejected below.
 	delete(c.m, msg.RelationID)
+
+	// Checked at startup too, but the publication can change while Walera runs.
+	name, ok := c.aliases.publicName(msg.Namespace, msg.RelationName)
+	if !ok {
+		return errNameTaken
+	}
 
 	var pkCols []*pglogrepl.RelationMessageColumn
 	for _, col := range msg.Columns {
@@ -77,6 +89,7 @@ func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
 		OID:      msg.RelationID,
 		Schema:   msg.Namespace,
 		Table:    msg.RelationName,
+		Name:     name,
 		PKCols:   pkColNames,
 		PKColOID: pk.DataType,
 		Columns:  msg.Columns,

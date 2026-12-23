@@ -61,6 +61,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the list)", strings.Join(unknown, ", ")))
 	}
 
+	var aliases wal.Aliases
 	if path := env["WALERA_CONFIG"]; path != "" {
 		file, err := readFile(path)
 		if err != nil {
@@ -68,6 +69,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 			return nil, fmt.Errorf("config: %w", errors.Join(append(errs, err)...))
 		}
 		errs = append(errs, file.fillEnv(env)...)
+		aliases = file.Aliases
 	}
 
 	cfg := &AppConfig{
@@ -96,6 +98,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		cfg.WAL.PublicationName = wal.PublicationName(strings.ToLower(v))
 	}
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
+	cfg.WAL.Aliases = aliases
 	cfg.HTTP.CORSOrigins = splitList(env["WALERA_CORS_ORIGINS"])
 	cfg.Auth.ForwardedCookies = splitList(env["WALERA_AUTH_FORWARD_COOKIES"])
 	cfg.Auth.ForwardedHeaders = splitList(env["WALERA_AUTH_FORWARD_HEADERS"])
