@@ -6,12 +6,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
@@ -203,7 +203,7 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 func TestOpen_BoundedPerCredential(t *testing.T) {
 	t.Parallel()
 	const limit, extra = 2, 3
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: limit})
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: limit, OpeningMax: 10, OpenWait: time.Second})
 	var held atomic.Int64
 	release := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(release) })
@@ -273,6 +273,66 @@ func TestOpen_BoundedPerCredential(t *testing.T) {
 	})
 }
 
+// A dashboard opens more streams at once than may open: the rest wait their
+// turn. A change meanwhile costs no second snapshot, because a waiting stream
+// has not read the first one yet.
+func TestOpen_ExtraStreamsWait(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 10 * time.Second})
+	bc, route := routeThrough(t, kit)
+	release := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(answer)
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		writeSession(w, "x")
+	})
+	mux := http.NewServeMux()
+	kit.h.Routes(mux)
+	var arrived atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Add(1)
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	const streams = 5
+	statuses := make(chan int, streams)
+	open := func(pk string) {
+		resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/"+pk).WithContext(ctx))
+		if err != nil {
+			t.Errorf("Do: %v", err)
+			statuses <- 0
+			return
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		statuses <- resp.StatusCode
+	}
+	go open("1")
+	waitFor(t, "the first backend call", func() bool { return kit.backend.hits.Load() == 1 })
+	for range streams - 1 {
+		go open("42")
+	}
+	waitFor(t, "all requests", func() bool { return arrived.Load() == streams })
+	time.Sleep(50 * time.Millisecond)
+	if n := bc.ExactLen(); n != 1 {
+		t.Errorf("%d subscribers registered; want only the one opening", n)
+	}
+	route(userTx(0x200, "changed"))
+
+	answer()
+	for range streams {
+		if status := <-statuses; status != http.StatusOK {
+			t.Errorf("status = %d; want 200", status)
+		}
+	}
+	if got := kit.backend.hits.Load(); got != streams {
+		t.Errorf("backend calls = %d; want one per stream", got)
+	}
+}
+
 func TestCredentials_LimitKey(t *testing.T) {
 	t.Parallel()
 	cookie := func(name, value string) []*http.Cookie { return []*http.Cookie{{Name: name, Value: value}} }
@@ -293,9 +353,6 @@ func TestCredentials_LimitKey(t *testing.T) {
 			t.Errorf("credentials %d and %d share a key", j, i)
 		}
 		seen[key] = i
-		if utf8.ValidString(key) {
-			t.Errorf("credentials %d: the key could be a user ID", i)
-		}
 	}
 	many := func() credentials {
 		return credentials{fwd: auth.ForwardedAuth{Headers: http.Header{"A": {"1"}, "B": {"2"}, "C": {"3"}, "D": {"4"}}}}
@@ -310,7 +367,7 @@ func TestCredentials_LimitKey(t *testing.T) {
 
 func TestOpen_RefusalReleasesCredentialSlot(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 1})
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 1, OpeningMax: 10, OpenWait: time.Second})
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	srv := newTestServer(t, kit.h)
 	for range 3 {
@@ -359,7 +416,7 @@ func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 
 func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1})
+	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1, OpeningMax: 10, OpenWait: time.Second})
 	bc, _ := routeThrough(t, kit)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -419,7 +476,7 @@ func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1})
+			kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 1, OpeningMax: 10, OpenWait: time.Second})
 			kit.h.cfg.WriteTimeout = 300 * time.Millisecond
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(status)

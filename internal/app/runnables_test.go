@@ -139,6 +139,8 @@ func TestMainHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 			cfg.Auth.OpenTimeout = 5 * time.Second
 			cfg.Limits.GlobalConcurrent = 1
 			cfg.Limits.PerUserConcurrentMax = 1
+			cfg.Limits.OpeningMax = 1
+			cfg.Limits.OpenWait = time.Second
 			a, cleanup, err := InitializeApp(*cfg, zerolog.Nop(), nil)
 			if err != nil {
 				t.Fatal(err)

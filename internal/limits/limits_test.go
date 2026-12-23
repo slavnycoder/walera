@@ -2,9 +2,13 @@ package limits
 
 import (
 	"bytes"
+	"context"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -132,7 +136,6 @@ func TestLimits_ReleasePerUser_DefensiveWarn(t *testing.T) {
 	l.ReleasePerUser("never-seen-user")
 }
 
-// Keys derived from credentials are chosen by clients and must not pile up.
 func TestLimits_ReleasePerUser_ForgetsIdleKeys(t *testing.T) {
 	t.Parallel()
 	l := mkLimits(t, 100, 1)
@@ -157,5 +160,127 @@ func TestLimits_ReleasePerUser_NeverLogsKey(t *testing.T) {
 	l.ReleasePerUser("secret-key")
 	if got := buf.String(); !strings.Contains(got, "ReleasePerUser without prior Acquire") || strings.Contains(got, "secret-key") {
 		t.Errorf("log = %q; want a warning without the key", got)
+	}
+}
+
+func openingLimits(perUser, opening int, wait time.Duration) *Limits {
+	return New(Config{GlobalConcurrent: 100, PerUserConcurrentMax: perUser, OpeningMax: opening, OpenWait: wait},
+		Deps{Logger: zerolog.Nop()})
+}
+
+func (l *Limits) openingOrWaiting(key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if o := l.opening[key]; o != nil {
+		return o.requests
+	}
+	return 0
+}
+
+func TestLimits_AcquireOpening_WaitsForRelease(t *testing.T) {
+	t.Parallel()
+	l := openingLimits(100, 1, time.Minute)
+	release, ok := l.AcquireOpening(t.Context(), "a")
+	if !ok {
+		t.Fatal("the first was refused")
+	}
+	if other, ok := l.AcquireOpening(t.Context(), "b"); !ok {
+		t.Error("another key had to wait")
+	} else {
+		other()
+	}
+
+	second := make(chan func())
+	go func() {
+		r, _ := l.AcquireOpening(t.Context(), "a")
+		second <- r
+	}()
+	select {
+	case <-second:
+		t.Fatal("the second did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	release() // harmless
+	select {
+	case r := <-second:
+		if r == nil {
+			t.Fatal("the second was refused")
+		}
+		r()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second still waits")
+	}
+	if n := len(l.opening); n != 0 {
+		t.Errorf("%d keys kept after their last release", n)
+	}
+}
+
+func TestLimits_AcquireOpening_Refuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		perUser int
+		wait    time.Duration
+		leave   bool
+	}{
+		{"timeout", 100, 20 * time.Millisecond, false},
+		{"client left", 100, time.Minute, true},
+		{"too many requests", 1, time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := openingLimits(tc.perUser, 1, tc.wait)
+			release, _ := l.AcquireOpening(t.Context(), "a")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.leave {
+				cancel()
+			}
+			start := time.Now()
+			if _, ok := l.AcquireOpening(ctx, "a"); ok {
+				t.Fatal("admitted; want a refusal")
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("refused after %v", d)
+			}
+			if n := l.openingOrWaiting("a"); n != 1 {
+				t.Errorf("requests counted = %d; want 1", n)
+			}
+			release()
+			if n := len(l.opening); n != 0 {
+				t.Errorf("%d keys kept", n)
+			}
+		})
+	}
+}
+
+func TestLimits_AcquireOpening_Concurrent(t *testing.T) {
+	t.Parallel()
+	const opening, requests = 3, 50
+	l := openingLimits(requests, opening, time.Minute)
+	var now, peak atomic.Int64
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Go(func() {
+			release, ok := l.AcquireOpening(t.Context(), "a")
+			if !ok {
+				t.Error("refused")
+				return
+			}
+			n := now.Add(1)
+			for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+			}
+			time.Sleep(time.Millisecond)
+			now.Add(-1)
+			release()
+		})
+	}
+	wg.Wait()
+	if p := peak.Load(); p > opening {
+		t.Errorf("%d at once; want at most %d", p, opening)
+	}
+	if n := len(l.opening); n != 0 {
+		t.Errorf("%d keys kept", n)
 	}
 }

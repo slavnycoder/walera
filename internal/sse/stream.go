@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/walera/walera/internal/auth"
@@ -47,12 +46,13 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}
 
 	// The user is unknown until the backend answers, and answers can be large.
-	openKey := cr.limitKey()
-	if ok, _ := h.limits.AcquirePerUser(openKey); !ok {
+	// Waiting comes before registration: a change that passes meanwhile will be
+	// in the snapshot and needs no second one.
+	releaseOpen, ok := h.limits.AcquireOpening(r.Context(), cr.limitKey())
+	if !ok {
 		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
 		return
 	}
-	releaseOpen := sync.OnceFunc(func() { h.limits.ReleasePerUser(openKey) })
 	defer releaseOpen()
 
 	sub := router.NewSubscriber(sc)

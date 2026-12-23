@@ -134,6 +134,8 @@ func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandl
 		lcfg = &limits.Config{
 			GlobalConcurrent:     1024,
 			PerUserConcurrentMax: 10,
+			OpeningMax:           10,
+			OpenWait:             time.Second,
 		}
 	}
 	lim := limits.New(*lcfg, limits.Deps{Logger: logger})
@@ -668,6 +670,8 @@ func TestHandshake_GlobalSemaphoreExhausted(t *testing.T) {
 	lcfg := &limits.Config{
 		GlobalConcurrent:     1,
 		PerUserConcurrentMax: 10,
+		OpeningMax:           10,
+		OpenWait:             time.Second,
 	}
 	kit := newTestHandler(t, nil, lcfg)
 	validMapBackend(kit.backend)
@@ -824,6 +828,8 @@ func TestHandshake_PerUserConcurrentExceeded(t *testing.T) {
 	lcfg := &limits.Config{
 		GlobalConcurrent:     1024,
 		PerUserConcurrentMax: 1,
+		OpeningMax:           10,
+		OpenWait:             time.Second,
 	}
 	kit := newTestHandler(t, nil, lcfg)
 	validMapBackend(kit.backend)
@@ -893,6 +899,8 @@ func TestHandshake_HappyPathReleasesLimitsOnExit(t *testing.T) {
 	lcfg := &limits.Config{
 		GlobalConcurrent:     1,
 		PerUserConcurrentMax: 1,
+		OpeningMax:           10,
+		OpenWait:             time.Second,
 	}
 	kit := newTestHandler(t, nil, lcfg)
 	validMapBackend(kit.backend)
