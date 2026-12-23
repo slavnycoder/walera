@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,5 +65,34 @@ func Test25ServerSettingsDoNotChangeValues(t *testing.T) {
 		t.Fatal(err)
 	case <-ctx.Done():
 		t.Fatalf("no change arrived; stderr:\n%s", bin.Stderr())
+	}
+}
+
+// A SQL_ASCII database takes any bytes, and PostgreSQL cannot convert them to
+// UTF-8: asked to, it ends the replication.
+func Test25SQLASCIIDatabase(t *testing.T) {
+	t.Parallel()
+	pg := NewPG(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	mustExec(ctx, t, pg, "CREATE DATABASE ascii ENCODING 'SQL_ASCII' TEMPLATE template0 LOCALE 'C'")
+	pg.DSN = strings.Replace(pg.DSN, "/walera_test", "/ascii", 1)
+	mustExec(ctx, t, pg, "CREATE TABLE samples (id int PRIMARY KEY, s text)")
+	mustExec(ctx, t, pg, "CREATE PUBLICATION cdc_sse_streamer FOR TABLE samples")
+
+	auth := NewMockAuth(t)
+	auth.SetMap("tok", "u", []string{"samples"}, map[string][]string{"samples": {"id", "s"}})
+	bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
+	bin.WaitForReplication(t, 15*time.Second)
+	events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "samples/all", "tok")
+	defer closeFn()
+
+	mustExec(ctx, t, pg, `INSERT INTO samples VALUES (1, E'caf\xff')`)
+	mustExec(ctx, t, pg, "INSERT INTO samples VALUES (2, 'next')")
+	for _, want := range []string{"caf\uFFFD", "next"} {
+		p := decodeTxPayload(t, awaitEvent(t, events, errCh, "tx", 20*time.Second).Data)
+		if got := p.Changes[0].Data["s"]; got != want {
+			t.Errorf("s = %q; want %q", got, want)
+		}
 	}
 }

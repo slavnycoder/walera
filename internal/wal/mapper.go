@@ -71,8 +71,7 @@ const sessionSettings = `SET datestyle = 'ISO';
 SET intervalstyle = 'iso_8601';
 SET timezone = 'UTC';
 SET bytea_output = 'hex';
-SET extra_float_digits = 1;
-SET client_encoding = 'UTF8'`
+SET extra_float_digits = 1;`
 
 // mapValue's errors are logged, so they never carry the value, nor wrap an
 // error that quotes it.

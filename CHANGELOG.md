@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   corrupted when the database's encoding or `client_encoding` was not UTF-8, and floats
   lost digits under a low `extra_float_digits`. Walera now fixes these settings,
   `IntervalStyle` and `TimeZone` for its own connection. This also changes types sent as
-  plain text: `tstzrange` is always in UTC, `interval[]` always in ISO 8601.
+  plain text: `tstzrange` is always in UTC, `interval[]` always in ISO 8601. In a
+  `SQL_ASCII` database bytes that are not UTF-8 still arrive as `U+FFFD`.
 - The string `"NULL"` in an array arrived as `null`.
 - After a failover to a server with a lower WAL position, a stream opened at that
   moment could skip changes silently. It now gets `503`.
