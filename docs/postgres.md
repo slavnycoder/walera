@@ -47,8 +47,7 @@ Each streamed table needs:
   `NOTHING` none is; Walera skips such tables and logs
   `relation skipped: PK constraint not met`.
 
-Only tables in the `public` schema can be subscribed to. Clients see the table's name
-unless it has an [alias](../README.md#table-aliases).
+Only tables in the `public` schema can be subscribed to.
 
 To shrink a bloated table on PostgreSQL 19, `REPACK (CONCURRENTLY)` neither
 interrupts the streams nor sends anything to them.
@@ -73,9 +72,10 @@ Add or remove tables later with `ALTER PUBLICATION walera_pub ADD TABLE …` /
 ### Partitioned tables
 
 By default PostgreSQL publishes the partitions, not the partitioned table: for clients
-each partition is a table with its own name. An [alias](../README.md#table-aliases) then
-names a partition, and for Walera to create the publication `WALERA_TABLES` must list
-that partition too: `public.events,public.events_2026`.
+each partition is a table with its own name, and an [alias](../README.md#table-aliases)
+names a partition. If Walera is to create the publication, list the partitions in
+`WALERA_TABLES`, not the parent. Later partitions then have to be added to the
+publication like any other table.
 
 To stream all partitions as one table, create the publication yourself. The alias then
 names the parent, `public.events`:
@@ -86,12 +86,8 @@ CREATE PUBLICATION walera_pub FOR TABLE public.events
 ```
 
 With an alias of the parent and `WALERA_TABLES=public.events`, Walera creates a
-publication of the partitions and then refuses to start, because `public.events` is not
-in it. Correct the publication and start Walera again:
-
-```sql
-ALTER PUBLICATION walera_pub SET (publish_via_partition_root = true);
-```
+publication of the partitions and then refuses to start: run
+`ALTER PUBLICATION walera_pub SET (publish_via_partition_root = true)` and start it again.
 
 ## What Walera checks at startup
 
@@ -106,9 +102,7 @@ In order; any failure stops startup with a message that says how to fix it:
    chose, including ones added later.
 5. The publication has at least one table.
 6. Every table with an [alias](../README.md#table-aliases) is in the publication, and no
-   other table in it has a name that is an alias. If Walera creates the publication, it
-   checks `WALERA_TABLES` in the same way first. See also
-   [Partitioned tables](#partitioned-tables).
+   other table in it has a name that is an alias.
 
 If `WALERA_TABLES` is set and an existing publication lists different
 tables, Walera logs a warning naming the missing and extra tables and keeps

@@ -43,41 +43,24 @@ func openRaw(ctx context.Context, t *testing.T, url string) (*http.Response, *sy
 	return resp, got
 }
 
-func waitForText(t *testing.T, got *syncBuffer, want string) {
-	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); !strings.Contains(got.String(), want); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no %q in:\n%s", want, got.String())
-		}
-	}
-}
-
 // Neither the backend nor the client ever sees shop_order or shop_orderitem.
 func Test28TableAliases(t *testing.T) {
 	t.Parallel()
 	pg := NewPG(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	for _, sql := range []string{
-		"CREATE TABLE shop_order (id int PRIMARY KEY, status text)",
-		"CREATE TABLE shop_orderitem (id int PRIMARY KEY, order_id int, title text)",
-		"CREATE TABLE purchases (id int PRIMARY KEY, status text)",
-		"CREATE TABLE stock (id int PRIMARY KEY, title text)",
-		"ALTER PUBLICATION cdc_sse_streamer ADD TABLE shop_order, shop_orderitem, stock",
-	} {
-		mustExec(ctx, t, pg, sql)
-	}
+	mustExec(ctx, t, pg, `CREATE TABLE shop_order (id int PRIMARY KEY, status text);
+		CREATE TABLE shop_orderitem (id int PRIMARY KEY, order_id int, title text);
+		CREATE TABLE purchases (id int PRIMARY KEY, status text);
+		CREATE TABLE stock (id int PRIMARY KEY, title text);
+		ALTER PUBLICATION cdc_sse_streamer ADD TABLE shop_order, shop_orderitem, stock`)
 
 	backendGot := &syncBuffer{}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.Header.Write(backendGot)
 		body, _ := io.ReadAll(r.Body)
 		_, _ = backendGot.Write(body)
-		if strings.Contains(string(body), "shop_order") { // only when the client asks for it, below
-			_, _ = io.WriteString(w, `{"user_id":"u","tables":{"shop_order":["id"]}}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"user_id":"u","tables":{"purchases":["id","status"],"items":["id","order_id","title"],"stock":["id","title"]},`+
+		_, _ = io.WriteString(w, `{"user_id":"u","tables":{"purchases":["id","status"],"items":["id","order_id","title"],"stock":["id","title"],"shop_order":["id"]},`+
 			`"initial_data":{"purchases":[{"id":42,"status":"new"}],"items":[]}}`)
 	}))
 	defer backend.Close()
@@ -94,17 +77,17 @@ func Test28TableAliases(t *testing.T) {
 	if row.StatusCode != http.StatusOK || all.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d and %d; want 200; stderr:\n%s", row.StatusCode, all.StatusCode, bin.Stderr())
 	}
-	waitForText(t, rowGot, "initial_data")
-	waitForText(t, allGot, "initial_data")
+	rowGot.waitFor(t, "initial_data", 15*time.Second)
+	allGot.waitFor(t, "initial_data", 15*time.Second)
 	// Sent as one query, so all statements share a transaction.
 	mustExec(ctx, t, pg, `INSERT INTO shop_order VALUES (42, 'new');
 		INSERT INTO shop_orderitem VALUES (7, 42, 'tea');
 		INSERT INTO stock VALUES (1, 'cup');
 		UPDATE shop_order SET status = 'paid' WHERE id = 42`)
 	for _, got := range []*syncBuffer{rowGot, allGot} {
-		waitForText(t, got, `{"op":"update","table":"purchases","pk":"42","data":{"id":42,"status":"paid"}}`)
-		waitForText(t, got, `{"op":"insert","table":"items","pk":"7"`)
-		waitForText(t, got, `{"op":"insert","table":"stock","pk":"1"`)
+		got.waitFor(t, `{"op":"update","table":"purchases","pk":"42","data":{"id":42,"status":"paid"}}`, 15*time.Second)
+		got.waitFor(t, `{"op":"insert","table":"items","pk":"7"`, 15*time.Second)
+		got.waitFor(t, `{"op":"insert","table":"stock","pk":"1"`, 15*time.Second)
 	}
 
 	// Two published tables now have a name that means another table: purchases joins
@@ -115,12 +98,9 @@ func Test28TableAliases(t *testing.T) {
 	mustExec(ctx, t, pg, "ALTER TABLE stock RENAME TO items")
 	mustExec(ctx, t, pg, "INSERT INTO items VALUES (8, 'not-yours'); DELETE FROM shop_order WHERE id = 42")
 	for _, got := range []*syncBuffer{rowGot, allGot} {
-		waitForText(t, got, `{"op":"delete","table":"purchases","pk":"42"}`)
-		if s := got.String(); strings.Contains(s, "not-yours") {
-			t.Errorf("rows of the real purchases or items reached the client:\n%s", s)
-		}
-		if s := got.String(); strings.Contains(s, "shop_") {
-			t.Errorf("the client sees a real name:\n%s", s)
+		got.waitFor(t, `{"op":"delete","table":"purchases","pk":"42"}`, 15*time.Second)
+		if s := got.String(); strings.Contains(s, "not-yours") || strings.Contains(s, "shop_") {
+			t.Errorf("the client sees rows of the real purchases or items, or a real name:\n%s", s)
 		}
 	}
 	for _, table := range []string{"purchases", "items"} {
@@ -130,18 +110,14 @@ func Test28TableAliases(t *testing.T) {
 		t.Errorf("the backend got:\n%s\nwant purchases:42 and no real names", s)
 	}
 
-	// A backend that still grants the real name does not open a silent stream.
+	// The backend grants the real name too, which does not open a silent stream.
 	if old, _ := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/shop_order/42"); old.StatusCode != http.StatusForbidden {
 		t.Errorf("the real name: status = %d; want 403", old.StatusCode)
 	}
 
 	// The same publication is refused at the next start.
 	refused := exec.CommandContext(ctx, binaryPath()) //nolint:gosec // G204: fixed test binary path
-	refused.Env = []string{
-		"WALERA_DATABASE_URL=" + pg.DSN,
-		"WALERA_CONFIG=" + writeTOML(t, "auth_url = '"+backend.URL+"'\nauth_allow_plaintext = true\n"+
-			"addr = '127.0.0.1:"+freePort(t)+"'\npublication = 'cdc_sse_streamer'\n[aliases]\n'public.shop_order' = 'purchases'\n"),
-	}
+	refused.Env = bin.cmd.Env
 	out, err := refused.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "is published under its own name") {
 		t.Errorf("err = %v; want a refusal; output:\n%s", err, out)

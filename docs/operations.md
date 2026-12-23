@@ -69,8 +69,7 @@ In Kubernetes put the file into a `ConfigMap`, mount it as a volume, and take
   the host: Docker then creates a directory in its place.
 - Restart Walera after an edit (`docker compose restart walera`): `docker compose up`
   may not notice a change inside a mounted file.
-- Give all instances the same file: with different aliases one instance refuses
-  what another accepts, or even sends [rows of another table](auth.md#adding-an-alias).
+- Give all instances the same file; aliases are added in [this order](auth.md#adding-an-alias).
 
 ## Running several instances
 

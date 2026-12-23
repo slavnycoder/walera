@@ -82,25 +82,27 @@ Walera passes `initial_data` and the bodies of refusals on as they are, so a rea
 there reaches the client.
 
 A name that an alias hides grants nothing. A client that subscribes to it, or whose
-table is granted only by it, gets `403 {"reason":"not_allowed"}`. When a stream opens,
+table is granted only by it, gets `403 {"reason":"not_allowed"}`. At the handshake
 Walera logs one [warning](operations.md#logs) that lists all such names in `tables`.
 
 ### Adding an alias
 
-To add an alias to a running system:
+**Take a name that no published table has and that clients do not know yet.** If
+`orders` is also a real published table, an instance without the alias sends its rows to
+users who were granted `shop_order`, and a backend that still means the real table does
+the reverse. Walera cannot detect either. If it has to be that name, stop all instances,
+update the backend, and only then start them with the new file.
 
 1. Let the backend accept both names in `channel` and return both in `tables` and
-   `initial_data`. Once Walera has the alias, it logs the warning above until step 3.
-2. Restart Walera with the alias and release the clients that use it. Clients that still
-   ask for the old name are refused from now on.
-3. Drop the old name from the backend.
+   `initial_data`.
+2. Restart all instances with the alias. Pages that use the old name now get `403` and
+   must be reloaded after step 3.
+3. Only then release the clients that use the alias: an instance without it would accept
+   them, send the snapshot and then no changes.
+4. Drop the old name from the backend.
 
-**Take a name that clients do not know yet.** Suppose `orders` was `public.orders` and
-becomes the alias of `shop_order`. During the rollout an instance with the old
-configuration sends rows of `public.orders` to users who were granted `shop_order`, and
-a backend that is not updated yet does the reverse. Walera cannot detect either. If it
-has to be that name, stop all instances, update the backend, and only then start them
-with the new file.
+Steps 1 and 4 change the grant, so open streams end once with `grants_changed` and
+reconnect.
 
 ## Snapshot
 

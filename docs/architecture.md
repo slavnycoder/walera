@@ -35,7 +35,7 @@ PostgreSQL
    creates a temporary slot and receives `pgoutput` messages. It assembles
    `BEGIN … COMMIT` into one transaction, decodes values into JSON types and
    hands the committed transaction to the router. Here a table gets its
-   [alias](../README.md#table-aliases); nothing further on knows the real name.
+   [alias](../README.md#table-aliases): the router and the frames have only that name.
 2. **Router.** For each transaction it collects every row subscriber
    (`public.items:1`) and table subscriber (`public.items`) touched by any
    change, filters the transaction and encodes one `tx` frame for each

@@ -120,6 +120,15 @@ func (s *syncBuffer) String() string {
 	return s.buf.String()
 }
 
+func (s *syncBuffer) waitFor(t *testing.T, substr string, d time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(d); !strings.Contains(s.String(), substr); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no %q within %v in:\n%s", substr, d, s.String())
+		}
+	}
+}
+
 type Binary struct {
 	cmd       *exec.Cmd
 	wait      func() error // cmd.Wait, which may be called only once
@@ -134,11 +143,7 @@ func (b *Binary) Stderr() string { return b.stderrBuf.String() }
 // WaitForStderr polls the binary's stderr until it contains substr.
 func (b *Binary) WaitForStderr(t *testing.T, substr string, d time.Duration) {
 	t.Helper()
-	for deadline := time.Now().Add(d); !strings.Contains(b.Stderr(), substr); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("stderr never contained %q within %v; stderr:\n%s", substr, d, b.Stderr())
-		}
-	}
+	b.stderrBuf.waitFor(t, substr, d)
 }
 
 // WaitForReplication blocks until Walera streams from its first slot; before
