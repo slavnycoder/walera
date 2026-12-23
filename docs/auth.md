@@ -67,12 +67,40 @@ gets `401` from Walera without a backend call.
 | Field | Meaning |
 | --- | --- |
 | `user_id` | Required, non-empty. Used in logs and for the limit of streams per user (`WALERA_MAX_STREAMS_PER_USER`). |
-| `tables` | Table name (no schema) → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. Users with exactly the same tables and columns share the work of filtering and encoding, so give users of one role identical lists. |
+| `tables` | Table name (no schema), or its [alias](#table-aliases) if it has one → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. Users with exactly the same tables and columns share the work of filtering and encoding, so give users of one role identical lists. |
 | `ttl_seconds` | Optional refresh interval for this stream. Read from the handshake only. |
 | `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |
 
 A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts
 as unavailable.
+
+## Table aliases
+
+With [aliases](../README.md#table-aliases) the backend uses them too: `channel` is
+`orders:42`, and `tables` and `initial_data` have the key `orders`, not `shop_order`.
+Walera passes `initial_data` and the bodies of refusals on as they are, so a real name
+there reaches the client.
+
+A name that an alias hides grants nothing. A client that subscribes to it, or whose
+table is granted only by it, gets `403 {"reason":"not_allowed"}`. When a stream opens,
+Walera logs one [warning](operations.md#logs) that lists all such names in `tables`.
+
+### Adding an alias
+
+To add an alias to a running system:
+
+1. Let the backend accept both names in `channel` and return both in `tables` and
+   `initial_data`. Once Walera has the alias, it logs the warning above until step 3.
+2. Restart Walera with the alias and release the clients that use it. Clients that still
+   ask for the old name are refused from now on.
+3. Drop the old name from the backend.
+
+**Take a name that clients do not know yet.** Suppose `orders` was `public.orders` and
+becomes the alias of `shop_order`. During the rollout an instance with the old
+configuration sends rows of `public.orders` to users who were granted `shop_order`, and
+a backend that is not updated yet does the reverse. Walera cannot detect either. If it
+has to be that name, stop all instances, update the backend, and only then start them
+with the new file.
 
 ## Snapshot
 

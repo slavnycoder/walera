@@ -72,7 +72,10 @@ class Item(models.Model):
 ```
 
 `db_table` is optional. The browser sees these names in the address of the stream
-and in the data.
+and in the data. For existing tables [aliases](../README.md#table-aliases) do the same
+without renaming anything: with `"public.shop_order" = "orders"` and
+`"public.shop_item" = "order_items"` the view below stays as it is, and only SQL, such as
+the publication, uses the real names.
 
 `updated_at` is what the rule writes: `auto_now` gives it a new value on every save.
 

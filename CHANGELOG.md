@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Settings can come from a TOML file named by `WALERA_CONFIG`; variables win over it
   ([README](README.md#configuration-file)).
+- Table aliases, set in that file: clients and the auth backend see `orders` instead of
+  `shop_order` ([README](README.md#table-aliases)).
 
 ### Changed
 

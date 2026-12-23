@@ -40,6 +40,7 @@ type spawnConfig struct {
 	forwardedCookies    []string
 	forwardedHeaders    []string
 	bootstrapAutoTables []string
+	configFile          string
 }
 
 func WithoutPlaintextAllow() SpawnBinaryOption {
@@ -74,6 +75,12 @@ func WithForwardedHeaders(names ...string) SpawnBinaryOption {
 // they use must not exist yet).
 func WithBootstrapAuto(tables ...string) SpawnBinaryOption {
 	return func(c *spawnConfig) { c.bootstrapAutoTables = tables }
+}
+
+// WithConfigFile sets WALERA_CONFIG. The harness sets its own variables, and
+// those win over the file.
+func WithConfigFile(path string) SpawnBinaryOption {
+	return func(c *spawnConfig) { c.configFile = path }
 }
 
 func NewHarness(t *testing.T, opts ...SpawnBinaryOption) *Harness {
@@ -189,6 +196,10 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 	}
 	if len(sc.forwardedHeaders) > 0 {
 		env = append(env, "WALERA_AUTH_FORWARD_HEADERS="+strings.Join(sc.forwardedHeaders, ","))
+	}
+
+	if sc.configFile != "" {
+		env = append(env, "WALERA_CONFIG="+sc.configFile)
 	}
 
 	stderrBuf := &syncBuffer{}

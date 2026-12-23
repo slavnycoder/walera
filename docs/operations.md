@@ -69,6 +69,8 @@ In Kubernetes put the file into a `ConfigMap`, mount it as a volume, and take
   the host: Docker then creates a directory in its place.
 - Restart Walera after an edit (`docker compose restart walera`): `docker compose up`
   may not notice a change inside a mounted file.
+- Give all instances the same file: with different aliases one instance refuses
+  what another accepts, or even sends [rows of another table](auth.md#adding-an-alias).
 
 ## Running several instances
 
@@ -245,11 +247,13 @@ header values or `initial_data`. Messages worth watching:
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
 | `relation skipped: PK constraint not met` | warn | A published table has no usable primary key (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. |
-| `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of the line above. |
+| `relation skipped: its name is the alias of another table` | error | While Walera ran, a table was added to the publication, or renamed, and its name is the [alias](../README.md#table-aliases) of another one. Its changes are skipped, and the next start will fail: give it an alias too. |
+| `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of one of the two messages above. |
 | `subscriber dropped: slow_consumer` | warn | A client's queue filled up. |
 | `subscriber dropped: tx_too_large` | warn | Too many changes in one transaction for this subscriber. |
 | `subscriber dropped: tx_too_large (payload cap)` | warn | Frame over 10 MiB. |
 | `subscriber dropped: multi_root (writer-side discipline violation)` | warn | A transaction changed two rows of a subscribed table; the row stream was closed (see the [README](../README.md#writer-side-discipline)). |
+| `auth backend granted tables by names that aliases hide; it must use the aliases` | warn | The names in `tables` grant nothing; `channel` and `auth_request_id` tell which handshake it was. Expected while you [add an alias](auth.md#adding-an-alias). |
 | `auth permission refresh failed` | warn | A refresh attempt failed; `result` says how. |
 | `auth: unexpected backend status` | warn | The auth backend answered something other than 200/401/403/404. |
 | `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out. |

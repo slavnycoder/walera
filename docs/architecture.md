@@ -34,7 +34,8 @@ PostgreSQL
 1. **WAL reader.** A single goroutine connects with `replication=database`,
    creates a temporary slot and receives `pgoutput` messages. It assembles
    `BEGIN … COMMIT` into one transaction, decodes values into JSON types and
-   hands the committed transaction to the router.
+   hands the committed transaction to the router. Here a table gets its
+   [alias](../README.md#table-aliases); nothing further on knows the real name.
 2. **Router.** For each transaction it collects every row subscriber
    (`public.items:1`) and table subscriber (`public.items`) touched by any
    change, filters the transaction and encodes one `tx` frame for each
@@ -62,7 +63,7 @@ transaction can fall between the two:
    Without a grant the router keeps nothing for the subscriber; it only notes
    that a matching transaction passed.
 3. Call the auth backend with `snapshot: true`. Check the per-user limit and
-   that the grant contains the table.
+   that the grant contains the table, by its alias if it has one.
 4. `Activate` installs the grant, starts delivery into the queue and tells
    whether a transaction was missed. If one was and the answer had a snapshot,
    call the backend again: delivery is on now, so the second snapshot cannot

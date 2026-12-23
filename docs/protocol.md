@@ -13,7 +13,8 @@ backend that sends [`initial_data`](auth.md#snapshot).
 | `GET /sse/v1/{table}/{pk}` | Transactions that touch one row. |
 | `GET /sse/v1/{table}/all` | Transactions that touch any row of the table. |
 
-`{table}` is a table in the `public` schema (lowercase, `[a-z_][a-z0-9_]*`,
+`{table}` is a table in the `public` schema, by its
+[alias](../README.md#table-aliases) if it has one (lowercase, `[a-z_][a-z0-9_]*`,
 at most 64 characters); `{pk}` is the primary-key value as text (at most 256
 characters). A row whose primary key is literally `all` cannot be subscribed
 to: that path is the table stream. The table must be in the publication and

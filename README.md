@@ -214,8 +214,37 @@ tables = ["public.items", "public.item_tags"]
 - A variable that is set and not empty wins over the file; a list is replaced as a whole.
 - `WALERA_DATABASE_URL` holds a password and has no key.
 - The file is read once, at startup. An unknown key stops startup.
+- The `[aliases]` section, for the end of the file, is described next.
 
 [How to mount it](docs/operations.md#configuration-file).
+
+### Table aliases
+
+By default clients and your auth backend see the names of your tables. To give them
+other names:
+
+```toml
+[aliases]
+"public.shop_order" = "orders"
+"public.shop_orderitem" = "items"
+```
+
+`shop_order` is now `orders` everywhere outside Walera: `/sse/v1/orders/42`, the
+`channel` and `tables` of the [auth contract](docs/auth.md#table-aliases), and the
+frames. A table without an alias keeps its name.
+
+- The left side is the table exactly as PostgreSQL stores it, `public.` included and in
+  quotes. The table must be in the publication; for a partitioned table see
+  [docs/postgres.md](docs/postgres.md#partitioned-tables).
+- The right side is lower case, `[a-z_][a-z0-9_]*`, at most 64 characters.
+- If `orders` is the alias of one table, another published table that is really called
+  `orders` needs an alias of its own.
+- An alias also makes a table with upper-case letters (`"public.Order" = "orders"`)
+  streamable. Create its publication yourself: `WALERA_TABLES` is folded to lower case.
+
+An alias is not access control: the grants are. Column names stay visible.
+
+[How to add one to a running system](docs/auth.md#adding-an-alias).
 
 ## Authorization
 
