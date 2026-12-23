@@ -158,9 +158,11 @@ export function connect<T extends { [K in keyof T]: object }>(options: ConnectOp
       return;
     }
     const steady = loadedAt > 0 && Date.now() - loadedAt >= STEADY_MS;
-    if (steady || again) failures = 0;
+    // Not a failure, and at most once per refresh of the grant: Walera sets the pace.
+    const atOnce = again || (loadedAt > 0 && end.reason === "grants_changed");
+    if (steady || atOnce) failures = 0;
     let delay = 0;
-    if (!again) {
+    if (!atOnce) {
       delay = steady && end.reason !== "handler_error"
         ? Math.random() * SPREAD_MS
         : Math.min(MAX_PAUSE_MS, 1000 * 2 ** failures++) * (0.5 + Math.random() / 2);

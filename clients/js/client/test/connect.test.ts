@@ -130,6 +130,27 @@ test("a stream that closes soon after its snapshot counts as a failure", async (
   }
 });
 
+test("changed grants are no failure: reopened at once, however often", async (t) => {
+  const { server, log, tick, nextRequestAfter } = setup(t);
+  await settle();
+  server.last.respond(503);
+  await settle();
+  await tick(750);
+  for (let turn = 0; turn < 5; turn++) {
+    await server.live(row);
+    await tick(1_000);
+    const before = server.requests.length;
+    server.last.error("grants_changed");
+    await settle();
+    assert.equal(log.at(-1), "stale grants_changed");
+    await tick(0);
+    assert.equal(server.requests.length, before + 1);
+  }
+  server.last.respond(503);
+  await settle();
+  await nextRequestAfter(750); // the first pause again
+});
+
 for (const status of [400, 403, 404]) {
   test(`${status} stops`, async (t) => {
     const { connection, server, log, tick } = setup(t);

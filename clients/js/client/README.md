@@ -127,7 +127,8 @@ After a login call `refresh()` once to leave `stopped`. Do not call it on every
 `stopped`: while the server keeps refusing, that loops without a pause.
 
 `status.reason` tells why the last stream or attempt ended. Unless it says
-"stops", the client retries, with pauses of up to 30 s.
+"stops", the client retries, with pauses of up to 30 s; after `grants_changed` at
+once, because the new snapshot shows what the user may see now.
 
 - One of [Walera's reasons](https://github.com/slavnycoder/walera#error-reasons),
   or `shutdown`: Walera is stopping.
