@@ -46,6 +46,8 @@ func (m *Whitelist) Key() string {
 	return string(key)
 }
 
+// Filter may read nothing of the grant that Key and SameTables leave out, or
+// users with different rights would share frames.
 func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {
 	if m == nil {
 		return wal.Change{}, true

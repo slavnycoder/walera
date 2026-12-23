@@ -107,7 +107,7 @@ subscriber and transaction the router:
 Subscribers share a frame only if their whitelists list exactly the same tables
 and columns, so one subscriber's grant never shapes the frame of another with a
 different one. The cost of a transaction therefore grows with the number of
-different whitelists: give users of one role the same columns.
+different whitelists: give users of one role the same tables and columns.
 
 ## Refresh
 
