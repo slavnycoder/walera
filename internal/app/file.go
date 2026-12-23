@@ -30,16 +30,16 @@ type fileConfig struct {
 	LogLevel           string   `toml:"log_level"`
 }
 
-// tomlNoiseRe is what the errors of go-toml must lose: the number strconv
-// quotes, the names of Go types and single characters of a value.
-var tomlNoiseRe = regexp.MustCompile(`: strconv\..*| into struct field .*|(:| but got)? U\+[0-9A-F]+( '.')?`)
+// tomlNoiseRe is what the errors of go-toml must lose: its prefix, numbers from
+// the file, the names of Go types and single characters of a value.
+var tomlNoiseRe = regexp.MustCompile(`^toml: | value -?[0-9]+|: strconv\..*| into struct field .*|(:| but got)? U\+[0-9A-F]+( '.')?`)
 
 // readFile never puts the path or a value from the file into its errors.
-func readFile(path string) (*fileConfig, error) {
+func readFile(path string) (fileConfig, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the operator names the file
 	if err != nil {
 		// Unwrap drops the *PathError, which holds the path.
-		return nil, fmt.Errorf("WALERA_CONFIG: cannot read the file: %w", errors.Unwrap(err))
+		return fileConfig{}, fmt.Errorf("WALERA_CONFIG: cannot read the file: %w", errors.Unwrap(err))
 	}
 	var f fileConfig
 	err = toml.NewDecoder(bytes.NewReader(raw)).DisallowUnknownFields().Decode(&f)
@@ -55,14 +55,13 @@ func readFile(path string) (*fileConfig, error) {
 			}
 			errs = append(errs, fileError(&unknown.Errors[i], problem))
 		}
-		return nil, errors.Join(errs...)
+		return fileConfig{}, errors.Join(errs...)
 	case errors.As(err, &invalid):
-		problem := strings.TrimPrefix(invalid.Error(), "toml: ")
-		return nil, fileError(invalid, tomlNoiseRe.ReplaceAllString(problem, ""))
+		return fileConfig{}, fileError(invalid, tomlNoiseRe.ReplaceAllString(invalid.Error(), ""))
 	case err != nil:
-		return nil, errors.New("WALERA_CONFIG: the file is not valid TOML")
+		return fileConfig{}, errors.New("WALERA_CONFIG: the file is not valid TOML")
 	}
-	return &f, nil
+	return f, nil
 }
 
 func fileError(e *toml.DecodeError, problem string) error {
@@ -75,7 +74,7 @@ func fileError(e *toml.DecodeError, problem string) error {
 
 // fillEnv sets the variables that env lacks, so that both sources go through
 // the same parsing and validation.
-func (f *fileConfig) fillEnv(env map[string]string) []error {
+func (f fileConfig) fillEnv(env map[string]string) []error {
 	var errs []error
 	set := func(name, value string) {
 		if env[name] == "" {
@@ -115,9 +114,6 @@ func (f *fileConfig) fillEnv(env map[string]string) []error {
 // ListenAddr is the configured listen address, for --healthcheck. When the file
 // cannot be read, it is WALERA_ADDR or empty, and the probe tries the default.
 func ListenAddr() string {
-	f, err := readFile(os.Getenv("WALERA_CONFIG"))
-	if err != nil {
-		f = &fileConfig{}
-	}
+	f, _ := readFile(os.Getenv("WALERA_CONFIG"))
 	return cmp.Or(os.Getenv("WALERA_ADDR"), f.Addr)
 }

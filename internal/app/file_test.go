@@ -40,7 +40,7 @@ log_level = "debug"
 		t.Fatal(err)
 	}
 	// A key missing here would not be compared below.
-	for field, value := range reflect.ValueOf(*file).Fields() {
+	for field, value := range reflect.ValueOf(file).Fields() {
 		if value.IsZero() {
 			t.Errorf("the test does not set %s", field.Name)
 		}
@@ -118,6 +118,7 @@ func TestConfigFile_Errors(t *testing.T) {
 		"repeated key":      {"auth_ttl = '1m'\nauth_ttl = '" + secret + "'", `line 2, key "auth_ttl"`},
 		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections": cannot decode TOML string`},
 		"huge number":       {"max_connections = 1e98765", `line 1, key "max_connections": unable to parse float`},
+		"over 32 bits":      {"max_connections = 3000098765", ``}, // only a 32-bit build objects to it
 		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables": cannot decode TOML string`},
 		"number in a list":  {"tables = ['" + secret + "', 98765]", `line 1, key "tables": cannot decode TOML integer`},
 		"no quotes":         {"auth_url = " + secret, `line 1: unexpected character at start of value`},
