@@ -174,7 +174,6 @@ type frameKey struct{ schema, grant string }
 // txFrame is a transaction as one grant sees it, shared read-only by every
 // subscriber with that grant.
 type txFrame struct {
-	rows     []int // surviving changes, as indices into the transaction
 	changes  []wal.Change
 	encoded  bool
 	data     []byte
@@ -183,20 +182,15 @@ type txFrame struct {
 
 func filterTx(tx wal.Tx, schema string, filter Filter) *txFrame {
 	f := &txFrame{}
-	for i, raw := range tx.Changes {
+	for _, raw := range tx.Changes {
 		if raw.Schema != schema {
 			continue
 		}
 		if ch, drop := filter(raw); !drop {
-			f.rows = append(f.rows, i)
 			f.changes = append(f.changes, ch)
 		}
 	}
 	return f
-}
-
-func (f *txFrame) hasAnchor(tx wal.Tx, sub *Subscriber) bool {
-	return slices.ContainsFunc(f.rows, func(i int) bool { return matchesAnchor(sub, tx.Changes[i]) })
 }
 
 // encode runs once, and only for a frame that somebody receives.
@@ -249,7 +243,7 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, frames map[frame
 		frame = filterTx(tx, sub.Schema(), sub.filter)
 		frames[key] = frame
 	}
-	if !frame.hasAnchor(tx, sub) {
+	if !slices.ContainsFunc(frame.changes, func(ch wal.Change) bool { return matchesAnchor(sub, ch) }) {
 		return // silent drop — no Drop()
 	}
 	// Cap is post-filter, not pre-filter: pre-filter would falsely drop

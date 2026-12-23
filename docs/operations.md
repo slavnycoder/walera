@@ -54,8 +54,8 @@ What more instances give you:
 
 - **Availability.** When one stops, only its clients reconnect. They get a fresh
   snapshot through another instance, so sticky sessions are not needed.
-- **Connections and fan-out.** Clients, and the work of filtering and encoding
-  changes for them, are divided between the instances.
+- **Connections and delivery.** Both are divided between the instances; each filters and
+  encodes a transaction once per different set of allowed tables and columns it serves.
 
 They do not help with a heavy write load: every instance decodes the whole
 stream of changes, and PostgreSQL does that work once more for each of them.

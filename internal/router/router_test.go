@@ -28,13 +28,11 @@ type stubEncoder struct {
 func (e *stubEncoder) Encode(ev Event) ([]byte, bool) {
 	e.mu.Lock()
 	e.calls++
+	e.last = ev
 	e.mu.Unlock()
 	if e.overflow {
 		return nil, true
 	}
-	e.mu.Lock()
-	e.last = ev
-	e.mu.Unlock()
 	pks := make([]string, 0, len(ev.MatchedIndices))
 	for _, i := range ev.MatchedIndices {
 		if i >= 0 && i < len(ev.Tx.Changes) {
@@ -1353,5 +1351,65 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 	b.routeTx(mkTx(pglogrepl.LSN(0x200), 2, mkChange(wal.OpUpdate, "public", "users", "42")))
 	if ev := drainOne(t, receivers[0], 200*time.Millisecond); ev.Tx.ID != 2 {
 		t.Errorf("second transaction: got frame of tx %d; want 2", ev.Tx.ID)
+	}
+}
+
+// A frame over the payload cap closes every stream it was meant for, not only
+// the one that had it encoded.
+func TestRouteTx_SharedOverflowDropsAll(t *testing.T) {
+	t.Parallel()
+	b, _ := mkBroadcaster(10000)
+	enc := b.enc.(*stubEncoder)
+	enc.overflow = true
+	subs := []*Subscriber{mkWildcardSub("public", "users", 0, 4), mkWildcardSub("public", "users", 0, 4)}
+	for _, sub := range subs {
+		b.Register(sub)
+	}
+
+	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
+
+	for _, sub := range subs {
+		if got := sub.Reason(); got != "tx_too_large" {
+			t.Errorf("Reason = %q; want tx_too_large", got)
+		}
+		if n := len(recordedFor(t, sub).frames); n != 0 {
+			t.Errorf("got %d frames; want none", n)
+		}
+	}
+	if enc.calls != 1 {
+		t.Errorf("encoded %d times; want once", enc.calls)
+	}
+}
+
+// Subscribers share a frame, not its fate.
+func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
+	t.Parallel()
+	const commit = pglogrepl.LSN(0x100)
+	for range 20 { // subscribers are served in random order
+		b, _ := mkBroadcaster(10000)
+		healthy := mkWildcardSub("public", "users", 0, 4)
+		late := mkWildcardSub("public", "users", commit, 4)
+		full := mkWildcardSub("public", "users", 0, 1)
+		full.Send([]byte("queued"))
+		for _, sub := range []*Subscriber{healthy, late, full} {
+			b.Register(sub)
+		}
+
+		b.routeTx(mkTx(commit, 1, mkChange(wal.OpUpdate, "public", "users", "42")))
+
+		for _, want := range []struct {
+			name   string
+			sub    *Subscriber
+			frames int
+			reason string
+		}{
+			{"healthy", healthy, 1, ""},
+			{"late", late, 0, ""},
+			{"full", full, 1, "slow_consumer"}, // the frame that filled it
+		} {
+			if n, reason := len(recordedFor(t, want.sub).frames), want.sub.Reason(); n != want.frames || reason != want.reason {
+				t.Fatalf("%s: %d frames, reason %q; want %d, %q", want.name, n, reason, want.frames, want.reason)
+			}
+		}
 	}
 }

@@ -24,7 +24,9 @@ const (
 type Filter func(c wal.Change) (out wal.Change, drop bool)
 
 // Grant is what a subscriber may see. Subscribers whose grants have equal keys
-// get the same frames, so equal keys must mean equal filters.
+// get the same frames, so equal keys must mean equal filters. Filter may hide a
+// change or remove its columns, but never alter the schema, table or primary key:
+// the router looks for the subscriber's own row among the filtered changes.
 type Grant interface {
 	Key() string
 	Filter(c wal.Change) (out wal.Change, drop bool)

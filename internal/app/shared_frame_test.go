@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -139,18 +140,15 @@ func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
 		for _, s := range together {
 			alone := &frameStream{cfg: s.cfg, grant: s.grant}
 			run(alone)
-			if s.sub.Reason() != alone.sub.Reason() || len(s.frames) != len(alone.frames) {
-				t.Fatalf("%+v with %s: %d frames, reason %q; alone %d, %q",
-					s.cfg, s.grant, len(s.frames), s.sub.Reason(), len(alone.frames), alone.sub.Reason())
+			if s.sub.Reason() != alone.sub.Reason() || !slices.Equal(s.frames, alone.frames) {
+				t.Fatalf("%+v with %s:\n got %q, reason %q\nwant %q, reason %q",
+					s.cfg, s.grant, s.frames, s.sub.Reason(), alone.frames, alone.sub.Reason())
 			}
-			for i := range s.frames {
-				if s.frames[i] != alone.frames[i] {
-					t.Fatalf("%+v with %s:\n got %s\nwant %s", s.cfg, s.grant, s.frames[i], alone.frames[i])
-				}
-				if seen[s.frames[i]] {
+			for _, frame := range s.frames {
+				if seen[frame] {
 					sharing++
 				}
-				seen[s.frames[i]] = true
+				seen[frame] = true
 				delivered++
 			}
 			if s.sub.Reason() != "" {
