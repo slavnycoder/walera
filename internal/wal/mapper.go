@@ -66,10 +66,11 @@ var arrayElementOID = map[uint32]uint32{
 // sessionParams make pgoutput print values the way mapValue reads them, whatever
 // the database or WALERA_DATABASE_URL sets.
 var sessionParams = map[string]string{
-	"datestyle":     "ISO",
-	"intervalstyle": "iso_8601",
-	"timezone":      "UTC",
-	"bytea_output":  "hex",
+	"datestyle":          "ISO",
+	"intervalstyle":      "iso_8601",
+	"timezone":           "UTC",
+	"bytea_output":       "hex",
+	"extra_float_digits": "1", // shortest exact output
 }
 
 // mapValue's errors are logged, so they never carry the value, nor wrap an
