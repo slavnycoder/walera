@@ -64,7 +64,8 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
   let rows: Record<string, Map<string, Row>> | undefined; // by the key as text; set by the first snapshot
   let outage: Error | undefined;
 
-  const keyColumn = (table: string): string => untyped.tables[table]!.key ?? "id";
+  const keyColumns = new Map(Object.entries(untyped.key ?? {})); // not the object: a table may be called "constructor"
+  const keyColumn = (table: string): string => keyColumns.get(table) ?? "id";
 
   const inserts = (table: string): Message[] =>
     [...rows![table]!.values()].map((value) => ({ type: "insert", value }));
@@ -164,7 +165,7 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
 
   return {
     options<K extends keyof T & string>(table: K) {
-      if (!Object.hasOwn(options.tables, table)) throw new Error(`walera: "tables" does not list "${table}"`);
+      if (!options.tables.includes(table)) throw new Error(`walera: "tables" does not list "${table}"`);
       // No id: two sources of one root would share it, and useLiveQuery refuses that.
       const config: CollectionConfig<Row, Key> = {
         getKey(row) {

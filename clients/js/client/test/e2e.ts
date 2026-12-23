@@ -17,7 +17,7 @@ const stores = lists.map((list) => {
     table: "todo_lists",
     pk: list,
     token: () => token,
-    tables: { todo_lists: {}, tasks: {} },
+    tables: ["todo_lists", "tasks"],
   });
   store.subscribe(() => {
     const { status, tables } = store.getSnapshot();

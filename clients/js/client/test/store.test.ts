@@ -15,7 +15,8 @@ async function setup(t: TestContext) {
     url: "http://walera",
     table: "orders",
     pk: 42,
-    tables: { orders: {}, items: { parse: { price: Number } } },
+    tables: ["orders", "items"],
+    parse: { items: { price: Number } },
     fetch: server.fetch,
   });
   t.after(() => store.close());

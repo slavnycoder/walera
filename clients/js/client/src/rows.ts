@@ -1,8 +1,10 @@
-export interface TableOptions<R> {
-  /** The primary key column. Default: "id". */
-  key?: keyof R & string;
+export interface TablesOptions<T> {
+  /** Every table of the screen, the root included. Rows of other tables are ignored with a warning. */
+  tables: readonly (keyof T & string)[];
   /** Converts column values, in snapshots and changes alike. Not called for null. */
-  parse?: { [C in keyof R]?: (value: any) => R[C] };
+  parse?: { [K in keyof T]?: { [C in keyof T[K]]?: (value: any) => T[K][C] } };
+  /** The primary key columns that are not called "id". */
+  key?: { [K in keyof T]?: keyof T[K] & string };
 }
 
 interface RawChange {
@@ -15,11 +17,15 @@ interface RawChange {
 type Row = Record<string, unknown>;
 
 /** Turns what Walera sends into keyed, parsed rows of the listed tables. */
-export function createReader(tables: Record<string, TableOptions<any>>) {
+export function createReader(options: TablesOptions<any>) {
+  const { tables } = options;
+  // Maps, not the objects: a table may be called "constructor".
+  const converters = new Map(Object.entries(options.parse ?? {}));
+  const keyColumns = new Map(Object.entries(options.key ?? {}));
   const warned = new Set<string>();
 
   function known(table: string): boolean {
-    if (Object.hasOwn(tables, table)) return true;
+    if (tables.includes(table)) return true;
     if (!warned.has(table)) {
       warned.add(table);
       console.warn(`walera: table "${table}" is not listed in "tables"; its rows are ignored`);
@@ -29,7 +35,7 @@ export function createReader(tables: Record<string, TableOptions<any>>) {
 
   /** Converts in place: the row is fresh from JSON.parse. */
   function parse(table: string, row: Row): Row {
-    for (const [column, convert] of Object.entries(tables[table]!.parse ?? {})) {
+    for (const [column, convert] of Object.entries(converters.get(table) ?? {})) {
       if (row[column] != null) row[column] = convert!(row[column]);
     }
     return row;
@@ -41,11 +47,11 @@ export function createReader(tables: Record<string, TableOptions<any>>) {
         throw new Error("walera: initial_data must be an object: table name to array of rows");
       }
       const out: Record<string, Map<string, Row>> = {};
-      for (const table of Object.keys(tables)) out[table] = new Map();
+      for (const table of tables) out[table] = new Map();
       for (const [table, rows] of Object.entries(raw)) {
         if (!known(table)) continue;
         if (!Array.isArray(rows)) throw new Error(`walera: initial_data.${table} must be an array`);
-        const column = tables[table]!.key ?? "id";
+        const column = keyColumns.get(table) ?? "id";
         for (const row of rows) {
           const key = row?.[column];
           if (key == null) throw new Error(`walera: a row of initial_data.${table} has no "${column}"`);

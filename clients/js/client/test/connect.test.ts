@@ -10,7 +10,7 @@ interface Tables {
 const row = { orders: [{ id: 42, title: "a" }] };
 const update = { op: "update", table: "orders", pk: "42", data: { id: 42, title: "b" } };
 
-const bare = { url: "", table: "orders", pk: 1, tables: { orders: {} }, onSnapshot() {}, onTx() {} } as const;
+const bare = { url: "", table: "orders", pk: 1, tables: ["orders"], onSnapshot() {}, onTx() {} } as const;
 
 /** A connection to a fake server with mocked time and a log of its callbacks. */
 function setup(t: TestContext, options: Partial<ConnectOptions<Tables>> = {}) {
@@ -22,7 +22,7 @@ function setup(t: TestContext, options: Partial<ConnectOptions<Tables>> = {}) {
     url: "http://walera/",
     table: "orders",
     pk: 42,
-    tables: { orders: {} },
+    tables: ["orders"],
     fetch: server.fetch,
     onSnapshot: (tables) => void log.push(`snapshot ${tables.orders.size}`),
     onTx: (tx) => void log.push(`tx ${tx.txId} ${tx.changes.length}`),

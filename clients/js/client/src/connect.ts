@@ -1,4 +1,4 @@
-import { createReader, type TableOptions } from "./rows.ts";
+import { createReader, type TablesOptions } from "./rows.ts";
 import { readFrames } from "./sse.ts";
 
 export interface Status {
@@ -9,15 +9,13 @@ export interface Status {
   error?: unknown;
 }
 
-export interface Options<T> {
+export interface Options<T> extends TablesOptions<T> {
   /** Walera's address, for example "https://live.example.com". */
   url: string;
   /** The root table. */
   table: keyof T & string;
   /** The root row's key exactly as PostgreSQL prints it, or "all" for the whole table. */
   pk: string | number | bigint;
-  /** Every table of the screen. */
-  tables: { [K in keyof T]: TableOptions<T[K]> };
   /** Called before every connection attempt. */
   token?: () => string | null | undefined | Promise<string | null | undefined>;
   /** For cookies, extra headers, or a platform without a streaming fetch. */
@@ -99,10 +97,10 @@ function hide<R>(run: () => R, message: string): R {
 export function connect<T extends { [K in keyof T]: object }>(options: ConnectOptions<T>): Connection {
   const { table, pk } = options;
   if (pk == null || pk === "") throw new Error('walera: "pk" is empty; use "all" for the whole table');
-  if (!Object.hasOwn(options.tables, table)) throw new Error(`walera: "tables" does not list the root table "${table}"`);
+  if (!options.tables.includes(table)) throw new Error(`walera: "tables" does not list the root table "${table}"`);
   const url = `${options.url.replace(/\/+$/, "")}/sse/v1/${table}/${encodeURIComponent(String(pk))}`;
   const request = options.fetch ?? fetch;
-  const reader = createReader(options.tables);
+  const reader = createReader(options);
 
   let status: Status = { state: "connecting" };
   let closed = false;

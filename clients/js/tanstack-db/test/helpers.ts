@@ -22,17 +22,19 @@ type Server = ReturnType<typeof fakeServer>;
 export function sourceOf<T extends { [K in keyof T]: object }>(
   server: Server,
   table: keyof T & string,
-  tables: SourceOptions<T>["tables"],
+  tables: Pick<SourceOptions<T>, "tables" | "parse" | "key">,
   onStatus?: (status: Status) => void,
 ) {
-  return createSource<T>({ url: "https://live.test", table, pk: 1, fetch: server.fetch, tables, onStatus });
+  return createSource<T>({ url: "https://live.test", table, pk: 1, fetch: server.fetch, ...tables, onStatus });
 }
 
 export function setup(t: TestContext, onStatus?: (status: Status) => void) {
   const server = fakeServer();
   const statuses: Status[] = [];
-  const tables = { orders: { parse: { id: Number } }, items: { parse: { id: Number, order_id: Number } } };
-  const source = sourceOf<Tables>(server, "orders", tables, (status) => {
+  const source = sourceOf<Tables>(server, "orders", {
+    tables: ["orders", "items"],
+    parse: { orders: { id: Number }, items: { id: Number, order_id: Number } },
+  }, (status) => {
     statuses.push(status);
     return onStatus?.(status);
   });

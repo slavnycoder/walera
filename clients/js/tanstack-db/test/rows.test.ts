@@ -49,7 +49,8 @@ test("changes insert, merge and delete by whether the row is known", async (t) =
 test("keys have the type of the row, and keep it when a change brings another", async (t) => {
   const server = fakeServer();
   const source = sourceOf<{ notes: { slug: number; text: string } }>(server, "notes", {
-    notes: { key: "slug" }, // no parse: changes bring the key as text
+    tables: ["notes"], // no parse: changes bring the key as text
+    key: { notes: "slug" },
   });
   const notes = createCollection(source.options("notes"));
   t.after(() => notes.cleanup());
@@ -131,11 +132,24 @@ test("a collection without readers is dropped after a second", (t) => {
   assert.equal(setup(t).source.options("items").gcTime, 1_000);
 });
 
+test("a table may be named like an Object method", async (t) => {
+  const server = fakeServer();
+  const source = sourceOf<{ constructor: { id: number } }>(server, "constructor", { tables: ["constructor"] });
+  const rows = createCollection(source.options("constructor"));
+  t.after(() => rows.cleanup());
+  show(rows);
+  await server.live({ constructor: [{ id: 1 }] });
+  server.last.tx(1, put("insert", "constructor", { id: 2 }));
+  await settle();
+  assert.deepEqual(plain(rows), [{ id: 1 }, { id: 2 }]);
+});
+
 test("a key of a type TanStack DB does not take is reported", async (t) => {
   const server = fakeServer();
   const logged = t.mock.method(console, "error", () => {});
   const source = sourceOf<{ notes: { id: bigint; text: string } }>(server, "notes", {
-    notes: { parse: { id: BigInt } },
+    tables: ["notes"],
+    parse: { notes: { id: BigInt } },
   });
   const notes = createCollection(source.options("notes"));
   t.after(() => notes.cleanup());
@@ -224,8 +238,8 @@ test("a collection that fails to start does not hold the connection", async (t) 
   fakeTime(t); // a connection left open would keep the process alive
   const server = fakeServer();
   const source = sourceOf<{ orders: { id: number }; notes: { id: bigint } }>(server, "orders", {
-    orders: {},
-    notes: { parse: { id: BigInt } },
+    tables: ["orders", "notes"],
+    parse: { notes: { id: BigInt } },
   });
   const orders = createCollection(source.options("orders"));
   const notes = createCollection(source.options("notes"));

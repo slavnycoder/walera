@@ -16,7 +16,7 @@ test("a component gets one connection and never half a transaction", async (t) =
   const renders: string[] = [];
 
   function openOrder() {
-    const source = sourceOf<Tables>(server, "orders", { orders: {}, items: {} });
+    const source = sourceOf<Tables>(server, "orders", { tables: ["orders", "items"] });
     return { orders: createCollection(source.options("orders")), items: createCollection(source.options("items")) };
   }
 

@@ -1,12 +1,12 @@
 import { createStore, type Change } from "../src/index.ts";
 
 interface Order {
-  id: number;
+  id: string;
   title: string;
 }
 interface Item {
-  id: number;
-  order_id: number;
+  id: string;
+  order_id: string;
   title: string;
   price: number;
   created_at: Date;
@@ -19,26 +19,24 @@ export function types(): void {
     table: "orders",
     pk: 42,
     token: () => "token",
-    tables: {
-      orders: { parse: { id: Number } },
-      items: {
-        parse: { id: Number, order_id: Number, price: Number, created_at: (v) => new Date(v) },
-      },
-    },
+    tables: ["orders", "items"],
+    parse: { items: { price: Number, created_at: (v) => new Date(v) } },
   });
   const price: number | undefined = order.getSnapshot().tables.items.get("7")?.price;
 
   const base = { url: "", table: "orders", pk: 1 } as const;
   // @ts-expect-error: no such column
-  createStore<{ orders: Order }>({ ...base, tables: { orders: { parse: { titel: String } } } });
+  createStore<{ orders: Order }>({ ...base, tables: ["orders"], parse: { orders: { titel: String } } });
   // @ts-expect-error: no such key column
-  createStore<{ orders: Order }>({ ...base, tables: { orders: { key: "uuid" } } });
+  createStore<{ orders: Order }>({ ...base, tables: ["orders"], key: { orders: "uuid" } });
   // @ts-expect-error: no such root table
-  createStore<{ orders: Order }>({ ...base, table: "items", tables: { orders: {} } });
+  createStore<{ orders: Order }>({ ...base, table: "items", tables: ["orders"] });
   // @ts-expect-error: a price is a number
-  createStore<{ items: Item }>({ ...base, table: "items", tables: { items: { parse: { price: String } } } });
-  // @ts-expect-error: a table is missing
-  createStore<{ orders: Order; items: Item }>({ ...base, tables: { orders: {} } });
+  createStore<{ items: Item }>({ ...base, table: "items", tables: ["items"], parse: { items: { price: String } } });
+  // @ts-expect-error: no such table
+  createStore<{ orders: Order }>({ ...base, tables: ["orders", "itmes"] });
+  // @ts-expect-error: no such table to convert
+  createStore<{ orders: Order }>({ ...base, tables: ["orders"], parse: { itmes: { price: Number } } });
   // @ts-expect-error: the snapshot is read-only
   order.getSnapshot().tables.items.clear();
   // @ts-expect-error: the snapshot is read-only
