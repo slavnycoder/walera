@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/config"
 )
 
 type replConn interface {
@@ -185,7 +187,7 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	pgConn, err := pgconn.Connect(ctx, r.cfg.ReplicationDSN)
 	if err != nil {
-		return fmt.Errorf("wal: replication connect: %w", err)
+		return fmt.Errorf("wal: replication connect: %w", config.ConnectError(err))
 	}
 	defer pgConn.Close(ctx) //nolint:errcheck
 

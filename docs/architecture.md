@@ -167,7 +167,7 @@ forces exit if anything hangs, and so does a second signal.
 | `internal/limits` | Global and per-user connection limits. |
 | `internal/health` | `/healthz`, `/readyz`, `/metrics`. |
 | `internal/metrics` | Prometheus registry. |
-| `internal/config` | Error formatting. |
+| `internal/config` | Error formatting, connection errors without the database URL. |
 
 `make deps-check` keeps the import graph one-way: `router` does not import
 `auth` or `sse`, and `wal` does not import `sse`.

@@ -41,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An invalid `default_query_exec_mode`, `statement_cache_capacity` or
   `description_cache_capacity` in `WALERA_DATABASE_URL` put the URL into the startup
-  error, with the password if it was given as `?password=`. The error no longer
-  contains the URL.
+  error, with the password if it was given as `?password=`. So did a certificate file
+  that went missing or broke later, in the log on every reconnect. These errors no
+  longer contain the URL.
 
 ### Fixed
 

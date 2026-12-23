@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/config"
 )
 
 // PrepareDatabase checks PostgreSQL and creates a missing publication, over a
@@ -13,7 +15,7 @@ import (
 func PrepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger) error {
 	conn, err := pgx.Connect(ctx, cfg.WAL.PostgresDSN)
 	if err != nil {
-		return fmt.Errorf("connect to PostgreSQL: %w", err)
+		return fmt.Errorf("connect to PostgreSQL: %w", config.ConnectError(err))
 	}
 	defer conn.Close(context.Background()) //nolint:errcheck
 	return prepareDatabase(ctx, cfg, logger, conn)

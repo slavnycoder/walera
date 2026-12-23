@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -381,5 +382,19 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 	fail := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{"replica"}}}}
 	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), fail); err == nil {
 		t.Fatal("prepareDatabase prereq error = nil")
+	}
+}
+
+func TestPrepareDatabase_ConnectErrorOmitsDSN(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "ca.pem")
+	cfg := newSingletonTestConfig(t)
+	cfg.WAL.PostgresDSN = "postgres://u@127.0.0.1:1/db?password=s3cret&sslrootcert=" + missing
+
+	err := PrepareDatabase(t.Context(), cfg, zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("err = %v; want the missing file %s named", err, missing)
+	}
+	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "postgres://") {
+		t.Errorf("err = %q; contains the DSN", err)
 	}
 }
