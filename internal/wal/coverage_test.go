@@ -16,7 +16,7 @@ func TestConfig_NewSlotName(t *testing.T) {
 		{"non-ASCII", "сервер", `^walera_{7}_[0-9a-f]{8}$`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := string(cfg.NewSlotName(tc.hostname))
+			got := cfg.NewSlotName(tc.hostname)
 			if !regexp.MustCompile(tc.want).MatchString(got) {
 				t.Errorf("NewSlotName(%q) = %q; want %s", tc.hostname, got, tc.want)
 			}

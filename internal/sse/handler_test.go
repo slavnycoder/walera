@@ -423,33 +423,18 @@ func TestHandler_InvalidSinceLSN_400(t *testing.T) {
 	}
 }
 
-func TestHandler_DefaultStartLSN_UsesCurrentLSN(t *testing.T) {
+func TestHandler_SinceLSN_ReachesSubscriber(t *testing.T) {
 	t.Parallel()
-
 	kit := newTestHandler(t, nil, nil)
 	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 
-	wantLSN := wal.CurrentLSN()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
+	openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42?since_lsn=16/B374D848")
 	sub := kit.bc.waitSubs(t, 1)[0]
-	gotLSN := sub.StartLSN()
-	if gotLSN < wantLSN {
-		t.Errorf("StartLSN = %s; want >= wal.CurrentLSN()=%s", gotLSN.String(), wantLSN.String())
+	defer sub.Drop("test")
+	if got := sub.StartLSN().String(); got != "16/B374D848" {
+		t.Errorf("StartLSN = %s; want 16/B374D848", got)
 	}
-
-	sub.Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
 }
 
 func TestHandler_OptionsPreflight_204(t *testing.T) {

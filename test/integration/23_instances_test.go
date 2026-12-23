@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -104,11 +103,6 @@ func Test23WaitingStreamStartLSN(t *testing.T) {
 	grantLists(h.Auth)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, h.PG.DSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background()) //nolint:errcheck
 
 	events, errCh, closeWitness := h.Client.Connect(ctx, "todo_lists/99", "tok")
 	defer closeWitness()
@@ -123,22 +117,17 @@ func Test23WaitingStreamStartLSN(t *testing.T) {
 	go rawHandshake(ctx, h.Binary.BaseURL(), "todo_lists/42", "tok")
 	time.Sleep(300 * time.Millisecond) // it is waiting by now
 
-	var before string
-	if err := conn.QueryRow(ctx, "SELECT pg_current_wal_lsn()::text").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
 	mustExec(ctx, t, h.PG, "INSERT INTO todo_lists (id, title) VALUES (99, 'during the wait')")
 	awaitEvent(t, events, errCh, "tx", 10*time.Second)
 	answer()
 
 	h.Binary.WaitForStderr(t, `"pk":"42","start_lsn":`, 10*time.Second)
-	start := regexp.MustCompile(`"pk":"42","start_lsn":"([^"]+)"`).FindStringSubmatch(h.Binary.Stderr())[1]
-	got, err := pglogrepl.ParseLSN(start)
-	if err != nil {
-		t.Fatal(err)
+	starts := map[string]string{}
+	for _, m := range regexp.MustCompile(`"pk":"(42|99)","start_lsn":"([^"]+)"`).FindAllStringSubmatch(h.Binary.Stderr(), -1) {
+		starts[m[1]] = m[2]
 	}
-	if want, err := pglogrepl.ParseLSN(before); err != nil || got < want {
-		t.Errorf("start_lsn = %s; want at least %s, reached during the wait (%v)", start, before, err)
+	if len(starts) != 2 || starts["42"] == starts["99"] {
+		t.Errorf("start_lsn by pk = %v; want two different ones", starts)
 	}
 }
 

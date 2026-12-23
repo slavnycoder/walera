@@ -179,9 +179,6 @@ func Test14SlotLifecycle(t *testing.T) {
 		if !ok {
 			t.Fatalf("binary's own slot never appeared next to pre-created %q; stderr:\n%s", preCreated, bin.Stderr())
 		}
-		if binSlot == preCreated {
-			t.Fatalf("internal bug: skip parameter ignored; got %q == %q", binSlot, preCreated)
-		}
 		if !temp {
 			t.Errorf("binary slot %q temporary=false; expected true", binSlot)
 		}

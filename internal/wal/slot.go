@@ -22,7 +22,7 @@ func bootstrapSlot(
 	if hostErr != nil {
 		hostname = "unknown"
 	}
-	slotName = string(cfg.NewSlotName(hostname))
+	slotName = cfg.NewSlotName(hostname)
 
 	if _, err = pglogrepl.IdentifySystem(ctx, pgConn); err != nil {
 		return "", 0, fmt.Errorf("wal: IdentifySystem: %w", err)

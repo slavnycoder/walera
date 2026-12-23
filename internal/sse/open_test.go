@@ -336,23 +336,21 @@ func TestOpen_ExtraStreamsWait(t *testing.T) {
 func TestOpen_WaitTooLong_429(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
-	blockBackend(t, kit, func() {})
+	validMapBackend(kit.backend)
+	release, ok := kit.limits.AcquireOpening(t.Context(), credentials{bearer: "valid"}.limitKey())
+	if !ok {
+		t.Fatal("no opening slot")
+	}
+	defer release()
 	srv := newTestServer(t, kit.h)
-	first := validRequest(t, srv.URL+"/sse/v1/users/1").WithContext(t.Context())
-	go func() {
-		if resp, err := http.DefaultClient.Do(first); err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	waitFor(t, "the first backend call", func() bool { return kit.backend.hits.Load() == 1 })
 
 	if resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42"); resp.StatusCode != http.StatusTooManyRequests {
 		t.Errorf("status = %d; want 429", resp.StatusCode)
 	}
 	kit.bc.mu.Lock()
 	defer kit.bc.mu.Unlock()
-	if n := len(kit.bc.subs); n != 1 {
-		t.Errorf("%d subscribers registered; want only the first", n)
+	if n := len(kit.bc.subs); n != 0 {
+		t.Errorf("%d subscribers registered; want none", n)
 	}
 }
 

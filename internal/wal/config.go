@@ -17,8 +17,6 @@ import (
 
 var pgIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
 
-type SlotName string
-
 type PublicationName string
 
 var pgQualifiedTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}\.[A-Za-z_][A-Za-z0-9_]{0,62}$`)
@@ -61,7 +59,7 @@ func Defaults() Config {
 
 // NewSlotName differs on every call: instances may share a hostname, and after
 // a lost connection PostgreSQL may keep the old slot for a while.
-func (w Config) NewSlotName(hostname string) SlotName {
+func (w Config) NewSlotName(hostname string) string {
 	var b strings.Builder
 	b.Grow(len(hostname))
 	for _, r := range hostname {
@@ -78,7 +76,7 @@ func (w Config) NewSlotName(hostname string) SlotName {
 	suffix := fmt.Sprintf("_%08x", mathrand.Uint32()) //nolint:gosec // unique, not secret
 	// PostgreSQL cuts names at 63 bytes, which would lose the suffix.
 	room := 63 - len(w.SlotNamePrefix) - len("_") - len(suffix)
-	return SlotName(w.SlotNamePrefix + "_" + host[max(0, len(host)-room):] + suffix)
+	return w.SlotNamePrefix + "_" + host[max(0, len(host)-room):] + suffix
 }
 
 // DeriveDSNs splits WALERA_DATABASE_URL into the admin and replication DSNs.
