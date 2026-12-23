@@ -20,16 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rest wait up to 10 s for their turn instead of getting `429` at once. That is
   still the answer beyond `WALERA_MAX_STREAMS_PER_USER` opening and waiting in
   all. Keep the proxy's read timeout above 30 s.
+- With the default limit a user can hold up to ten times more snapshots in memory
+  than before, one per stream until the client has taken it. If your snapshots are
+  large, lower `WALERA_MAX_STREAMS_PER_USER`
+  ([docs/operations.md](docs/operations.md#fixed-limits)).
 - The replication slot is named `walera_<hostname>_<random>` instead of
   `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
   longer names it.
 
 ### Fixed
 
-- Instances with the same hostname and PID, such as containers on the host
-  network, could not run at the same time: their slots had the same name.
-- After a lost connection an instance could collide with its own old slot while
-  PostgreSQL still held it.
+- Slot names were not unique: instances with the same hostname and PID, such as
+  containers on the host network, could not run at the same time, and after a lost
+  connection an instance could collide with its own old slot while PostgreSQL still
+  held it.
 - Instances started together on a database without the publication raced to
   create it, and the losers exited.
 

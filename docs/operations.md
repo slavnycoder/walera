@@ -65,15 +65,20 @@ Keep in mind:
 - **PostgreSQL.** Every instance takes one replication slot and one WAL sender;
   [leave spare ones](postgres.md#server-settings) for a rolling update. An instance
   without a slot answers `503` on `/readyz` and keeps trying; the others are not
-  affected.
+  affected. Every instance also keeps one ordinary connection open, which counts
+  against `max_connections`.
+- **Restarts of PostgreSQL.** After a restart or a failover the clients of all
+  instances reconnect at about the same time: more instances do not soften that load
+  on the auth backend.
 - **Balancer.** Send new streams to the instance with the fewest connections
-  (nginx: `least_conn`) and only to those that are ready (`/readyz`). Open streams
-  do not move, so a new instance fills up as clients reconnect. An instance that is
-  not ready still accepts streams, but they get no changes and close with
-  `replication_gap` once its slot exists. Open-source nginx has no active health
-  checks: add a new instance to it only when `/readyz` answers `200`.
+  (nginx: `least_conn`) and only while its `/readyz` answers `200`: otherwise it
+  still accepts streams, but they get no changes and close with `replication_gap`
+  once its slot exists. Open-source nginx has no active health checks: wait for the
+  `200` yourself before you add an instance. Open streams do not move, so a new
+  instance fills up as clients reconnect.
 - **Limits are per instance.** With three instances a user can have up to three
   times `WALERA_MAX_STREAMS_PER_USER` streams.
+- **Metrics are per instance.** Scrape each one directly, not through the balancer.
 
 ## Health and readiness
 
@@ -196,8 +201,10 @@ All limits are per instance.
 A stream that misses the write limit, or is closed in the middle of a large
 frame, ends without a final `error` or `shutdown` frame.
 
-Memory peaks at about three copies of a snapshot per stream being opened;
-nothing of it stays after it is sent.
+Memory peaks at about three copies of a snapshot per stream being opened. An open
+stream holds one copy until its client has taken it, which a slow client can draw
+out for minutes; nothing of it stays after that. So one user can hold up to
+`WALERA_MAX_STREAMS_PER_USER` snapshots: lower the limit if yours are large.
 
 ## Logs
 

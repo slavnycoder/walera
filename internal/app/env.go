@@ -58,7 +58,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	var errs []error
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the v4 list)", strings.Join(unknown, ", ")))
+		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the list)", strings.Join(unknown, ", ")))
 	}
 
 	cfg := &AppConfig{
