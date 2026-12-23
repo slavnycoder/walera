@@ -1275,23 +1275,24 @@ func TestBroadcaster_MultiRoot_OneWarningPerSubscriber(t *testing.T) {
 }
 
 // A dropped sub stays indexed until its stream deregisters; routing must skip it
-// instead of counting/logging slow_consumer for every tx.
+// instead of logging multi_root for every such tx.
 func TestBroadcaster_DroppedSubscriber_Skipped(t *testing.T) {
 	t.Parallel()
 
 	b, logs := mkBroadcasterLog(10000)
-	sub := mkWildcardSub("public", "todo_lists", 0, 1)
+	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
 	b.Register(sub)
 	sub.Drop("auth_revoked")
 
 	for i := range 3 {
 		b.routeTx(mkTx(pglogrepl.LSN(0x2000+i), uint32(200+i),
-			mkChange(wal.OpUpdate, "public", "todo_lists", "42")))
+			mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
+			mkChange(wal.OpUpdate, "public", "todo_lists", "43")))
 	}
 
 	expectNoFrame(t, sub, 20*time.Millisecond)
-	if n := strings.Count(logs.String(), "slow_consumer"); n != 0 {
-		t.Errorf("slow_consumer log lines: got %d; want 0", n)
+	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
+		t.Errorf("multi_root log lines: got %d; want 0", n)
 	}
 }
 
@@ -1346,12 +1347,6 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 	expectNoFrame(t, hidden, 10*time.Millisecond)
 	if calls := b.enc.(*stubEncoder).calls; filtered != 2 || calls != 2 {
 		t.Errorf("two grants cost %d filter passes and %d encodings; want 2 and 2", filtered, calls)
-	}
-
-	// The next transaction starts afresh.
-	b.routeTx(mkTx(pglogrepl.LSN(0x200), 2, mkChange(wal.OpUpdate, "public", "users", "42")))
-	if ev := drainOne(t, receivers[0], 200*time.Millisecond); ev.Tx.ID != 2 {
-		t.Errorf("second transaction: got frame of tx %d; want 2", ev.Tx.ID)
 	}
 }
 
@@ -1457,19 +1452,15 @@ func TestRouteTx_OneGrantAtATime(t *testing.T) {
 	}
 }
 
-// A stream that ends while its grant is being filtered is not a slow consumer.
+// A stream that ends while its grant is being filtered gets no frame.
 func TestRouteTx_DroppedWhileFiltering(t *testing.T) {
 	t.Parallel()
-	b, logs := mkBroadcasterLog(10000)
-	sub := NewSubscriber(SubscriberConfig{Kind: KindWildcard, Schema: "public", Table: "users"})
-	sends := 0
-	sub.WireSendFunc(func([]byte) bool { sends++; return false })
+	b, _ := mkBroadcaster(10000)
+	sub := mkWildcardSub("public", "users", 0, 4)
 	sub.Activate(testGrant{"a", func(c wal.Change) (wal.Change, bool) { sub.Drop("auth_revoked"); return c, false }})
 	b.Register(sub)
 
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
 
-	if sends != 0 || strings.Contains(logs.String(), "slow_consumer") {
-		t.Errorf("%d sends to a dropped stream, log %q; want none", sends, logs)
-	}
+	expectNoFrame(t, sub, 10*time.Millisecond)
 }

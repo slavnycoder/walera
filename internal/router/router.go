@@ -185,7 +185,7 @@ func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
 	if tx.CommitLSN <= sub.StartLSN() {
 		return false
 	}
-	// Dropped but not yet deregistered: skip, or a full queue floods slow_consumer.
+	// Dropped but not yet deregistered: skip, or it logs multi_root for every transaction with two roots.
 	if sub.Context().Err() != nil {
 		return false
 	}
