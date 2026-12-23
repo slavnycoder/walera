@@ -89,6 +89,7 @@ func TestLoadFromEnv_InvalidDSNRedactsPassword(t *testing.T) {
 		"postgres://walera:s3cret@db:notaport/app",
 		"postgres://walera@db:99999999/app?password=s3cret",
 		"postgresql://walera@db/app?password=s3cret&sslmode=bogus",
+		"postgres://walera@db/app?password=s3cret&default_query_exec_mode=bogus", // only pgx.ParseConfig refuses it
 		"host=db user=walera password=s3cret dbname=app",
 		"mysql://walera:s3cret@db/app",
 	} {

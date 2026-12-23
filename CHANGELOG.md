@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A second `SIGTERM` or `SIGINT` kills Walera at once instead of being ignored while
   it waits for open streams.
 
+### Security
+
+- An invalid `default_query_exec_mode`, `statement_cache_capacity` or
+  `description_cache_capacity` in `WALERA_DATABASE_URL` put the URL into the startup
+  error, with the password if it was given as `?password=`. The error no longer
+  contains the URL.
+
 ### Fixed
 
 - Slot names were not unique: instances with the same hostname and PID, such as

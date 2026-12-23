@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/walera/walera/internal/config"
@@ -103,7 +104,7 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 	if _, err := pgconn.ParseConfig(base); err != nil {
 		return "", "", invalid
 	}
-	if _, err := pgconn.ParseConfig(admin); err != nil {
+	if _, err := pgx.ParseConfig(admin); err != nil { // stricter than pgconn, and what pgx.Connect uses
 		return "", "", invalid
 	}
 	u := *adminURL
