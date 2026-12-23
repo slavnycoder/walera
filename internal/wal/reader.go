@@ -233,6 +233,12 @@ func (r *Reader) runLoop(ctx context.Context) error {
 			return fmt.Errorf("wal: ReceiveMessage: %w", err)
 		}
 
+		// The slot is gone after an ERROR, but the connection stays open. Only
+		// PgError.Error may be logged: DETAIL and CONTEXT can quote row data.
+		if e, ok := rawMsg.(*pgproto3.ErrorResponse); ok {
+			return fmt.Errorf("wal: replication ended: %w", pgconn.ErrorResponseToPgError(e))
+		}
+
 		cd, ok := rawMsg.(*pgproto3.CopyData)
 		if !ok {
 			continue

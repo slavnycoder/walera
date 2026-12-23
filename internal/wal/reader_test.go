@@ -597,6 +597,26 @@ func TestRunLoopNonCopyData(t *testing.T) {
 	<-ctx.Done()
 }
 
+// PostgreSQL leaves the connection open after such an error, so nothing else
+// would tell that the slot is gone.
+func TestRunLoopErrorResponseEndsTheRun(t *testing.T) {
+	t.Parallel()
+	fc := newFakeConn([]pgproto3.BackendMessage{&pgproto3.ErrorResponse{
+		Severity: "ERROR", Code: "42704", Message: `publication "p" does not exist`, Detail: "row data", Where: "row data",
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := newReaderForTest(fc, zerolog.Nop()).runLoop(ctx)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42704" {
+		t.Fatalf("runLoop = %v; want the server's error", err)
+	}
+	if strings.Contains(err.Error(), "row data") { // the error is logged
+		t.Errorf("the error quotes DETAIL or CONTEXT: %v", err)
+	}
+}
+
 func TestRunLoopBadXLogData(t *testing.T) {
 
 	badXLog := &pgproto3.CopyData{Data: []byte{pglogrepl.XLogDataByteID, 0, 1}}
