@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"slices"
 
 	"github.com/walera/walera/internal/wal"
 )
@@ -43,11 +42,7 @@ func (m *Whitelist) SameTables(o *Whitelist) bool {
 // so that their streams can share frames. It is the full list, not a hash: a
 // collision would show one user the columns of another.
 func (m *Whitelist) Key() string {
-	tables := make(map[string][]string, len(m.Tables))
-	for table, cols := range m.Tables {
-		tables[table] = slices.Sorted(maps.Keys(cols))
-	}
-	key, _ := json.Marshal(tables) // sorts the tables; strings cannot fail
+	key, _ := json.Marshal(m.Tables) // sorts the keys at every level; strings cannot fail
 	return string(key)
 }
 
