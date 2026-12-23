@@ -246,8 +246,8 @@ func (r *Reader) runLoop(ctx context.Context) error {
 			e = (*pgproto3.ErrorResponse)(n)
 		}
 		if e != nil {
-			// Logged: PgError.Error leaves out DETAIL and CONTEXT, which can quote row data.
-			return fmt.Errorf("wal: replication ended: %w", pgconn.ErrorResponseToPgError(e))
+			// The error is logged, and the server's message can quote row data.
+			return fmt.Errorf("wal: replication ended by the server (SQLSTATE %s); see the PostgreSQL log", e.Code)
 		}
 
 		cd, ok := rawMsg.(*pgproto3.CopyData)

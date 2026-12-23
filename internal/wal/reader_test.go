@@ -598,36 +598,29 @@ func TestRunLoopNonCopyData(t *testing.T) {
 }
 
 // The connection stays open after these messages, so nothing else would tell that
-// changes are being lost.
+// changes are being lost. The error is logged, and the server's text can quote row data.
 func TestRunLoopEndsOnServerError(t *testing.T) {
 	t.Parallel()
 	notice := func(severity, code string) *pgproto3.NoticeResponse {
-		return &pgproto3.NoticeResponse{SeverityUnlocalized: severity, Code: code, Message: "m", Detail: "row data", Where: "row data"}
+		return &pgproto3.NoticeResponse{SeverityUnlocalized: severity, Code: code, Message: "row data", Detail: "row data", Where: "row data"}
 	}
+	const ignored = "wal: ReceiveMessage: context deadline exceeded"
 	for name, tc := range map[string]struct {
-		msg      pgproto3.BackendMessage
-		wantCode string // empty: ignored
+		msg  pgproto3.BackendMessage
+		want string
 	}{
-		"error":               {(*pgproto3.ErrorResponse)(notice("ERROR", "42704")), "42704"},
-		"publication skipped": {notice("WARNING", "55000"), "55000"},
-		"other warning":       {notice("WARNING", "01000"), ""},
-		"other severity":      {notice("NOTICE", "55000"), ""},
+		"error":               {(*pgproto3.ErrorResponse)(notice("ERROR", "22P02")), "wal: replication ended by the server (SQLSTATE 22P02); see the PostgreSQL log"},
+		"publication skipped": {notice("WARNING", "55000"), "wal: replication ended by the server (SQLSTATE 55000); see the PostgreSQL log"},
+		"other warning":       {notice("WARNING", "01000"), ignored},
+		"other severity":      {notice("NOTICE", "55000"), ignored},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			err := newReaderForTest(newFakeConn([]pgproto3.BackendMessage{tc.msg}), zerolog.Nop()).runLoop(ctx)
-			var pgErr *pgconn.PgError
-			code := ""
-			if errors.As(err, &pgErr) {
-				code = pgErr.Code
-			}
-			if code != tc.wantCode {
-				t.Fatalf("runLoop = %v; want SQLSTATE %q", err, tc.wantCode)
-			}
-			if strings.Contains(err.Error(), "row data") { // the error is logged
-				t.Errorf("the error quotes DETAIL or CONTEXT: %v", err)
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("runLoop = %v; want %s", err, tc.want)
 			}
 		})
 	}
