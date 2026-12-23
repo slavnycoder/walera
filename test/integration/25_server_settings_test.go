@@ -23,7 +23,8 @@ func Test25ServerSettingsDoNotChangeValues(t *testing.T) {
 		"ALTER DATABASE walera_test SET timezone = 'Asia/Tokyo'",
 		"ALTER DATABASE walera_test SET bytea_output = 'escape'",
 		"ALTER DATABASE walera_test SET extra_float_digits = 0",
-		"CREATE TABLE samples (id int PRIMARY KEY, ts timestamp, tz timestamptz, d date, b bytea, i interval, i2 interval, i0 interval, f float8)",
+		"ALTER DATABASE walera_test SET client_encoding = 'LATIN1'",
+		"CREATE TABLE samples (id int PRIMARY KEY, ts timestamp, tz timestamptz, d date, b bytea, i interval, i2 interval, i0 interval, f float8, s text)",
 		"ALTER PUBLICATION cdc_sse_streamer ADD TABLE samples",
 	} {
 		if err := pg.Exec(ctx, sql); err != nil {
@@ -32,15 +33,16 @@ func Test25ServerSettingsDoNotChangeValues(t *testing.T) {
 	}
 
 	auth := NewMockAuth(t)
-	auth.SetMap("tok", "u", []string{"samples"}, map[string][]string{"samples": {"id", "ts", "tz", "d", "b", "i", "i2", "i0", "f"}})
+	auth.SetMap("tok", "u", []string{"samples"}, map[string][]string{"samples": {"id", "ts", "tz", "d", "b", "i", "i2", "i0", "f", "s"}})
 	// The URL's own settings must not win either.
 	bin := SpawnBinary(t, pg.DSN+"&DateStyle=German", pg.ReplicationDSN(), auth.URL())
 	bin.WaitForReplication(t, 15*time.Second)
 	events, errCh, closeFn := NewClient(bin.BaseURL()).Connect(ctx, "samples/1", "tok")
 	defer closeFn()
 
+	// The escape keeps the INSERT itself out of client_encoding.
 	if err := pg.Exec(ctx, `INSERT INTO samples VALUES (1, '2026-02-01 03:04:05.5', '2026-02-01 03:04:05+02', '2026-02-01', '\x00ff',
-		'1 year 2 mons -3 days -04:05:06.7', '25:00:00', '0', 0.1::float8 + 0.2::float8)`); err != nil {
+		'1 year 2 mons -3 days -04:05:06.7', '25:00:00', '0', 0.1::float8 + 0.2::float8, U&'caf\00E9')`); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -53,7 +55,7 @@ func Test25ServerSettingsDoNotChangeValues(t *testing.T) {
 		}
 		want := map[string]any{
 			"id": 1.0, "ts": "2026-02-01T03:04:05.5Z", "tz": "2026-02-01T01:04:05Z", "d": "2026-02-01", "b": "AP8=",
-			"i": "P1Y2M-3DT-4H-5M-6.7S", "i2": "PT25H", "i0": "PT0S", "f": 0.30000000000000004,
+			"i": "P1Y2M-3DT-4H-5M-6.7S", "i2": "PT25H", "i0": "PT0S", "f": 0.30000000000000004, "s": "café",
 		}
 		if got := tx.Changes[0].Data; !reflect.DeepEqual(got, want) {
 			t.Errorf("got  %v\nwant %v", got, want)

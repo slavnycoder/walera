@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	mathrand "math/rand/v2"
 	"os"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -188,20 +186,15 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	defer r.connected.Store(false)
 
-	connCfg, err := pgconn.ParseConfig(string(r.cfg.ReplicationDSN))
-	if err != nil {
-		return fmt.Errorf("wal: replication DSN: %w", err)
-	}
-	maps.DeleteFunc(connCfg.RuntimeParams, func(name, _ string) bool {
-		_, ours := sessionParams[strings.ToLower(name)]
-		return ours
-	})
-	maps.Copy(connCfg.RuntimeParams, sessionParams)
-	pgConn, err := pgconn.ConnectConfig(ctx, connCfg)
+	pgConn, err := pgconn.Connect(ctx, string(r.cfg.ReplicationDSN))
 	if err != nil {
 		return fmt.Errorf("wal: replication connect: %w", err)
 	}
 	defer pgConn.Close(ctx) //nolint:errcheck
+
+	if _, err := pgConn.Exec(ctx, sessionSettings).ReadAll(); err != nil {
+		return fmt.Errorf("wal: session settings: %w", err)
+	}
 
 	r.replConn = &pgConnAdapter{conn: pgConn}
 

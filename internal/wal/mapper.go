@@ -63,15 +63,14 @@ var arrayElementOID = map[uint32]uint32{
 	OIDNumericArray: OIDNumeric,
 }
 
-// sessionParams make pgoutput print values the way mapValue reads them, whatever
-// the database or WALERA_DATABASE_URL sets.
-var sessionParams = map[string]string{
-	"datestyle":          "ISO",
-	"intervalstyle":      "iso_8601",
-	"timezone":           "UTC",
-	"bytea_output":       "hex",
-	"extra_float_digits": "1", // shortest exact output
-}
+// sessionSettings make pgoutput print values the way mapValue reads them, whatever
+// the database, the role or WALERA_DATABASE_URL sets.
+const sessionSettings = `SET datestyle = 'ISO';
+SET intervalstyle = 'iso_8601';
+SET timezone = 'UTC';
+SET bytea_output = 'hex';
+SET extra_float_digits = 1;
+SET client_encoding = 'UTF8'`
 
 // mapValue's errors are logged, so they never carry the value, nor wrap an
 // error that quotes it.
@@ -126,24 +125,10 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 		return s, nil
 
 	case OIDTimestamp:
-		if isInfinity(s) {
-			return s, nil
-		}
-		t, err := parseTimestamp(time.DateTime, s)
-		if err != nil {
-			return nil, fmt.Errorf("wal: OID 1114 (timestamp): %w", err)
-		}
-		return t, nil
+		return parseTimestamp(time.DateTime, s)
 
 	case OIDTimestampTZ:
-		if isInfinity(s) {
-			return s, nil
-		}
-		t, err := parseTimestamp(time.DateTime+"Z07", s)
-		if err != nil {
-			return nil, fmt.Errorf("wal: OID 1184 (timestamptz): %w", err)
-		}
-		return t, nil
+		return parseTimestamp(time.DateTime+"Z07", s)
 
 	case OIDDate:
 
@@ -191,15 +176,15 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 	}
 }
 
-// isInfinity reports a timestamp without a calendar value; to_json sends these
-// as strings too.
-func isInfinity(s string) bool { return s == "infinity" || s == "-infinity" }
-
-// parseTimestamp drops the parse error: it quotes the value.
-func parseTimestamp(layout, s string) (string, error) {
+// parseTimestamp passes the infinities through: they have no calendar value, and
+// to_json sends them as strings too. It drops the parse error: it quotes the value.
+func parseTimestamp(layout, s string) (any, error) {
+	if s == "infinity" || s == "-infinity" {
+		return s, nil
+	}
 	t, err := time.Parse(layout, s)
 	if err != nil {
-		return "", errors.New("unrecognized format")
+		return nil, errors.New("wal: unrecognized timestamp format")
 	}
 	return t.UTC().Format(time.RFC3339Nano), nil
 }
