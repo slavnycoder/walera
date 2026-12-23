@@ -118,9 +118,17 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 		return
 	}
 
-	frames := make(map[frameKey]*txFrame, 1)
+	groups := make(map[frameKey][]*Subscriber, 1)
 	for sub := range eligible {
-		b.dispatchEvent(tx, sub, frames)
+		if b.accepts(tx, sub) {
+			key := frameKey{sub.Schema(), sub.grantKey}
+			groups[key] = append(groups[key], sub)
+		}
+	}
+	// One grant at a time: its copy of a large transaction is garbage before
+	// the next one is made.
+	for _, subs := range groups {
+		b.serveGrant(tx, subs)
 	}
 }
 
@@ -168,61 +176,22 @@ func matchesAnchor(sub *Subscriber, ch wal.Change) bool {
 	}
 }
 
-// frameKey names the subscribers for which a transaction filters down to the same frame.
+// frameKey groups subscribers for whom a transaction is filtered alike.
 type frameKey struct{ schema, grant string }
 
-// txFrame is a transaction as one grant sees it, shared read-only by every
-// subscriber with that grant.
-type txFrame struct {
-	changes  []wal.Change
-	encoded  bool
-	data     []byte
-	overflow bool
-}
-
-func filterTx(tx wal.Tx, schema string, filter Filter) *txFrame {
-	f := &txFrame{}
-	for _, raw := range tx.Changes {
-		if raw.Schema != schema {
-			continue
-		}
-		if ch, drop := filter(raw); !drop {
-			f.changes = append(f.changes, ch)
-		}
-	}
-	return f
-}
-
-// encode runs once, and only for a frame that somebody receives.
-func (f *txFrame) encode(tx wal.Tx, enc encoderIface) ([]byte, bool) {
-	if !f.encoded {
-		tx.Changes = f.changes
-		indices := make([]int, len(f.changes))
-		for i := range indices {
-			indices[i] = i
-		}
-		f.data, f.overflow = enc.Encode(Event{Tx: tx, MatchedIndices: indices})
-		f.encoded = true
-	}
-	return f.data, f.overflow
-}
-
-// dispatchEvent decides whether the subscriber gets the transaction, and sends
-// the frame of its grant, which the first such subscriber builds.
-// All Drop call sites must stay inside this function.
-func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, frames map[frameKey]*txFrame) {
+// accepts makes the checks that need no filtering, and drops the subscriber on
+// a multi_root transaction.
+func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
 	if tx.CommitLSN <= sub.StartLSN() {
-		return
+		return false
 	}
 	// Dropped but not yet deregistered: skip, or a full queue floods slow_consumer.
-	select {
-	case <-sub.Done():
-		return
-	default:
+	if sub.Context().Err() != nil {
+		return false
 	}
 
 	if !sub.admit() {
-		return
+		return false
 	}
 
 	// Wildcard subscribers may see every row; the guard only stops an exact
@@ -234,43 +203,68 @@ func (b *Broadcaster) dispatchEvent(tx wal.Tx, sub *Subscriber, frames map[frame
 			Str("commit_lsn", tx.CommitLSN.String()).
 			Msg("subscriber dropped: multi_root (writer-side discipline violation)")
 		sub.Drop("multi_root")
-		return
+		return false
 	}
+	return true
+}
 
-	key := frameKey{sub.Schema(), sub.grantKey}
-	frame := frames[key]
-	if frame == nil {
-		frame = filterTx(tx, sub.Schema(), sub.filter)
-		frames[key] = frame
+// serveGrant sends the transaction to subscribers with the same frameKey: they
+// share one frame, read-only, but each is checked and dropped on its own.
+func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
+	var changes []wal.Change
+	for _, raw := range tx.Changes {
+		if raw.Schema != subs[0].Schema() {
+			continue
+		}
+		if ch, drop := subs[0].filter(raw); !drop {
+			changes = append(changes, ch)
+		}
 	}
-	if !slices.ContainsFunc(frame.changes, func(ch wal.Change) bool { return matchesAnchor(sub, ch) }) {
-		return // silent drop — no Drop()
-	}
-	// Cap is post-filter, not pre-filter: pre-filter would falsely drop
-	// narrow-whitelist subscribers on large txs.
-	if len(frame.changes) > b.cfg.MaxChangesPerTx {
-		b.dropTxTooLarge(sub, tx.CommitLSN, "filtered_count", len(frame.changes), b.cfg.MaxChangesPerTx)
-		return
-	}
+	tx.Changes = changes
 
-	data, overflow := frame.encode(tx, b.enc)
-	if overflow {
-		sub.Drop("tx_too_large")
-		b.log.Warn().
-			Str("subscriber_id", sub.ID()).
-			Str("commit_lsn", tx.CommitLSN.String()).
-			Int("matched_changes", len(frame.changes)).
-			Msg("subscriber dropped: tx_too_large (payload cap)")
-		return
-	}
+	var frame []byte
+	encoded, overflow := false, false
+	for _, sub := range subs {
+		// It may have been dropped since accepts.
+		if sub.Context().Err() != nil {
+			continue
+		}
+		if !slices.ContainsFunc(changes, func(ch wal.Change) bool { return matchesAnchor(sub, ch) }) {
+			continue // silent drop — no Drop()
+		}
+		// Cap is post-filter, not pre-filter: pre-filter would falsely drop
+		// narrow-whitelist subscribers on large txs.
+		if len(changes) > b.cfg.MaxChangesPerTx {
+			b.dropTxTooLarge(sub, tx.CommitLSN, "filtered_count", len(changes), b.cfg.MaxChangesPerTx)
+			continue
+		}
 
-	if !sub.Send(data) {
-		sub.Drop("slow_consumer")
-		b.log.Warn().
-			Str("subscriber_id", sub.ID()).
-			Str("reason", "slow_consumer").
-			Str("commit_lsn", tx.CommitLSN.String()).
-			Msg("subscriber dropped: slow_consumer")
+		if !encoded { // only for a frame that somebody receives
+			indices := make([]int, len(changes))
+			for i := range indices {
+				indices[i] = i
+			}
+			frame, overflow = b.enc.Encode(Event{Tx: tx, MatchedIndices: indices})
+			encoded = true
+		}
+		if overflow {
+			sub.Drop("tx_too_large")
+			b.log.Warn().
+				Str("subscriber_id", sub.ID()).
+				Str("commit_lsn", tx.CommitLSN.String()).
+				Int("matched_changes", len(changes)).
+				Msg("subscriber dropped: tx_too_large (payload cap)")
+			continue
+		}
+
+		if !sub.Send(frame) {
+			sub.Drop("slow_consumer")
+			b.log.Warn().
+				Str("subscriber_id", sub.ID()).
+				Str("reason", "slow_consumer").
+				Str("commit_lsn", tx.CommitLSN.String()).
+				Msg("subscriber dropped: slow_consumer")
+		}
 	}
 }
 

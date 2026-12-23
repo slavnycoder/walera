@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1411,5 +1412,64 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 				t.Fatalf("%s: %d frames, reason %q; want %d, %q", want.name, n, reason, want.frames, want.reason)
 			}
 		}
+	}
+}
+
+type encodeFunc func(Event) ([]byte, bool)
+
+func (f encodeFunc) Encode(ev Event) ([]byte, bool) { return f(ev) }
+
+// Each grant is filtered, encoded and sent before the next one is touched:
+// a large transaction must not be in memory once per grant.
+func TestRouteTx_OneGrantAtATime(t *testing.T) {
+	t.Parallel()
+	b, _ := mkBroadcaster(10000)
+	var order []string // the grant of every filter, encode and send call
+	b.enc = encodeFunc(func(ev Event) ([]byte, bool) {
+		order = append(order, ev.Tx.Changes[1].Table)
+		return []byte("frame"), false
+	})
+	changes := []wal.Change{mkChange(wal.OpUpdate, "public", "users", "42"), mkChange(wal.OpInsert, "public", "audits", "1")}
+	grants := []string{"a", "b", "c", "d"}
+	for _, grant := range grants {
+		changes = append(changes, mkChange(wal.OpInsert, "public", grant, "1")) // tells the encoder whose frame it is
+		filter := func(c wal.Change) (wal.Change, bool) {
+			order = append(order, grant)
+			return c, c.Table != "users" && c.Table != grant
+		}
+		// Streams of the hidden table have the changes filtered, but get no frame.
+		for _, table := range []string{"audits", "audits", "users", "users"} {
+			sub := NewSubscriber(SubscriberConfig{Kind: KindWildcard, Schema: "public", Table: table})
+			sub.WireSendFunc(func([]byte) bool { order = append(order, grant); return true })
+			sub.Activate(testGrant{grant, filter})
+			b.Register(sub)
+		}
+	}
+
+	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, changes...))
+
+	calls := len(order)
+	if want := len(grants) * (len(changes) + 1 + 2); calls != want {
+		t.Errorf("%d filter, encode and send calls; want %d", calls, want)
+	}
+	if runs := slices.Compact(order); len(runs) != len(grants) {
+		t.Errorf("grants were served in turns %v; want each one once", runs)
+	}
+}
+
+// A stream that ends while its grant is being filtered is not a slow consumer.
+func TestRouteTx_DroppedWhileFiltering(t *testing.T) {
+	t.Parallel()
+	b, logs := mkBroadcasterLog(10000)
+	sub := NewSubscriber(SubscriberConfig{Kind: KindWildcard, Schema: "public", Table: "users"})
+	sends := 0
+	sub.WireSendFunc(func([]byte) bool { sends++; return false })
+	sub.Activate(testGrant{"a", func(c wal.Change) (wal.Change, bool) { sub.Drop("auth_revoked"); return c, false }})
+	b.Register(sub)
+
+	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
+
+	if sends != 0 || strings.Contains(logs.String(), "slow_consumer") {
+		t.Errorf("%d sends to a dropped stream, log %q; want none", sends, logs)
 	}
 }
