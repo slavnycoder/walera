@@ -73,12 +73,15 @@ func main() {
 	}
 	defer cleanup()
 
-	if err := a.Run(ctx, stop); err != nil {
-		logger.Error().Err(err).Msg("application Run returned error")
+	runErr := a.Run(ctx)
+	if runErr != nil {
+		logger.Error().Err(runErr).Msg("walera failed; shutting down")
+	} else {
+		logger.Info().Msg("shutdown signal received; starting graceful shutdown sequence")
 	}
-	logger.Info().Msg("shutdown signal received; starting graceful shutdown sequence")
-	if err := a.Shutdown(ctx, stop, a.TxCh); err != nil {
-		logger.Error().Err(err).Msg("application Shutdown returned error")
+	a.Shutdown()
+	if runErr != nil {
+		os.Exit(1) // supervisors restart on failure
 	}
 }
 

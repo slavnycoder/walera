@@ -7,32 +7,34 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/walera/walera/internal/wal"
 )
 
-func (a *App) Run(ctx context.Context, stop context.CancelFunc) error {
-	a.cancel = stop
+// Run serves until ctx is done (nil) or a part of the service fails (its error).
+func (a *App) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	if a.HealthServer != nil {
-		a.HealthServer.StartReadinessProbe(ctx)
+		a.HealthServer.StartReadinessProbe(runCtx)
 	}
-
-	for _, r := range a.Runnables {
+	for _, run := range a.runs {
 		go func() {
-			err := r.Run(ctx)
-
-			if err != nil && ctx.Err() == nil && r.OnError != nil {
-				r.OnError(err)
+			if err := run(runCtx); err != nil {
+				cancel(err)
 			}
 		}()
 	}
 
-	<-ctx.Done()
-	return nil
+	<-runCtx.Done()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return context.Cause(runCtx)
 }
 
-func (a *App) Shutdown(ctx context.Context, stop context.CancelFunc, txCh <-chan wal.Tx) error {
+// Shutdown ends the streams and closes the connections. It follows Run, which
+// has stopped the WAL reader.
+func (a *App) Shutdown() {
 	shutdownStart := time.Now()
 	forceTimer := time.AfterFunc(a.Config.Shutdown.Deadline.Duration(), func() {
 		a.Logger.Error().
@@ -42,10 +44,8 @@ func (a *App) Shutdown(ctx context.Context, stop context.CancelFunc, txCh <-chan
 	})
 	defer forceTimer.Stop()
 
-	a.shutdownStep1Wave(ctx)
-
-	stop()
-	for range txCh {
+	a.shutdownStep1Wave()
+	for range a.TxCh { // closed once the reader has closed its connection
 	}
 
 	if a.AdminConn != nil {
@@ -56,37 +56,21 @@ func (a *App) Shutdown(ctx context.Context, stop context.CancelFunc, txCh <-chan
 				Msg("admin conn close error")
 		}
 	}
-	time.Sleep(50 * time.Millisecond)
 
 	a.Logger.Info().
 		Int64("elapsed_ms", time.Since(shutdownStart).Milliseconds()).
 		Msg("shutdown complete")
-	return nil
 }
 
-func (a *App) shutdownStep1Wave(ctx context.Context) {
-	a.shutdownStep1WaveWithCallbacks(ctx, nil, nil)
-}
-
-func (a *App) shutdownStep1WaveWithCallbacks(
-	ctx context.Context,
-	onHTTPStart, onBroadcastStart func(),
-) {
-
-	_ = ctx
-
+// shutdownStep1Wave stops the HTTP server and the router at once: the server
+// waits for the streams, which end when the router drops them.
+func (a *App) shutdownStep1Wave() {
 	var wg sync.WaitGroup
-	wg.Add(2)
-
-	go func() { //nolint:gosec // G118: shutdown runs after the parent ctx is cancelled and needs its own deadline
-		defer wg.Done()
-		if onHTTPStart != nil {
-			onHTTPStart()
-		}
+	wg.Go(func() {
 		stepStart := time.Now()
-		sctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 		defer cancel()
-		if err := a.HTTPServer.Shutdown(sctx); err != nil {
+		if err := a.HTTPServer.Shutdown(ctx); err != nil {
 			a.Logger.Error().Err(err).
 				Str("step", "http").
 				Int64("elapsed_ms", time.Since(stepStart).Milliseconds()).
@@ -97,20 +81,14 @@ func (a *App) shutdownStep1WaveWithCallbacks(
 			Str("step", "http").
 			Int64("elapsed_ms", time.Since(stepStart).Milliseconds()).
 			Msg("http.Server shutdown complete")
-	}()
-
-	go func() {
-		defer wg.Done()
-		if onBroadcastStart != nil {
-			onBroadcastStart()
-		}
+	})
+	wg.Go(func() {
 		stepStart := time.Now()
 		a.RouterIndex.Shutdown()
 		a.Logger.Info().
 			Str("step", "broadcast").
 			Int64("elapsed_ms", time.Since(stepStart).Milliseconds()).
 			Msg("router drain complete")
-	}()
-
+	})
 	wg.Wait()
 }

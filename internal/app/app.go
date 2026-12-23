@@ -43,7 +43,6 @@ type App struct {
 
 	HTTPServer *http.Server
 
-	Runnables []Runnable
-
-	cancel context.CancelFunc
+	// runs are the parts of the service; an error from one stops them all.
+	runs []func(context.Context) error
 }

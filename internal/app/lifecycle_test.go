@@ -3,14 +3,12 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"os/exec"
-	"sort"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,16 +73,15 @@ func newTestApp(
 	}
 }
 
-// A panicking runnable must crash the process, not leave it running headless.
+// A panic in one part must crash the process, not leave it running headless.
 func TestApp_RunnablePanicCrashesProcess(t *testing.T) {
 	if os.Getenv("WALERA_PANIC_CHILD") == "1" {
-		a := &App{Runnables: []Runnable{{
-			Name: "boom",
-			Run:  func(context.Context) error { panic("boom") },
-		}}}
+		a := &App{runs: []func(context.Context) error{
+			func(context.Context) error { panic("boom") },
+		}}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = a.Run(ctx, cancel)
+		_ = a.Run(ctx)
 		os.Exit(0) // reached only if the panic was swallowed
 	}
 
@@ -97,134 +94,25 @@ func TestApp_RunnablePanicCrashesProcess(t *testing.T) {
 	}
 }
 
-func TestApp_ShutdownConcurrentWave(t *testing.T) {
+func TestApp_Shutdown(t *testing.T) {
 	t.Parallel()
-
 	logSink := &syncBuffer{}
 	a := newTestApp(t, logSink, 5*time.Second)
-
-	var (
-		httpStart, bcastStart atomic.Int64
-	)
-	now := func() int64 { return time.Now().UnixNano() }
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	a.shutdownStep1WaveWithCallbacks(
-		ctx,
-		func() { httpStart.Store(now()) },
-		func() { bcastStart.Store(now()) },
-	)
-
-	starts := []int64{httpStart.Load(), bcastStart.Load()}
-	for i, v := range starts {
-		if v == 0 {
-			t.Fatalf("start callback %d did not fire", i)
-		}
-	}
-
-	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
-	spread := time.Duration(starts[len(starts)-1] - starts[0])
-
-	if spread >= 10*time.Millisecond {
-		t.Fatalf("Step-1 wave start spread = %v (want < 10ms); the three arms did not run in parallel", spread)
-	}
-}
-
-func TestApp_ShutdownStepOrdering(t *testing.T) {
-	t.Parallel()
-
-	logSink := &syncBuffer{}
-	a := newTestApp(t, logSink, 5*time.Second)
-
-	var stopCalledAt atomic.Int64
-	stop := func() { stopCalledAt.Store(time.Now().UnixNano()) }
-
-	txCh := make(chan wal.Tx)
+	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "t"})
+	a.RouterIndex.Register(sub)
+	txCh := make(chan wal.Tx, 1)
+	txCh <- wal.Tx{} // nobody routes any more
 	close(txCh)
+	a.TxCh = txCh
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := a.Shutdown(ctx, stop, txCh); err != nil {
-		t.Fatalf("Shutdown returned non-nil error: %v", err)
+	a.Shutdown()
+	if got := sub.Reason(); got != "shutdown" {
+		t.Errorf("subscriber dropped with %q, want shutdown", got)
 	}
-
-	if stopCalledAt.Load() == 0 {
-		t.Fatal("Shutdown did not invoke stop()")
+	if err := a.HTTPServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		t.Errorf("HTTP server after Shutdown: %v, want %v", err, http.ErrServerClosed)
 	}
-
-	type entry struct {
-		Time time.Time
-		Step string
-		Msg  string
-	}
-	var entries []entry
-	for _, line := range bytes.Split([]byte(logSink.String()), []byte{'\n'}) {
-		if len(line) == 0 {
-			continue
-		}
-		var raw struct {
-			Time    time.Time `json:"time"`
-			Step    string    `json:"step"`
-			Message string    `json:"message"`
-		}
-		if err := json.Unmarshal(line, &raw); err != nil {
-			t.Fatalf("failed to parse log line %q: %v", line, err)
-		}
-		entries = append(entries, entry{Time: raw.Time, Step: raw.Step, Msg: raw.Message})
-	}
-
-	var (
-		httpAt, bcastAt      time.Time
-		finalAt              time.Time
-		haveHTTP             bool
-		haveBcast, haveFinal bool
-	)
-	for _, e := range entries {
-		switch {
-		case e.Step == "http":
-			httpAt = e.Time
-			haveHTTP = true
-		case e.Step == "broadcast":
-			bcastAt = e.Time
-			haveBcast = true
-		case e.Msg == "shutdown complete":
-			finalAt = e.Time
-			haveFinal = true
-		}
-	}
-
-	if !haveHTTP {
-		t.Fatal("missing Step-1 http log line")
-	}
-	if !haveBcast {
-		t.Fatal("missing Step-1 broadcast log line")
-	}
-	if !haveFinal {
-		t.Fatal("missing final 'shutdown complete' log line")
-	}
-
-	stopAt := time.Unix(0, stopCalledAt.Load())
-	for _, p := range []struct {
-		name string
-		at   time.Time
-	}{
-		{"http", httpAt},
-		{"broadcast", bcastAt},
-	} {
-		if !p.at.Before(stopAt) {
-			t.Errorf("Step-1 %s log (%s) did not precede stop() (%s)", p.name, p.at, stopAt)
-		}
-	}
-
-	if !stopAt.Before(finalAt) {
-		t.Errorf("stop() (%s) did not precede final 'shutdown complete' log (%s)", stopAt, finalAt)
-	}
-	flushGap := finalAt.Sub(stopAt)
-	if flushGap < 40*time.Millisecond {
-
-		t.Errorf("flush gap stop→final = %v (want ≥ 40ms — Step 4's 50ms sleep should dominate)", flushGap)
+	if !strings.Contains(logSink.String(), "shutdown complete") {
+		t.Errorf("log does not end the shutdown: %s", logSink)
 	}
 }

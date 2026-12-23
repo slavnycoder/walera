@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/rs/zerolog"
@@ -54,7 +55,7 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.Admin
 		HealthServer: hw.HealthServer,
 		HTTPServer:   hw.MainServer,
 	}
-	a.Runnables = buildRunnables(a)
+	a.runs = []func(context.Context) error{a.WalReader.Run, a.ingest, a.serveHTTP}
 	return a, func() {}, nil
 }
 

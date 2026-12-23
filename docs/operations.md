@@ -171,8 +171,9 @@ On `SIGTERM` or `SIGINT`, at the same time:
   unless it is in the middle of a large frame, and closes; streams still
   opening get `503`. Clients reconnect elsewhere or later.
 
-Finally the admin connection to PostgreSQL is closed. This normally takes well under a second. If it is not done after 10 s,
-Walera exits with status 1. Give the container at least 10 s to stop (the
+Finally the admin connection to PostgreSQL is closed. This normally takes well under a second,
+and the exit status is 0. If it is not done after 10 s, or if Walera stopped because of an
+error, such as a busy `WALERA_ADDR`, the status is 1. Give the container at least 10 s to stop (the
 `docker stop` default).
 
 ## Fixed limits
@@ -232,6 +233,7 @@ header values or `initial_data`. Messages worth watching:
 | `auth: response parse failed` | warn | A `200` body was not valid JSON or had no `user_id`. |
 | `bootstrap: publication membership differs from WALERA_TABLES; reconcile manually via ALTER PUBLICATION` | warn | The publication and `WALERA_TABLES` disagree. |
 | `WARNING: low replication slot headroom — risk of slot exhaustion` | warn | Fewer than 2 free replication slots at startup. |
+| `walera failed; shutting down` | error | A part of Walera stopped with `error`, for example a busy `WALERA_ADDR`. The exit status is 1. |
 | `shutdown: hard cap reached; forced exit` | error | Shutdown took longer than 10 s. |
 
 `info` (default) logs `sse subscriber connected` and

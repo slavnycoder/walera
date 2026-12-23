@@ -124,13 +124,13 @@ reader ever waits for a client.
 
 ## Shutdown
 
-`SIGTERM` cancels the context every long-running goroutine shares, so the
-WAL reader and the router's ingest loop stop at once; the replication
-connection closes and the slot is dropped. In parallel the HTTP server stops
-accepting connections and the router marks every subscriber `shutdown`
-(later arrivals too); each stream loop writes `event: shutdown` and returns.
-Then the admin connection closes. A 10 s timer forces exit if anything
-hangs.
+`SIGTERM`, or a failing part such as the HTTP server, cancels the context
+every long-running goroutine shares, so the WAL reader and the router's
+ingest loop stop at once; the replication connection closes and the slot is
+dropped. In parallel the HTTP server stops accepting connections and the
+router marks every subscriber `shutdown` (later arrivals too); each stream
+loop writes `event: shutdown` and returns. Then the admin connection closes.
+A 10 s timer forces exit if anything hangs.
 
 ## Security decisions
 
