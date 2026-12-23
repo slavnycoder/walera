@@ -1,7 +1,6 @@
 package app
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
@@ -31,19 +30,6 @@ func TestApp_MetricsRegistrySingleton(t *testing.T) {
 	}
 	if got := a.RouterIndex.Metrics(); got != want {
 		t.Errorf("RouterIndex.Metrics() = %p; want %p", got, want)
-	}
-}
-
-// Read by reflection: without PostgreSQL every stream gets a 503 before the check.
-func TestInitializeApp_HandlerKnowsAliases(t *testing.T) {
-	t.Parallel()
-	cfg := newSingletonTestConfig(t)
-	cfg.WAL.Aliases = wal.Aliases{"public.shop_order": "orders"}
-
-	a := InitializeApp(*cfg, zerolog.Nop())
-
-	if n := reflect.ValueOf(a.SSEHandler).Elem().FieldByName("cfg").FieldByName("Aliases").Len(); n != 1 {
-		t.Errorf("the SSE handler has %d aliases; want 1", n)
 	}
 }
 

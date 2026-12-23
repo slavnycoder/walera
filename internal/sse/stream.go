@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/walera/walera/internal/auth"
@@ -93,13 +94,21 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 	defer h.limits.ReleasePerUser(grant.UserID)
-	// No change carries a name an alias hides: the stream would open and stay silent.
+	var hidden []string
 	for table := range grant.Tables {
 		if h.cfg.Aliases.Hides(table) {
-			h.logger.Warn().Str("table", table).Str("channel", channel).
-				Msg("auth backend granted a table by the name its alias hides; it must use the alias")
+			hidden = append(hidden, table)
 		}
 	}
+	if len(hidden) > 0 {
+		slices.Sort(hidden)
+		h.logger.Warn().
+			Strs("tables", hidden).
+			Str("channel", channel).
+			Str("auth_request_id", cr.requestID).
+			Msg("auth backend granted tables by names that aliases hide; it must use the aliases")
+	}
+	// No change carries a hidden name: the stream would open and stay silent.
 	if _, ok := grant.Tables[sc.Table]; !ok || h.cfg.Aliases.Hides(sc.Table) {
 		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
 		return

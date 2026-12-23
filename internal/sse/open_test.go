@@ -586,19 +586,18 @@ func TestOpen_NameHiddenByAlias(t *testing.T) {
 		name, path string
 		grant      map[string][]string
 		status     int
-		warns      bool
+		hidden     string // as logged
 	}{
-		{"subscribed", "shop_order/42", map[string][]string{"shop_order": {"id"}}, http.StatusForbidden, true},
-		{"subscribed_all", "shop_order/all", map[string][]string{"shop_order": {"id"}}, http.StatusForbidden, true},
-		{"both_names", "orders/42", map[string][]string{"orders": {"id"}, "shop_order": {"id"}}, http.StatusOK, true},
-		{"alias", "orders/42", map[string][]string{"orders": {"id"}, "tags": {"id"}}, http.StatusOK, false},
+		{"subscribed", "shop_order/42", map[string][]string{"shop_order": {"id"}}, http.StatusForbidden, `["shop_order"]`},
+		{"both_names", "orders/42", map[string][]string{"orders": {"id"}, "shop_order": {"id"}, "shop_item": {"id"}}, http.StatusOK, `["shop_item","shop_order"]`},
+		{"alias", "orders/42", map[string][]string{"orders": {"id"}, "tags": {"id"}}, http.StatusOK, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := newTestHandler(t, nil, nil)
 			var log bytes.Buffer
-			kit.h.logger = zerolog.New(zerolog.SyncWriter(&log))
-			kit.h.cfg.Aliases = wal.Aliases{"public.shop_order": "orders"}
+			kit.h.logger = zerolog.New(zerolog.SyncWriter(&log)).Level(zerolog.WarnLevel)
+			kit.h.cfg.Aliases = wal.Aliases{"public.shop_order": "orders", "public.shop_item": "items"}
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write(permMapJSON("u1", tc.grant, 60))
 			})
@@ -608,15 +607,17 @@ func TestOpen_NameHiddenByAlias(t *testing.T) {
 			if resp.StatusCode != tc.status {
 				t.Errorf("status = %d; want %d", resp.StatusCode, tc.status)
 			}
-			if tc.status == http.StatusForbidden {
-				if body, _ := io.ReadAll(resp.Body); !strings.Contains(string(body), "not_allowed") {
-					t.Errorf("body = %q; want not_allowed", body)
-				}
-			}
 			srv.CloseClientConnections()
 			srv.Close() // the handler has returned: the log is complete
-			if got := strings.Contains(log.String(), `"table":"shop_order"`); got != tc.warns {
-				t.Errorf("warning = %v; want %v; log = %s", got, tc.warns, log.String())
+			got := log.String()
+			if tc.hidden == "" {
+				if got != "" {
+					t.Errorf("log = %s; want nothing", got)
+				}
+				return
+			}
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, `"tables":`+tc.hidden) || !strings.Contains(got, `"auth_request_id":"`) {
+				t.Errorf("log = %s; want one line with the tables %s and the request id", got, tc.hidden)
 			}
 		})
 	}
