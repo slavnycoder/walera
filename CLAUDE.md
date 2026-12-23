@@ -10,7 +10,7 @@ WAL through `pgoutput` logical replication, and delivers each committed
 transaction as one SSE frame filtered down to the allowed columns.
 
 The goal is a lightweight, secure real-time layer for small projects: one
-binary, configured by 12 environment variables, no broker and no storage.
+binary, configured by 13 environment variables, no broker and no storage.
 It fails closed — no grant, no data — and re-checks permissions on live
 streams every TTL.
 
@@ -25,13 +25,14 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 - Go 1.26 (`go.mod`: `go 1.26.12`).
 - Replication via `github.com/jackc/pglogrepl` and `pgoutput`; no `wal2json`,
   no Debezium/Kafka.
-- PostgreSQL ≥ 14, `wal_level = logical`, direct connection (no PgBouncer),
-  temporary replication slot only.
-- Single instance; no clustering, no persistence, no `Last-Event-ID` resume.
+- PostgreSQL ≥ 14, `wal_level = logical` (19+ also `replica`), direct
+  connection (no PgBouncer), temporary replication slot only.
+- Instances share nothing; no clustering, no persistence, no `Last-Event-ID`
+  resume. Limits are per instance.
 - Must be `-race`-clean.
 - Security/PII: never log row data, tokens, or secrets; PK values are OK (identifiers, not content); wildcards intended for publicly-enumerable entities only.
-- Configuration errors name the variable, never its value; DSNs in errors
-  go through `config.RedactDSN`.
+- Configuration errors name the variable, never its value; errors never
+  contain the DSN.
 - SSE endpoint is versioned (`/sse/v1/`); frame format changes need `/v2/`.
 - Do not add dependencies without a strong reason.
 
@@ -40,7 +41,7 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 | Module | Use |
 | --- | --- |
 | `github.com/jackc/pglogrepl` | Replication protocol, `pgoutput` decoding |
-| `github.com/jackc/pgx/v5` | Admin connection, `pgconn` for replication |
+| `github.com/jackc/pgx/v5` | Startup checks, `pgconn` for replication |
 | `github.com/prometheus/client_golang` | Metrics |
 | `github.com/rs/zerolog` | JSON logging |
 | `go.uber.org/automaxprocs` | `GOMAXPROCS` from the container CPU quota |
@@ -59,7 +60,7 @@ with one version and tag (`js-v*`); each has its own `CHANGELOG.md`.
 ```bash
 make build                                      # ./cdc-sse
 make test                                       # go test -race ./...
-make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+
+make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+; TEST_POSTGRES_IMAGE picks the server
 go vet ./... && go vet -tags=integration ./...
 golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # golangci-lint v2.15.0
 make deps-check                                 # one-way internal/ import graph

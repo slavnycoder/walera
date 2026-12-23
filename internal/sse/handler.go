@@ -12,12 +12,16 @@ import (
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 type broadcaster interface {
 	Register(sub *router.Subscriber)
 	Deregister(sub *router.Subscriber)
+}
+
+type walReader interface {
+	Connected() bool
+	CurrentLSN() pglogrepl.LSN
 }
 
 var tableNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
@@ -35,6 +39,7 @@ type errorBody struct {
 
 type Handler struct {
 	bc               broadcaster
+	wal              walReader
 	routerCfg        router.Config
 	cfg              Config
 	enc              *Encoder
@@ -53,6 +58,8 @@ type AuthDeps struct {
 type Deps struct {
 	Broadcaster broadcaster
 
+	WAL walReader
+
 	Auth AuthDeps
 
 	Limits *limits.Limits
@@ -65,6 +72,9 @@ type Deps struct {
 func validateDeps(deps Deps) {
 	if deps.Broadcaster == nil {
 		panic("sse.NewHandler: Deps.Broadcaster is required")
+	}
+	if deps.WAL == nil {
+		panic("sse.NewHandler: Deps.WAL is required")
 	}
 	if deps.Auth.Client == nil {
 		panic("sse.NewHandler: Deps.Auth.Client is required")
@@ -81,6 +91,7 @@ func NewHandler(cfg Config, deps Deps) *Handler {
 	validateDeps(deps)
 	return &Handler{
 		bc:               deps.Broadcaster,
+		wal:              deps.WAL,
 		routerCfg:        cfg.Router,
 		cfg:              cfg,
 		enc:              NewEncoder(cfg.MaxPayloadBytes),
@@ -153,10 +164,11 @@ func (h *Handler) serveWildcard(w http.ResponseWriter, r *http.Request) {
 	}, table+":all")
 }
 
+// parseSinceLSN returns 0, never a valid position, when the client gave none.
 func (h *Handler) parseSinceLSN(w http.ResponseWriter, r *http.Request) (pglogrepl.LSN, bool) {
 	raw := r.URL.Query().Get("since_lsn")
 	if raw == "" {
-		return wal.CurrentLSN(), true
+		return 0, true
 	}
 	parsed, err := pglogrepl.ParseLSN(raw)
 	if err != nil {

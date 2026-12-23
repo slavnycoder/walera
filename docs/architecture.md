@@ -49,11 +49,16 @@ PostgreSQL
 The subscriber is registered before the backend reads its snapshot, so no
 transaction can fall between the two:
 
-1. Take a connection slot and check that the client sent credentials. Take
-   one of the 10 opening slots of those credentials, kept until step 3 counts
-   the stream against its user: answers can be large, and the user is unknown
-   until the backend answers.
-2. Register with the router, starting at the last processed WAL position.
+1. Refuse if there is no replication slot: a snapshot would look live and never
+   change. Take a connection slot and check that the client sent credentials.
+   Take, or wait for, one of their [opening slots](operations.md#fixed-limits),
+   kept until the backend has answered for the last time (step 4): answers can be
+   large, and the user is unknown until the first one.
+2. Register with the router, starting at the client's `since_lsn` or at the last
+   WAL position processed by now, not on arrival: a change that passed during the
+   wait will be in the snapshot and must not cost a second one. Refuse if the
+   slot has gone meanwhile, or if a new one starts before that last position (after
+   a failover): the stream would skip changes.
    Without a grant the router keeps nothing for the subscriber; it only notes
    that a matching transaction passed.
 3. Call the auth backend with `snapshot: true`. Check the per-user limit and
@@ -77,8 +82,9 @@ sending those updates while it waits, so PostgreSQL does not hit
 `wal_sender_timeout` and cut the connection. Back-pressure therefore slows
 reading instead of losing the connection.
 
-If the connection fails, the reader reconnects with backoff (1 s up to 30 s)
-and a new temporary slot. Transactions committed in between are not
+If the connection fails, or PostgreSQL reports an error or a missing
+publication on it, the reader reconnects with backoff (1 s up to 30 s) and a new
+temporary slot. Transactions committed in between are not
 replayed, so after creating any slot, including the first, and before
 starting replication it closes every registered subscriber with
 `replication_gap`. Whoever registers later reads a snapshot newer than the
@@ -122,13 +128,13 @@ reader ever waits for a client.
 
 ## Shutdown
 
-`SIGTERM` cancels the context every long-running goroutine shares, so the
-WAL reader and the router's ingest loop stop at once; the replication
-connection closes and the slot is dropped. In parallel the HTTP server stops
-accepting connections and the router marks every subscriber `shutdown`
-(later arrivals too); each stream loop writes `event: shutdown` and returns.
-Then the admin connection closes. A 10 s timer forces exit if anything
-hangs.
+`SIGTERM`, or a failing part such as the HTTP server, cancels the context
+every long-running goroutine shares, so the WAL reader and the router's
+ingest loop stop at once; the replication connection closes and the slot is
+dropped. Meanwhile the router marks every subscriber `shutdown` (later
+arrivals too), and each stream loop writes `event: shutdown` and returns; the
+HTTP server stops accepting connections and waits for them. A 10 s timer
+forces exit if anything hangs, and so does a second signal.
 
 ## Security decisions
 
@@ -142,7 +148,7 @@ hangs.
   to the backend needs an explicit opt-in.
 - **Nothing sensitive in logs or errors.** Row data, tokens, cookies and
   secrets are never logged; primary keys and user IDs are. Configuration
-  errors name the variable, not its value, and database URLs are redacted.
+  errors name the variable, not its value; that includes the database URL.
 - **No broad publications.** `FOR ALL TABLES` and `FOR TABLES IN SCHEMA`
   are refused at startup: every streamed table is listed on purpose.
 - **Strict configuration.** Unknown `WALERA_*` variables stop startup.
@@ -156,14 +162,13 @@ hangs.
 | `cmd/cdc-sse` | Entry point, `--healthcheck`, `--dev-log`. |
 | `internal/app` | Environment configuration, PostgreSQL startup checks, wiring, shutdown. |
 | `internal/wal` | Replication reader, `pgoutput` decoding, value mapping. |
-| `internal/walconn` | Admin connection and DSN types. |
 | `internal/router` | Subscriber index, per-transaction routing and filtering. |
 | `internal/sse` | HTTP handlers, handshake, stream loop, frame encoding, CORS. |
 | `internal/auth` | Auth backend client, whitelist, refresh loop. |
 | `internal/limits` | Global and per-user connection limits. |
 | `internal/health` | `/healthz`, `/readyz`, `/metrics`. |
 | `internal/metrics` | Prometheus registry. |
-| `internal/config` | Error formatting and DSN redaction. |
+| `internal/config` | Error formatting, connection errors without the database URL. |
 
 `make deps-check` keeps the import graph one-way: `router` does not import
 `auth` or `sse`, and `wal` does not import `sse`.

@@ -95,15 +95,14 @@ type credentials struct {
 	fwd       auth.ForwardedAuth
 }
 
-// limitKey identifies the credentials in the per-user limiter. The invalid
-// UTF-8 prefix keeps it apart from user IDs, which come out of JSON. Never log it.
+// limitKey identifies the credentials in the opening limit. Never log it.
 func (cr credentials) limitKey() string {
 	sum := sha256.New()
 	_, _ = fmt.Fprintf(sum, "%q %q", cr.bearer, cr.fwd.Headers) // fmt sorts map keys
 	for _, c := range cr.fwd.Cookies {
 		_, _ = fmt.Fprintf(sum, " %q=%q", c.Name, c.Value)
 	}
-	return "\xffcred:" + string(sum.Sum(nil))
+	return string(sum.Sum(nil))
 }
 
 // readCredentials writes the error response on failure. It strips the

@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `WALERA_MAX_STREAMS_PER_USER`: streams per `user_id`, 100 by default. It was
+  fixed at 10, too few for a dashboard or a user with many tabs.
+- Running several instances behind a load balancer is documented and tested
+  ([docs/operations.md](docs/operations.md#running-several-instances)).
+- PostgreSQL 19 works with its default `wal_level = replica`: `logical` is no longer
+  required there ([docs/postgres.md](docs/postgres.md#server-settings)).
+
+### Changed
+
+- When more than 10 streams are being opened with the same credentials, the
+  rest wait up to 10 s for their turn instead of getting `429` at once. That is
+  still the answer beyond `WALERA_MAX_STREAMS_PER_USER` opening and waiting in
+  all. Keep the proxy's read timeout above 30 s.
+- With the default limit a user can hold up to ten times more snapshots in memory
+  than before: lower `WALERA_MAX_STREAMS_PER_USER` if yours are large
+  ([docs/operations.md](docs/operations.md#fixed-limits)).
+- New streams get `503` while Walera has no replication slot: at startup and while the
+  connection to PostgreSQL is lost. They used to get a snapshot and no changes until
+  the slot existed, and were closed then. A native `EventSource` does not reconnect
+  after a `503`: create a new one ([docs/protocol.md](docs/protocol.md#error-reasons)).
+- The ordinary PostgreSQL connection is closed after the startup checks. It used to
+  stay open, unused.
+- `/readyz` and `walera_pg_connection_status` show the current state. They were up to 5 s
+  old, and `/readyz` answered `not yet probed` right after the start.
+- The replication slot is named `walera_<hostname>_<random>` instead of
+  `walera_<hostname>_<pid>`, and the startup warning about low slot headroom no
+  longer names it.
+- A second `SIGTERM` or `SIGINT` kills Walera at once instead of being ignored while
+  it waits for open streams.
+
+### Security
+
+- An invalid `default_query_exec_mode`, `statement_cache_capacity` or
+  `description_cache_capacity` in `WALERA_DATABASE_URL` put the URL into the startup
+  error, with the password if it was given as `?password=`. So did a certificate file
+  that went missing or broke later, in the log on every reconnect. These errors no
+  longer contain the URL.
+
+### Fixed
+
+- After an error of the replication stream Walera stopped streaming but kept reporting
+  itself healthy, for example when the publication was dropped, even if it was created
+  again. PostgreSQL 18 and later only warn about a missing publication, and changes were
+  skipped until it was back. Now Walera reconnects in both cases and closes the open
+  streams with `replication_gap`.
+- Slot names were not unique: instances with the same hostname and PID, such as
+  containers on the host network, could not run at the same time, and after a lost
+  connection an instance could collide with its own old slot while PostgreSQL still
+  held it.
+- Values depended on the settings of the database. Changes were lost (`change skipped`)
+  under a `DateStyle` other than `ISO` or `bytea_output = 'escape'`, non-ASCII text was
+  corrupted when the database's encoding or `client_encoding` was not UTF-8, and floats
+  lost digits under a low `extra_float_digits`. Walera now fixes these settings,
+  `IntervalStyle` and `TimeZone` for its own connection. This also changes types sent as
+  plain text: `tstzrange` is always in UTC, `interval[]` always in ISO 8601. In a
+  `SQL_ASCII` database bytes that are not UTF-8 still arrive as `U+FFFD`.
+- The string `"NULL"` in an array arrived as `null`.
+- After a failover to a server with a lower WAL position, a stream opened at that
+  moment could skip changes silently. It now gets `503`.
+- Walera exited with code 0 when it could not listen on `WALERA_ADDR`. Now it is 1, so
+  that `restart: on-failure` and similar rules work.
+- Instances started together on a database without the publication raced to
+  create it, and the losers exited.
+
 ## [5.0.0] - 2026-12-22
 
 ### Changed

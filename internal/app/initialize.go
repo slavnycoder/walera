@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/rs/zerolog"
@@ -12,7 +13,6 @@ import (
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 type authWiring struct {
@@ -26,36 +26,36 @@ type dataPlaneWiring struct {
 	Handler     *sse.Handler
 }
 
-type httpWiring struct {
-	HealthServer *health.Server
-	Mux          *http.ServeMux
-	MainServer   *http.Server
-}
-
-func InitializeApp(cfg AppConfig, logger zerolog.Logger, adminConn walconn.AdminConn) (*App, func(), error) {
+func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	registry := metrics.New()
 	aw := wireAuth(cfg, logger, registry)
-	dp := wireDataPlane(cfg, logger, registry, aw)
-	walReader, txCh := wireCore(cfg, logger, dp.Broadcaster)
-	hw := wireHTTP(cfg, logger, registry, walReader, aw, dp.Handler)
+	encoder := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
+	broadcaster := router.New(cfg.Router, router.Deps{
+		Logger:  logger,
+		Metrics: registry,
+		Encoder: encoder,
+	})
+	walReader, txCh := wireCore(cfg, logger, broadcaster)
+	dp := wireDataPlane(cfg, logger, registry, aw, encoder, broadcaster, walReader)
+	mux := http.NewServeMux()
+	health.Routes(mux, walReader.Connected, registry, cfg.HTTP.CORSOrigins)
+	dp.Handler.Routes(mux)
 
 	a := &App{
-		Config:       &cfg,
-		Logger:       logger,
-		Metrics:      registry,
-		AdminConn:    adminConn,
-		WalReader:    walReader,
-		TxCh:         txCh,
-		AuthClient:   aw.AuthClient,
-		Limits:       aw.Limits,
-		Encoder:      dp.Encoder,
-		RouterIndex:  dp.Broadcaster,
-		SSEHandler:   dp.Handler,
-		HealthServer: hw.HealthServer,
-		HTTPServer:   hw.MainServer,
+		Config:      &cfg,
+		Logger:      logger,
+		Metrics:     registry,
+		WalReader:   walReader,
+		TxCh:        txCh,
+		AuthClient:  aw.AuthClient,
+		Limits:      aw.Limits,
+		Encoder:     dp.Encoder,
+		RouterIndex: dp.Broadcaster,
+		SSEHandler:  dp.Handler,
+		HTTPServer:  newMainHTTPServer(cfg, mux, logger),
 	}
-	a.Runnables = buildRunnables(a)
-	return a, func() {}, nil
+	a.runs = []func(context.Context) error{a.WalReader.Run, a.ingest, a.serveHTTP}
+	return a
 }
 
 func wireCore(cfg AppConfig, logger zerolog.Logger, bc *router.Broadcaster) (*wal.Reader, <-chan wal.Tx) {
@@ -83,15 +83,7 @@ func wireAuth(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry) 
 	}
 }
 
-func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, aw authWiring) dataPlaneWiring {
-	encoder := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
-
-	broadcaster := router.New(cfg.Router, router.Deps{
-		Logger:  logger,
-		Metrics: registry,
-		Encoder: encoder,
-	})
-
+func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, aw authWiring, encoder *sse.Encoder, broadcaster *router.Broadcaster, walReader *wal.Reader) dataPlaneWiring {
 	handler := sse.NewHandler(
 		sse.Config{
 			Addr:              cfg.HTTP.Addr,
@@ -104,6 +96,7 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 		},
 		sse.Deps{
 			Broadcaster: broadcaster,
+			WAL:         walReader,
 			Auth: sse.AuthDeps{
 				Client: aw.AuthClient,
 			},
@@ -117,26 +110,5 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 		Encoder:     encoder,
 		Broadcaster: broadcaster,
 		Handler:     handler,
-	}
-}
-
-func wireHTTP(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, walReader *wal.Reader, aw authWiring, handler *sse.Handler) httpWiring {
-	healthSrv := health.New(cfg.Health, health.Deps{
-		Logger:    logger,
-		PgChecker: walReader,
-		Metrics:   registry,
-	})
-	healthSrv.SetCORSOrigins(cfg.HTTP.CORSOrigins)
-
-	mux := http.NewServeMux()
-	healthSrv.Routes(mux)
-	handler.Routes(mux)
-
-	mainSrv := newMainHTTPServer(cfg, mux, logger)
-
-	return httpWiring{
-		HealthServer: healthSrv,
-		Mux:          mux,
-		MainServer:   mainSrv,
 	}
 }

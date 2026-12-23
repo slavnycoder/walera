@@ -60,7 +60,17 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 		return err
 	}
 	if setting != "logical" {
-		return failPGSetting("wal_level", setting, "logical")
+		version, err := serverVersion(ctx, conn)
+		if err != nil {
+			return err
+		}
+		// PostgreSQL 19 raises replica to logical by itself while a slot exists.
+		if version < 190000 {
+			return failPGSetting("wal_level", setting, "logical")
+		}
+		if setting != "replica" {
+			return failPGSetting("wal_level", setting, "replica or logical")
+		}
 	}
 	logger.Info().Str("setting", "wal_level").Str("value", setting).Msg("postgres prereq verified")
 	if err := verifyAtLeastOne("max_replication_slots"); err != nil {
@@ -70,6 +80,17 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 		return err
 	}
 	return nil
+}
+
+// serverVersion returns server_version_num, for example 190000.
+func serverVersion(ctx context.Context, conn bootstrapDB) (int, error) {
+	var version int
+	if err := conn.QueryRow(ctx,
+		"SELECT current_setting('server_version_num')::int",
+	).Scan(&version); err != nil {
+		return 0, fmt.Errorf("server version check failed: %w", err)
+	}
+	return version, nil
 }
 
 func verifyReplicationRole(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) error {
@@ -126,11 +147,9 @@ func errAllTablesPublication(name string) error {
 // publicationHasSchemas reports whether the publication includes whole
 // schemas (FOR TABLES IN SCHEMA, PG 15+). PG 14 has no such publications.
 func publicationHasSchemas(ctx context.Context, conn bootstrapDB, name string) (bool, error) {
-	var version int
-	if err := conn.QueryRow(ctx,
-		"SELECT current_setting('server_version_num')::int",
-	).Scan(&version); err != nil {
-		return false, fmt.Errorf("server version check failed: %w", err)
+	version, err := serverVersion(ctx, conn)
+	if err != nil {
+		return false, err
 	}
 	if version < 150000 {
 		return false, nil
@@ -153,6 +172,13 @@ func errSchemaPublication(name string) error {
 	)
 }
 
+// createdMeanwhile reports whether CREATE PUBLICATION failed because another
+// session created it first: it existed already, or was committed while ours waited.
+func createdMeanwhile(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "42710" || pgErr.Code == "23505")
+}
+
 // bootstrapPublication verifies an existing publication or, when it is
 // missing and WALERA_TABLES lists tables, creates it FOR TABLE. Publications
 // that stream more than a table list are refused.
@@ -172,11 +198,20 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 			"CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete')",
 			cfg.PublicationName, strings.Join(cfg.Tables, ", "),
 		)
-		if _, err := conn.Exec(ctx, ddl); err != nil {
-			return fmt.Errorf("failed to create publication %q: %w", cfg.PublicationName, err)
+		_, createErr := conn.Exec(ctx, ddl)
+		if createErr == nil {
+			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
+			return nil
 		}
-		logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
-		return nil
+		if createdMeanwhile(createErr) {
+			if exists, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
+				return err
+			}
+		}
+		if !exists {
+			return fmt.Errorf("failed to create publication %q: %w", cfg.PublicationName, createErr)
+		}
+		logger.Info().Str("publication", cfg.PublicationName).Msg("publication was just created by another instance; checking it")
 	}
 	if allTables {
 		return errAllTablesPublication(cfg.PublicationName)
@@ -203,7 +238,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 	return nil
 }
 
-func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, slotName string, logger zerolog.Logger) {
+func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, logger zerolog.Logger) {
 	var maxSlots, usedSlots int
 	if err := conn.QueryRow(ctx,
 		"SELECT setting::int FROM pg_settings WHERE name = 'max_replication_slots'",
@@ -220,7 +255,6 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, s
 	freeSlots := maxSlots - usedSlots
 	if freeSlots < headroomMin {
 		logger.Warn().
-			Str("slot", slotName).
 			Int("max_replication_slots", maxSlots).
 			Int("used_slots", usedSlots).
 			Int("free_slots", freeSlots).

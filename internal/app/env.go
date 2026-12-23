@@ -11,7 +11,6 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/config"
-	"github.com/walera/walera/internal/health"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
@@ -23,7 +22,8 @@ var envVars = []string{
 	"WALERA_DATABASE_URL", "WALERA_AUTH_URL", "WALERA_ADDR", "WALERA_PUBLICATION",
 	"WALERA_TABLES", "WALERA_CORS_ORIGINS", "WALERA_AUTH_TTL",
 	"WALERA_AUTH_FORWARD_COOKIES", "WALERA_AUTH_FORWARD_HEADERS",
-	"WALERA_AUTH_ALLOW_PLAINTEXT", "WALERA_MAX_CONNECTIONS", "WALERA_LOG_LEVEL",
+	"WALERA_AUTH_ALLOW_PLAINTEXT", "WALERA_MAX_CONNECTIONS",
+	"WALERA_MAX_STREAMS_PER_USER", "WALERA_LOG_LEVEL",
 }
 
 // k8sServiceLinkRe matches the docker-link-style variables Kubernetes injects
@@ -57,7 +57,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	var errs []error
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the v4 list)", strings.Join(unknown, ", ")))
+		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the list)", strings.Join(unknown, ", ")))
 	}
 
 	cfg := &AppConfig{
@@ -67,7 +67,6 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		Auth:     auth.Defaults(),
 		Limits:   limits.Defaults(),
 		Router:   router.Defaults(),
-		Health:   health.Defaults(),
 		Shutdown: ShutdownConfig{Deadline: ShutdownDeadline(10 * time.Second)},
 	}
 
@@ -106,14 +105,18 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	default:
 		errs = append(errs, config.FormatError("WALERA_AUTH_ALLOW_PLAINTEXT", "", "must be 0 or 1", ""))
 	}
-	if v := env["WALERA_MAX_CONNECTIONS"]; v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			errs = append(errs, config.FormatError("WALERA_MAX_CONNECTIONS", "", "must be a positive integer", ""))
-		} else {
-			cfg.Limits.GlobalConcurrent = n
+	setLimit := func(name string, limit *int) {
+		if v := env[name]; v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				errs = append(errs, config.FormatError(name, "", "must be a positive integer", ""))
+			} else {
+				*limit = n
+			}
 		}
 	}
+	setLimit("WALERA_MAX_CONNECTIONS", &cfg.Limits.GlobalConcurrent)
+	setLimit("WALERA_MAX_STREAMS_PER_USER", &cfg.Limits.PerUserConcurrentMax)
 	if v := env["WALERA_LOG_LEVEL"]; v != "" {
 		switch lv := strings.ToLower(v); lv {
 		case "debug", "info", "warn", "error":
@@ -123,7 +126,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		}
 	}
 
-	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth, cfg.Limits, cfg.Router, cfg.Health} {
+	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth, cfg.Limits, cfg.Router} {
 		if err := v.Validate(); err != nil {
 			errs = append(errs, err)
 		}

@@ -2,20 +2,26 @@ package app
 
 import (
 	"context"
-	"os"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
-	"github.com/walera/walera/internal/walconn"
+	"github.com/walera/walera/internal/config"
 )
 
-func PrepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger, adminConn walconn.AdminConn) error {
-	conn := (*pgx.Conn)(adminConn)
-	return prepareDatabase(ctx, cfg, logger, conn, os.Hostname, os.Getpid)
+// PrepareDatabase checks PostgreSQL and creates a missing publication, over a
+// connection of its own that nothing needs afterwards.
+func PrepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger) error {
+	conn, err := pgx.Connect(ctx, cfg.WAL.PostgresDSN)
+	if err != nil {
+		return fmt.Errorf("connect to PostgreSQL: %w", config.ConnectError(err))
+	}
+	defer conn.Close(context.Background()) //nolint:errcheck
+	return prepareDatabase(ctx, cfg, logger, conn)
 }
 
-func prepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger, conn bootstrapDB, hostnameFn func() (string, error), pidFn func() int) error {
+func prepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger, conn bootstrapDB) error {
 	if err := verifyPGPrereqs(ctx, conn, logger); err != nil {
 		return err
 	}
@@ -29,11 +35,6 @@ func prepareDatabase(ctx context.Context, cfg *AppConfig, logger zerolog.Logger,
 		return err
 	}
 
-	hostname, err := hostnameFn()
-	if err != nil {
-		hostname = "unknown"
-	}
-	slotName := string(cfg.WAL.NewSlotName(hostname, pidFn()))
-	checkSlotHeadroom(ctx, conn, cfg.WAL.SlotHeadroomMin, slotName, logger)
+	checkSlotHeadroom(ctx, conn, cfg.WAL.SlotHeadroomMin, logger)
 	return nil
 }

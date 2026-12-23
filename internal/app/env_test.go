@@ -21,6 +21,7 @@ func TestLoadFromEnv_Defaults(t *testing.T) {
 	}
 	if cfg.HTTP.Addr != ":8080" || string(cfg.WAL.PublicationName) != "walera_pub" ||
 		cfg.Auth.DefaultTTLSeconds != 60 || cfg.Limits.GlobalConcurrent != 50000 ||
+		cfg.Limits.PerUserConcurrentMax != 100 ||
 		cfg.Log.Level != "info" || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
@@ -37,6 +38,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=X-Api-Key",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=1",
 		"WALERA_MAX_CONNECTIONS=200",
+		"WALERA_MAX_STREAMS_PER_USER=7",
 		"WALERA_LOG_LEVEL=debug",
 	)
 	env[1] = "WALERA_AUTH_URL=http://auth:8000"
@@ -49,7 +51,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		strings.Join(cfg.HTTP.CORSOrigins, ",") != "https://app.example" ||
 		cfg.Auth.DefaultTTLSeconds != 90 || cfg.Auth.ForwardedCookies[0] != "session" ||
 		cfg.Auth.ForwardedHeaders[0] != "X-Api-Key" || !cfg.Auth.AllowPlaintext ||
-		cfg.Limits.GlobalConcurrent != 200 || cfg.Log.Level != "debug" {
+		cfg.Limits.GlobalConcurrent != 200 || cfg.Limits.PerUserConcurrentMax != 7 || cfg.Log.Level != "debug" {
 		t.Fatalf("parsed wrong: %+v", cfg)
 	}
 }
@@ -87,6 +89,7 @@ func TestLoadFromEnv_InvalidDSNRedactsPassword(t *testing.T) {
 		"postgres://walera:s3cret@db:notaport/app",
 		"postgres://walera@db:99999999/app?password=s3cret",
 		"postgresql://walera@db/app?password=s3cret&sslmode=bogus",
+		"postgres://walera@db/app?password=s3cret&default_query_exec_mode=bogus", // only pgx.ParseConfig refuses it
 		"host=db user=walera password=s3cret dbname=app",
 		"mysql://walera:s3cret@db/app",
 	} {
@@ -131,6 +134,9 @@ func TestLoadFromEnv_InvalidValues(t *testing.T) {
 		"WALERA_AUTH_TTL=soon",
 		"WALERA_MAX_CONNECTIONS=0",
 		"WALERA_MAX_CONNECTIONS=many",
+		"WALERA_MAX_STREAMS_PER_USER=0",
+		"WALERA_MAX_STREAMS_PER_USER=-5",
+		"WALERA_MAX_STREAMS_PER_USER=many",
 		"WALERA_LOG_LEVEL=loud",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=yes",
 		"WALERA_TABLES=no_schema",
@@ -177,6 +183,7 @@ func TestLoadFromEnv_InvalidValuesNotEchoed(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=" + secret + " x",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=" + secret,
 		"WALERA_MAX_CONNECTIONS=" + secret,
+		"WALERA_MAX_STREAMS_PER_USER=" + secret,
 		"WALERA_LOG_LEVEL=" + secret,
 	} {
 		name, _, _ := strings.Cut(kv, "=")

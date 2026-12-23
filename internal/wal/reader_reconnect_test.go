@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -67,8 +69,8 @@ func TestReader_Run_BackoffAndReconnects(t *testing.T) {
 		t.Fatalf("did not reach successful runOnce within 6s; calls=%d", calls.Load())
 	}
 
-	if !r.IsConnected() {
-		t.Errorf("IsConnected() during successful attempt: false; want true")
+	if !r.Connected() {
+		t.Errorf("Connected() during successful attempt: false; want true")
 	}
 
 	cancel()
@@ -85,8 +87,8 @@ func TestReader_Run_BackoffAndReconnects(t *testing.T) {
 		t.Errorf("runOnceFn calls: %d; want >= 4", got)
 	}
 
-	if r.IsConnected() {
-		t.Errorf("IsConnected() after Run exit: true; want false (deferred Store(false) in runOnce)")
+	if r.Connected() {
+		t.Errorf("Connected() after Run exit: true; want false (deferred Store(false) in runOnce)")
 	}
 }
 
@@ -199,4 +201,21 @@ func TestReader_Run_ResetAfterSuccess(t *testing.T) {
 
 	cancel()
 	<-runDone
+}
+
+// Connecting reads the certificate files again, so it can fail to parse a URL
+// that was valid at startup; pgx quotes that URL.
+func TestReader_ConnectErrorOmitsDSN(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "ca.pem")
+	r, _ := New(Config{
+		ReplicationDSN: "postgres://u@127.0.0.1:1/db?replication=database&password=s3cret&sslrootcert=" + missing,
+	}, Deps{Logger: zerolog.Nop()})
+
+	err := r.runOnce(t.Context())
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("err = %v; want the missing file %s named", err, missing)
+	}
+	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "postgres://") {
+		t.Errorf("err = %q; contains the DSN", err)
+	}
 }

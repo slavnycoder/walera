@@ -9,6 +9,7 @@
 #   - vet               go vet, golangci-lint
 #   - vulncheck         govulncheck ./... (gate on confirmed-affected only)
 #   - test-race         go test -race -timeout 5m ./... (unit tests; no integration)
+#   - integration       make test-integration on PostgreSQL 18 and 19
 #   - deps-check        make deps-check
 #   - changelog-date-test  scripts/check-changelog-date_test.sh
 #   - js                types, tests and build of clients/js
@@ -137,6 +138,31 @@ jobs:
 
       - name: go test -race
         run: go test -race -timeout 5m ./...
+
+  integration:
+    name: integration (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [18, 19]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: make test-integration
+        env:
+          TEST_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}-alpine
+        run: make test-integration INTEGRATION_TIMEOUT=10m
 
   deps-check:
     name: deps-check

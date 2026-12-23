@@ -14,15 +14,10 @@ type inFlightTx struct {
 
 type txBuilder struct {
 	inFlight *inFlightTx
-	mapper   valueMapper
 }
 
 func newTxBuilder() *txBuilder {
-	return newTxBuilderWithConfig(Config{NaiveTimestampAssumeUTC: defaultNaiveTimestampAssumeUTC})
-}
-
-func newTxBuilderWithConfig(cfg Config) *txBuilder {
-	return &txBuilder{mapper: newValueMapper(cfg)}
+	return &txBuilder{}
 }
 
 func (b *txBuilder) Reset() {
@@ -61,7 +56,7 @@ func (b *txBuilder) HandleInsert(msg *pglogrepl.InsertMessage, cache *relationCa
 		Op:     OpInsert,
 	}
 
-	data, pk, pkCol, err := buildDataMap(msg.Tuple, rel, b.mapper)
+	data, pk, pkCol, err := buildDataMap(msg.Tuple, rel)
 	if err != nil {
 		return fmt.Errorf("wal: HandleInsert %s.%s: %w", rel.Schema, rel.Table, err)
 	}
@@ -89,7 +84,7 @@ func (b *txBuilder) HandleUpdate(msg *pglogrepl.UpdateMessage, cache *relationCa
 		Op:     OpUpdate,
 	}
 
-	changed, pk, pkCol, err := buildChangedMap(msg.NewTuple, rel, b.mapper)
+	changed, pk, pkCol, err := buildChangedMap(msg.NewTuple, rel)
 	if err != nil {
 		return fmt.Errorf("wal: HandleUpdate %s.%s: %w", rel.Schema, rel.Table, err)
 	}
@@ -151,7 +146,7 @@ func (b *txBuilder) HandleCommit(msg *pglogrepl.CommitMessage) *Tx {
 	return tx
 }
 
-func buildDataMap(tuple *pglogrepl.TupleData, rel *relationInfo, mapper valueMapper) (data map[string]any, pk, pkCol string, err error) {
+func buildDataMap(tuple *pglogrepl.TupleData, rel *relationInfo) (data map[string]any, pk, pkCol string, err error) {
 	if tuple == nil {
 		return nil, "", "", nil
 	}
@@ -169,7 +164,7 @@ func buildDataMap(tuple *pglogrepl.TupleData, rel *relationInfo, mapper valueMap
 		relCol := rel.Columns[i]
 
 		isNull := col.DataType == pglogrepl.TupleDataTypeNull
-		v, mapErr := mapper.mapValue(relCol.DataType, col.Data, isNull)
+		v, mapErr := mapValue(relCol.DataType, col.Data, isNull)
 		if mapErr != nil {
 			return nil, "", "", fmt.Errorf("column %q: %w", relCol.Name, mapErr)
 		}
@@ -183,7 +178,7 @@ func buildDataMap(tuple *pglogrepl.TupleData, rel *relationInfo, mapper valueMap
 	return data, pk, pkCol, nil
 }
 
-func buildChangedMap(tuple *pglogrepl.TupleData, rel *relationInfo, mapper valueMapper) (changed map[string]any, pk, pkCol string, err error) {
+func buildChangedMap(tuple *pglogrepl.TupleData, rel *relationInfo) (changed map[string]any, pk, pkCol string, err error) {
 	if tuple == nil {
 		return nil, "", "", nil
 	}
@@ -205,7 +200,7 @@ func buildChangedMap(tuple *pglogrepl.TupleData, rel *relationInfo, mapper value
 		}
 
 		isNull := col.DataType == pglogrepl.TupleDataTypeNull
-		v, mapErr := mapper.mapValue(relCol.DataType, col.Data, isNull)
+		v, mapErr := mapValue(relCol.DataType, col.Data, isNull)
 		if mapErr != nil {
 			return nil, "", "", fmt.Errorf("column %q: %w", relCol.Name, mapErr)
 		}

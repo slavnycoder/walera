@@ -155,8 +155,11 @@ once, because the new snapshot shows what the user may see now.
 
 A connection that dies silently stays `live` for up to 45 s.
 
-While Walera itself has lost PostgreSQL, the state stays `live` but no changes
-arrive. Once Walera is back, streams end with `replication_gap`.
+While Walera itself has lost PostgreSQL, an open stream stays `live` but no changes
+arrive. Once Walera is back, streams end with `replication_gap`. A new stream cannot
+open meanwhile: it stays `connecting` with `http_error` and `httpStatus` 503, and
+`refresh()`, or `synced()` when it falls back to a snapshot, turns a `live` store
+`stale` until Walera is back.
 
 ## After a write
 
@@ -220,7 +223,8 @@ const connection = connect<Tables>({
   When adding headers, keep the client's:
   `headers: { ...init?.headers, "X-Tenant": "a" }`. Walera must be told to
   [forward them](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#forwarding-cookies-and-headers).
-- **Limits:** every store is one stream, in every tab, and a user may have 10.
+- **Limits:** every store is one stream, in every tab, and a user may have 100
+  (`WALERA_MAX_STREAMS_PER_USER` on the server; 10 before Walera 5.1).
   The next one gets `429` and keeps retrying, asking your backend for a snapshot
   each time. Over HTTP/1.1 browsers also allow only 6 connections per host; once
   they are taken, your app's own requests to that host wait too. For HTTP/2 they

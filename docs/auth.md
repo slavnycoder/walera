@@ -66,7 +66,7 @@ gets `401` from Walera without a backend call.
 
 | Field | Meaning |
 | --- | --- |
-| `user_id` | Required, non-empty. Used for the per-user limit of 10 streams and in logs. |
+| `user_id` | Required, non-empty. Used in logs and for the limit of streams per user (`WALERA_MAX_STREAMS_PER_USER`). |
 | `tables` | Table name (no schema) → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. |
 | `ttl_seconds` | Optional refresh interval for this stream. Read from the handshake only. |
 | `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |

@@ -7,60 +7,49 @@ import (
 
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/rs/zerolog"
 )
 
-func bootstrapSlot(
-	ctx context.Context,
-	pgConn *pgconn.PgConn,
-	cfg Config,
-	log zerolog.Logger,
-	onCreated func(),
-) (slotName string, startLSN pglogrepl.LSN, err error) {
-
-	hostname, hostErr := os.Hostname()
-	if hostErr != nil {
+// startSlot creates a temporary slot and starts streaming from it.
+func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) error {
+	hostname, err := os.Hostname()
+	if err != nil {
 		hostname = "unknown"
 	}
-	typedSlotName := cfg.NewSlotName(hostname, os.Getpid())
-	slotName = string(typedSlotName)
+	name := r.cfg.NewSlotName(hostname)
 
-	if _, err = pglogrepl.IdentifySystem(ctx, pgConn); err != nil {
-		return "", 0, fmt.Errorf("wal: IdentifySystem: %w", err)
-	}
-
-	log.Info().Str("slot", slotName).Msg("creating replication slot; waiting for open transactions to finish")
-	slotResult, err := pglogrepl.CreateReplicationSlot(ctx, pgConn, string(typedSlotName), "pgoutput",
+	r.log.Info().Str("slot", name).Msg("creating replication slot; waiting for open transactions to finish")
+	slot, err := pglogrepl.CreateReplicationSlot(ctx, conn, name, "pgoutput",
 		pglogrepl.CreateReplicationSlotOptions{
 			Temporary: true,
 			Mode:      pglogrepl.LogicalReplication,
 		})
 	if err != nil {
-		return "", 0, fmt.Errorf("wal: CreateReplicationSlot %q: %w", slotName, err)
+		return fmt.Errorf("wal: CreateReplicationSlot %q: %w", name, err)
 	}
-
-	startLSN, err = pglogrepl.ParseLSN(slotResult.ConsistentPoint)
+	start, err := pglogrepl.ParseLSN(slot.ConsistentPoint)
 	if err != nil {
-		return "", 0, fmt.Errorf("wal: ParseLSN %q: %w", slotResult.ConsistentPoint, err)
+		return fmt.Errorf("wal: ParseLSN %q: %w", slot.ConsistentPoint, err)
 	}
-	// A commit can sit exactly at startLSN, and subscribers skip commits up to
+	// A commit can sit exactly at start, and subscribers skip commits up to
 	// and including their start.
-	setLSN(startLSN - 1)
-	log.Info().Str("start_lsn", startLSN.String()).Str("slot", slotName).Msg("replication slot created")
-	onCreated()
+	r.lsn.Store(uint64(start - 1))
+	r.log.Info().Str("start_lsn", start.String()).Str("slot", name).Msg("replication slot created")
+	// The slot holds every change from here on. Streams dropped next may be back
+	// at once and must not be refused.
+	r.connected.Store(true)
+	r.onSlotCreated()
 
-	err = pglogrepl.StartReplication(ctx, pgConn, string(typedSlotName), startLSN,
+	err = pglogrepl.StartReplication(ctx, conn, name, start,
 		pglogrepl.StartReplicationOptions{
 			Mode: pglogrepl.LogicalReplication,
 			PluginArgs: []string{
 				"proto_version '1'",
-				fmt.Sprintf("publication_names '%s'", cfg.PublicationName),
+				fmt.Sprintf("publication_names '%s'", r.cfg.PublicationName),
 			},
 		})
 	if err != nil {
-		return "", 0, fmt.Errorf("wal: StartReplication %q: %w", slotName, err)
+		return fmt.Errorf("wal: StartReplication %q: %w", name, err)
 	}
-	log.Info().Str("publication", string(cfg.PublicationName)).Msg("replication started")
-
-	return slotName, startLSN, nil
+	r.log.Info().Str("publication", string(r.cfg.PublicationName)).Msg("replication started")
+	return nil
 }

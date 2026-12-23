@@ -7,13 +7,11 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
-	"github.com/walera/walera/internal/health"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 type App struct {
@@ -22,8 +20,6 @@ type App struct {
 	Logger zerolog.Logger
 
 	Metrics *metrics.Registry
-
-	AdminConn walconn.AdminConn
 
 	WalReader *wal.Reader
 
@@ -39,11 +35,8 @@ type App struct {
 
 	SSEHandler *sse.Handler
 
-	HealthServer *health.Server
-
 	HTTPServer *http.Server
 
-	Runnables []Runnable
-
-	cancel context.CancelFunc
+	// runs are the parts of the service; an error from one stops them all.
+	runs []func(context.Context) error
 }

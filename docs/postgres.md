@@ -7,14 +7,18 @@ Walera reads changes through logical replication with the built-in
 
 ```ini
 # postgresql.conf — changing wal_level needs a restart
-wal_level = logical
-max_replication_slots = 10   # Walera uses 1 while running
-max_wal_senders = 10         # Walera uses 1 while running
+wal_level = logical          # not needed on PostgreSQL 19
+max_replication_slots = 10   # each Walera instance uses 1
+max_wal_senders = 10         # each Walera instance uses 1
 ```
 
 The defaults for `max_replication_slots` and `max_wal_senders` (10) are
-enough; Walera only requires at least 1 of each and warns
+enough for a few instances. Walera only requires at least 1 of each and warns
 (`low replication slot headroom`) when fewer than 2 slots are free.
+
+PostgreSQL 19 works with its default `wal_level = replica`: it turns logical
+decoding on when Walera creates its slot and off again when no logical slot is
+left. `SHOW effective_wal_level` tells the current state.
 
 Connect Walera to PostgreSQL directly. PgBouncer and other poolers do not
 support the replication protocol.
@@ -45,6 +49,9 @@ Each streamed table needs:
 
 Only tables in the `public` schema can be subscribed to.
 
+To shrink a bloated table on PostgreSQL 19, `REPACK (CONCURRENTLY)` neither
+interrupts the streams nor sends anything to them.
+
 ## Publication
 
 Walera streams the publication named by `WALERA_PUBLICATION` (default
@@ -66,8 +73,8 @@ Add or remove tables later with `ALTER PUBLICATION walera_pub ADD TABLE …` /
 
 In order; any failure stops startup with a message that says how to fix it:
 
-1. `wal_level` is `logical`; `max_replication_slots` and `max_wal_senders`
-   are at least 1.
+1. `wal_level` is `logical`, or `replica` on PostgreSQL 19 and newer;
+   `max_replication_slots` and `max_wal_senders` are at least 1.
 2. The role has `REPLICATION` or is a superuser.
 3. The publication exists, or `WALERA_TABLES` is set so Walera can create it.
 4. The publication is not `FOR ALL TABLES` and does not include
@@ -81,7 +88,7 @@ running with the publication as it is.
 
 ## Replication slot
 
-Walera creates a **temporary** slot (`walera_<hostname>_<pid>`) on every
+Walera creates a **temporary** slot (`walera_<hostname>_<random>`) on every
 connection. PostgreSQL drops it as soon as the connection closes, so a
 stopped Walera never holds back WAL and there is nothing to clean up.
 Creating the slot waits for every write transaction open at that moment, so

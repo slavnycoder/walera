@@ -11,7 +11,6 @@ import (
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/config"
-	"github.com/walera/walera/internal/health"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
@@ -24,7 +23,6 @@ type AppConfig struct {
 	Router   router.Config
 	Auth     auth.Config
 	Limits   limits.Config
-	Health   health.Config
 	Shutdown ShutdownConfig
 }
 

@@ -1,9 +1,7 @@
 package app
 
 import (
-	"context"
 	"encoding/binary"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,9 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
 
-	"github.com/walera/walera/internal/wal"
+	"github.com/walera/walera/internal/auth"
+	"github.com/walera/walera/internal/limits"
+	"github.com/walera/walera/internal/metrics"
+	"github.com/walera/walera/internal/router"
+	"github.com/walera/walera/internal/sse"
 )
 
 func TestHTTPServerConstructors(t *testing.T) {
@@ -32,61 +35,6 @@ func TestHTTPServerConstructors(t *testing.T) {
 	plain := newMainHTTPServer(cfg, http.NewServeMux(), zerolog.Nop())
 	if plain.Protocols != nil {
 		t.Fatalf("plain protocols = %v, want nil", plain.Protocols)
-	}
-}
-
-func TestBuildRunnablesRunnableClosures(t *testing.T) {
-	cfg := newSingletonTestConfig(t)
-	a, cleanup, err := InitializeApp(*cfg, zerolog.Nop(), nil)
-	if err != nil {
-		t.Fatalf("InitializeApp: %v", err)
-	}
-	defer cleanup()
-
-	closedTx := make(chan wal.Tx)
-	close(closedTx)
-	a.TxCh = closedTx
-	a.HTTPServer = &http.Server{Addr: "127.0.0.1:0"}
-
-	cancelCalls := 0
-	a.cancel = func() { cancelCalls++ }
-
-	runs := buildRunnables(a)
-	byName := make(map[string]Runnable, len(runs))
-	for _, r := range runs {
-		byName[r.Name] = r
-		if r.OnError != nil {
-			r.OnError(errors.New("boom"))
-		}
-	}
-	if cancelCalls != 3 {
-		t.Fatalf("cancelCalls = %d, want 3", cancelCalls)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	ingest, ok := byName["router-ingest"]
-	if !ok {
-		t.Fatal("missing runnable router-ingest")
-	}
-	_ = ingest.Run(ctx)
-
-	runServerRunnable(t, byName["http-server"], a.HTTPServer)
-}
-
-func runServerRunnable(t *testing.T, r Runnable, srv *http.Server) {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- r.Run(context.Background()) }()
-	time.Sleep(20 * time.Millisecond)
-	_ = srv.Shutdown(context.Background())
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("%s Run: %v", r.Name, err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("%s did not stop", r.Name)
 	}
 }
 
@@ -111,6 +59,34 @@ func h2cRequest(path string) []byte {
 	req = append(req, frame(4, 0, 0, binary.BigEndian.AppendUint32([]byte{0, 4}, maxWindow))...) // SETTINGS_INITIAL_WINDOW_SIZE
 	req = append(req, frame(8, 0, 0, binary.BigEndian.AppendUint32(nil, maxWindow-65535))...)    // WINDOW_UPDATE
 	return append(req, frame(1, 0x5, 1, headers)...)                                             // HEADERS, END_STREAM|END_HEADERS
+}
+
+type connectedWAL struct{}
+
+func (connectedWAL) Connected() bool           { return true }
+func (connectedWAL) CurrentLSN() pglogrepl.LSN { return 0 }
+
+// streamServer is the main server without PostgreSQL behind it.
+func streamServer(cfg AppConfig) (*http.Server, *limits.Limits) {
+	reg := metrics.New()
+	lim := limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()})
+	enc := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
+	mux := http.NewServeMux()
+	sse.NewHandler(sse.Config{
+		HeartbeatInterval: cfg.Router.HeartbeatInterval,
+		MaxPayloadBytes:   cfg.HTTP.MaxPayloadBytes,
+		WriteTimeout:      cfg.HTTP.WriteTimeout,
+		Router:            cfg.Router,
+		Auth:              cfg.Auth,
+	}, sse.Deps{
+		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: enc}),
+		WAL:         connectedWAL{},
+		Auth:        sse.AuthDeps{Client: auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg})},
+		Limits:      lim,
+		Logger:      zerolog.Nop(),
+		Metrics:     reg,
+	}).Routes(mux)
+	return newMainHTTPServer(cfg, mux, zerolog.Nop()), lim
 }
 
 func TestMainHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
@@ -139,17 +115,15 @@ func TestMainHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 			cfg.Auth.OpenTimeout = 5 * time.Second
 			cfg.Limits.GlobalConcurrent = 1
 			cfg.Limits.PerUserConcurrentMax = 1
-			a, cleanup, err := InitializeApp(*cfg, zerolog.Nop(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer cleanup()
+			cfg.Limits.OpeningMax = 1
+			cfg.Limits.OpenWait = time.Second
+			srv, lim := streamServer(*cfg)
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
-			go func() { _ = a.HTTPServer.Serve(ln) }()
-			defer a.HTTPServer.Close()
+			go func() { _ = srv.Serve(ln) }()
+			defer srv.Close()
 
 			conn, err := net.Dial("tcp", ln.Addr().String())
 			if err != nil {
@@ -166,7 +140,7 @@ func TestMainHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the request never reached the auth backend")
 			}
-			for deadline := time.Now().Add(5 * time.Second); !a.Limits.AcquireGlobal(); time.Sleep(5 * time.Millisecond) {
+			for deadline := time.Now().Add(5 * time.Second); !lim.AcquireGlobal(); time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatal("a client that never reads still holds the global slot")
 				}

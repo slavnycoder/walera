@@ -185,9 +185,10 @@ WALERA_AUTH_URL=https://app.internal
 WALERA_AUTH_FORWARD_COOKIES=sessionid
 ```
 
-The role `walera` needs only `REPLICATION`, and the server `wal_level = logical`
-([PostgreSQL setup](postgres.md)). The simplest arrangement for the cookie is one
-origin: let your proxy pass `/sse/` to Walera and the rest to Django.
+The role `walera` needs only `REPLICATION`, and the server, before PostgreSQL 19,
+`wal_level = logical` ([PostgreSQL setup](postgres.md)). The simplest arrangement
+for the cookie is one origin: let your proxy pass `/sse/` to Walera and the rest
+to Django.
 
 Walera calls Django as `app.internal` here:
 

@@ -13,17 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/config"
 )
-
-var lastCommittedLSN atomic.Uint64
-
-func CurrentLSN() pglogrepl.LSN {
-	return pglogrepl.LSN(lastCommittedLSN.Load())
-}
-
-func setLSN(lsn pglogrepl.LSN) {
-	lastCommittedLSN.Store(uint64(lsn))
-}
 
 type replConn interface {
 	ReceiveMessage(ctx context.Context) (pgproto3.BackendMessage, error)
@@ -60,6 +52,9 @@ type Reader struct {
 	standbyInterval time.Duration
 
 	connected atomic.Bool
+
+	// lsn is the last commit handed to the router, or where the slot starts.
+	lsn atomic.Uint64
 
 	// ackLSN is the position reported in standby updates. Unlike CurrentLSN it
 	// also follows idle keepalives, so WAL from unpublished tables is released.
@@ -100,16 +95,13 @@ func New(cfg Config, deps Deps) (*Reader, <-chan Tx) {
 	return r, txCh
 }
 
-func (r *Reader) IsConnected() bool {
+// Connected reports whether there is a slot, so that no change is missed.
+func (r *Reader) Connected() bool {
 	return r.connected.Load()
 }
 
-func (r *Reader) CheckPG(_ context.Context) error {
-	if r.connected.Load() {
-		return nil
-	}
-	return ErrNotConnected
-}
+// CurrentLSN is where a new stream starts: later commits are still to come.
+func (r *Reader) CurrentLSN() pglogrepl.LSN { return pglogrepl.LSN(r.lsn.Load()) }
 
 func newReaderForTest(conn replConn, log zerolog.Logger) *Reader {
 	txCh := make(chan Tx, 8)
@@ -186,22 +178,27 @@ func (r *Reader) runOnce(ctx context.Context) error {
 
 	defer r.connected.Store(false)
 
-	connStr := string(r.cfg.ReplicationDSN)
-	pgConn, err := pgconn.Connect(ctx, connStr)
+	pgConn, err := pgconn.Connect(ctx, r.cfg.ReplicationDSN)
 	if err != nil {
-		return fmt.Errorf("wal: replication connect: %w", err)
+		return fmt.Errorf("wal: replication connect: %w", config.ConnectError(err))
 	}
 	defer pgConn.Close(ctx) //nolint:errcheck
 
+	encoding := "UTF8"
+	// PostgreSQL cannot convert SQL_ASCII: a row that is not valid UTF-8 would end
+	// the replication. Sent as it is, its bad bytes become U+FFFD in the JSON.
+	if pgConn.ParameterStatus("server_encoding") == "SQL_ASCII" {
+		encoding = "SQL_ASCII"
+	}
+	if _, err := pgConn.Exec(ctx, sessionSettings+"SET client_encoding = '"+encoding+"'").ReadAll(); err != nil {
+		return fmt.Errorf("wal: session settings: %w", err)
+	}
+
 	r.replConn = &pgConnAdapter{conn: pgConn}
 
-	slotName, _, err := bootstrapSlot(ctx, pgConn, r.cfg, r.log, r.onSlotCreated)
-	if err != nil {
+	if err := r.startSlot(ctx, pgConn); err != nil {
 		return err
 	}
-	r.connected.Store(true) // not earlier: creating the slot can take long, and nothing streams meanwhile
-	r.log.Info().Str("slot", slotName).Msg("starting WAL reader")
-
 	return r.runLoop(ctx)
 }
 
@@ -218,7 +215,7 @@ func (r *Reader) standbyEvery() time.Duration {
 // concurrent use, and a receive deadline firing breaks any in-flight write.
 func (r *Reader) runLoop(ctx context.Context) error {
 
-	txBld := newTxBuilderWithConfig(r.cfg)
+	txBld := newTxBuilder()
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
 	relCache := newRelationCache()
 	nextStandby := time.Now().Add(r.standbyEvery())
@@ -240,6 +237,17 @@ func (r *Reader) runLoop(ctx context.Context) error {
 
 			txBld.Reset()
 			return fmt.Errorf("wal: ReceiveMessage: %w", err)
+		}
+
+		// After an ERROR the slot is gone, but the connection stays open.
+		e, _ := rawMsg.(*pgproto3.ErrorResponse)
+		// PostgreSQL 18+ only warns that the publication is missing, and skips changes.
+		if n, ok := rawMsg.(*pgproto3.NoticeResponse); ok && n.SeverityUnlocalized == "WARNING" && n.Code == "55000" {
+			e = (*pgproto3.ErrorResponse)(n)
+		}
+		if e != nil {
+			// The error is logged, and the server's message can quote row data.
+			return fmt.Errorf("wal: replication ended by the server (SQLSTATE %s); see the PostgreSQL log", e.Code)
 		}
 
 		cd, ok := rawMsg.(*pgproto3.CopyData)
@@ -378,7 +386,7 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 	case *pglogrepl.CommitMessage:
 		tx := txBld.HandleCommit(m)
 		if tx != nil {
-			setLSN(m.CommitLSN)
+			r.lsn.Store(uint64(m.CommitLSN))
 			r.advanceAck(m.CommitLSN)
 			if err := r.deliver(ctx, *tx); err != nil {
 				return err

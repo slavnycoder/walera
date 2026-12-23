@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -142,9 +143,26 @@ func TestVerifyPGPrereqsUnit(t *testing.T) {
 		t.Fatalf("verifyPGPrereqs ok: %v", err)
 	}
 
-	badWal := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{"replica"}}}}
-	if err := verifyPGPrereqs(ctx, badWal, zerolog.Nop()); err == nil || !strings.Contains(err.Error(), "wal_level") {
-		t.Fatalf("verifyPGPrereqs wal_level err = %v", err)
+	// PostgreSQL 19 raises replica to logical by itself while a slot exists.
+	for _, tc := range []struct {
+		level   string
+		version int
+		ok      bool
+	}{
+		{"replica", 180003, false},
+		{"replica", 190000, true},
+		{"minimal", 190000, false},
+	} {
+		db := &fakeBootstrapDB{rowResults: []fakeRow{
+			{values: []any{tc.level}},
+			{values: []any{tc.version}},
+			{values: []any{"2"}},
+			{values: []any{"3"}},
+		}}
+		err := verifyPGPrereqs(ctx, db, zerolog.Nop())
+		if tc.ok && err != nil || !tc.ok && (err == nil || !strings.Contains(err.Error(), "wal_level")) {
+			t.Errorf("wal_level = %s on %d: err = %v", tc.level, tc.version, err)
+		}
 	}
 
 	badSlots := &fakeBootstrapDB{rowResults: []fakeRow{
@@ -267,6 +285,40 @@ func TestBootstrapPublication_RejectsWideningPublications(t *testing.T) {
 	}
 }
 
+// Instances started together on a new database race to create it.
+func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		create error
+		after  []fakeRow
+		want   string // "" for success
+	}{
+		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}}}, ""},
+		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}}}, ""},
+		{"too wide", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{true}}}, "FOR ALL TABLES"},
+		{"dropped again", &pgconn.PgError{Code: "42710"}, []fakeRow{{err: pgx.ErrNoRows}}, "failed to create publication"},
+		{"other error", &pgconn.PgError{Code: "42501"}, nil, "failed to create publication"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &fakeBootstrapDB{
+				rowResults: append([]fakeRow{{err: pgx.ErrNoRows}}, tc.after...),
+				queryRows:  []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}}},
+				execErrs:   []error{tc.create},
+			}
+			err := bootstrapPublication(context.Background(), db, bootstrapConfig{PublicationName: "pub", Tables: []string{"public.a"}}, zerolog.Nop())
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("err = %v; want %q", err, tc.want)
+			}
+			if len(db.execSQL) != 1 || len(db.rowResults) != 0 {
+				t.Errorf("exec = %q, %d answers unused; want one CREATE and a full check", db.execSQL, len(db.rowResults))
+			}
+			if tc.want == "" && len(db.queryRows) != 0 {
+				t.Error("the publication was not compared with WALERA_TABLES")
+			}
+		})
+	}
+}
+
 // PG 14 has no pg_publication_namespace; the check must skip, not query it.
 func TestPublicationHasSchemas_PG14Skips(t *testing.T) {
 	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{140010}}}}
@@ -281,10 +333,19 @@ func TestPublicationHasSchemas_PG14Skips(t *testing.T) {
 
 func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{10}}, {values: []any{3}}}}, 2, "slot", zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {values: []any{3}}}}, 2, "slot", zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 2, "slot", zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {err: errors.New("boom")}}}, 2, "slot", zerolog.Nop())
+	const warning = "low replication slot headroom"
+	var buf bytes.Buffer
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{10}}, {values: []any{3}}}}, 2, zerolog.New(&buf))
+	if strings.Contains(buf.String(), warning) {
+		t.Errorf("7 free slots: log = %s; want no warning", buf.String())
+	}
+	buf.Reset()
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {values: []any{3}}}}, 2, zerolog.New(&buf))
+	if got := buf.String(); !strings.Contains(got, warning) || !strings.Contains(got, `"free_slots":1`) || strings.Contains(got, `"slot":`) {
+		t.Errorf("1 free slot: log = %s; want the warning with free_slots 1 and no slot field", got)
+	}
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 2, zerolog.Nop())
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {err: errors.New("boom")}}}, 2, zerolog.Nop())
 }
 
 func TestBootstrapVerifyTablesUnit(t *testing.T) {
@@ -294,26 +355,6 @@ func TestBootstrapVerifyTablesUnit(t *testing.T) {
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryErrs: []error{errors.New("boom")}}, "pub", []string{"public.a"}, zerolog.Nop())
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, scanErr: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
 	bootstrapVerifyTables(ctx, &fakeBootstrapDB{queryRows: []pgx.Rows{&fakeRows{values: [][]any{{"public.a"}}, err: errors.New("boom")}}}, "pub", []string{"public.a"}, zerolog.Nop())
-}
-
-func TestPrepareDatabase_SlotNameUsesHostnameFn(t *testing.T) {
-	cfg := newSingletonTestConfig(t)
-	cfg.WAL.PublicationName = "pub"
-	cfg.WAL.SlotHeadroomMin = 2
-	db := &fakeBootstrapDB{rowResults: []fakeRow{
-		{values: []any{"logical"}}, {values: []any{"2"}}, {values: []any{"2"}},
-		{values: []any{"repl", true, false}},
-		{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}, {values: []any{1}},
-		{values: []any{10}}, {values: []any{10}}, // no headroom: the warning names the slot
-	}}
-	var buf bytes.Buffer
-	if err := prepareDatabase(context.Background(), cfg, zerolog.New(&buf), db,
-		func() (string, error) { return "Pod-7", nil }, func() int { return 42 }); err != nil {
-		t.Fatalf("prepareDatabase: %v", err)
-	}
-	if !strings.Contains(buf.String(), `"slot":"walera_pod_7_42"`) {
-		t.Fatalf("log = %s; want slot named from hostnameFn", buf.String())
-	}
 }
 
 func TestPrepareDatabaseUnit(t *testing.T) {
@@ -334,12 +375,26 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 		{values: []any{10}},
 		{values: []any{2}},
 	}}
-	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), db, func() (string, error) { return "Host.Name", nil }, func() int { return 123 }); err != nil {
+	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), db); err != nil {
 		t.Fatalf("prepareDatabase ok: %v", err)
 	}
 
 	fail := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{"replica"}}}}
-	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), fail, func() (string, error) { return "", errors.New("host") }, func() int { return 123 }); err == nil {
+	if err := prepareDatabase(ctx, cfg, zerolog.Nop(), fail); err == nil {
 		t.Fatal("prepareDatabase prereq error = nil")
+	}
+}
+
+func TestPrepareDatabase_ConnectErrorOmitsDSN(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "ca.pem")
+	cfg := newSingletonTestConfig(t)
+	cfg.WAL.PostgresDSN = "postgres://u@127.0.0.1:1/db?password=s3cret&sslrootcert=" + missing
+
+	err := PrepareDatabase(t.Context(), cfg, zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("err = %v; want the missing file %s named", err, missing)
+	}
+	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "postgres://") {
+		t.Errorf("err = %q; contains the DSN", err)
 	}
 }

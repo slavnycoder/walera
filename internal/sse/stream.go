@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/walera/walera/internal/auth"
@@ -35,7 +34,9 @@ const writeChunk = 256 << 10
 // serveStream runs one subscription end to end. The subscriber is registered
 // before the backend reads its snapshot, so no change can fall between the two.
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
-	if !h.limits.AcquireGlobal() {
+	// A snapshot would look live, but no change could follow it, and the next
+	// slot closes the stream.
+	if !h.wal.Connected() || !h.limits.AcquireGlobal() {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
@@ -47,14 +48,21 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}
 
 	// The user is unknown until the backend answers, and answers can be large.
-	openKey := cr.limitKey()
-	if ok, _ := h.limits.AcquirePerUser(openKey); !ok {
+	// Waiting comes before registration: a change that passes meanwhile will be
+	// in the snapshot and needs no second one.
+	releaseOpen, ok := h.limits.AcquireOpening(r.Context(), cr.limitKey())
+	if !ok {
 		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
 		return
 	}
-	releaseOpen := sync.OnceFunc(func() { h.limits.ReleasePerUser(openKey) })
 	defer releaseOpen()
 
+	// Read after the wait: an older position lets in changes the snapshot will
+	// have, and one from before a failover could skip new ones.
+	defaultStart := sc.StartLSN == 0
+	if defaultStart {
+		sc.StartLSN = h.wal.CurrentLSN()
+	}
 	sub := router.NewSubscriber(sc)
 	queue := h.wireQueue(sub)
 	h.bc.Register(sub)
@@ -62,6 +70,13 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		sub.Drop("client_closed")
 		h.bc.Deregister(sub)
 	}()
+	// The slot may have gone during the wait. A position that moved back means a
+	// new slot after a failover, which may have dropped the old streams before
+	// this one was registered. A client's own position may be ahead of ours.
+	if !h.wal.Connected() || defaultStart && h.wal.CurrentLSN() < sc.StartLSN {
+		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+		return
+	}
 
 	// A dropped subscriber must not wait for a slow backend.
 	ctx, cancel := context.WithCancel(r.Context())
@@ -78,7 +93,6 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 	defer h.limits.ReleasePerUser(grant.UserID)
-	releaseOpen()
 	if _, ok := grant.Tables[sc.Table]; !ok {
 		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
 		return
@@ -116,6 +130,8 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 
 	go sess.RefreshLoop(ctx)
 
+	// Before the snapshot is written: a slow client must not block its own later streams.
+	releaseOpen()
 	h.writeSSEHeaders(w, r)
 	h.logger.Info().
 		Str("subscriber_id", sub.ID()).

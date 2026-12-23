@@ -72,26 +72,8 @@ func TestMapValue(t *testing.T) {
 			want: "2026-05-14T10:23:45Z",
 		},
 
-		{name: "timestamptz_east",
-			oid:  OIDTimestampTZ,
-			raw:  []byte("2026-05-14T10:23:45+02:00"),
-			want: "2026-05-14T08:23:45Z",
-		},
-		{name: "timestamptz_utc",
-			oid:  OIDTimestampTZ,
-			raw:  []byte("2026-05-14T08:23:45Z"),
-			want: "2026-05-14T08:23:45Z",
-		},
-		{name: "timestamptz_pg_format",
-			oid:  OIDTimestampTZ,
-			raw:  []byte("2026-05-14 10:23:45.123456+02:00"),
-			want: "2026-05-14T08:23:45.123456Z",
-		},
-		{name: "timestamptz_utc_zero_offset",
-			oid:  OIDTimestampTZ,
-			raw:  []byte("2026-05-14 08:23:45+00:00"),
-			want: "2026-05-14T08:23:45Z",
-		},
+		{name: "timestamptz_utc", oid: OIDTimestampTZ, raw: []byte("2026-05-14 08:23:45+00"), want: "2026-05-14T08:23:45Z"},
+		{name: "timestamptz_frac", oid: OIDTimestampTZ, raw: []byte("2026-05-14 08:23:45.123456+00"), want: "2026-05-14T08:23:45.123456Z"},
 
 		{name: "timestamp_infinity", oid: OIDTimestamp, raw: []byte("infinity"), want: "infinity"},
 		{name: "timestamp_neg_infinity", oid: OIDTimestamp, raw: []byte("-infinity"), want: "-infinity"},
@@ -105,10 +87,7 @@ func TestMapValue(t *testing.T) {
 		{name: "time_plain", oid: OIDTime, raw: []byte("10:23:45"), want: "10:23:45"},
 		{name: "time_frac", oid: OIDTime, raw: []byte("10:23:45.123456"), want: "10:23:45.123456"},
 
-		{name: "interval_hours_mins", oid: OIDInterval, raw: []byte("2:30:00"), want: "PT2H30M"},
-		{name: "interval_secs", oid: OIDInterval, raw: []byte("0:00:06"), want: "PT6S"},
-		{name: "interval_iso", oid: OIDInterval, raw: []byte("PT2H30M"), want: "PT2H30M"},
-		{name: "interval_zero", oid: OIDInterval, raw: []byte("0:00:00"), want: "PT0S"},
+		{name: "interval_iso", oid: OIDInterval, raw: []byte("P1Y2M-3DT-4H-5M-6.7S"), want: "P1Y2M-3DT-4H-5M-6.7S"},
 
 		{name: "json_object", oid: OIDJSON, raw: []byte(`{"a":1}`), want: json.RawMessage(`{"a":1}`)},
 		{name: "jsonb_object", oid: OIDJSONB, raw: []byte(`{"a":1}`), want: json.RawMessage(`{"a":1}`)},
@@ -128,6 +107,7 @@ func TestMapValue(t *testing.T) {
 
 		{name: "text_array_simple", oid: OIDTextArray, raw: []byte("{foo,bar}"), want: []any{"foo", "bar"}},
 		{name: "text_array_quoted_comma", oid: OIDTextArray, raw: []byte(`{"a,b","c"}`), want: []any{"a,b", "c"}},
+		{name: "text_array_null_string", oid: OIDTextArray, raw: []byte(`{"NULL",NULL,"q\"\\",""}`), want: []any{"NULL", nil, `q"\`, ""}},
 		{name: "text_array_unicode", oid: OIDTextArray, raw: []byte("{hello,世界}"), want: []any{"hello", "世界"}},
 
 		{name: "int8_array", oid: OIDInt8Array, raw: []byte("{1,2,9223372036854775807}"), want: []any{"1", "2", "9223372036854775807"}},
@@ -186,6 +166,7 @@ func TestMapValueErrorsDoNotQuoteTheValue(t *testing.T) {
 		{"bytea_prefix", OIDBytea, "s3cret"},
 		{"bytea_hex", OIDBytea, `\xs3cret`},
 		{"array", OIDInt4Array, "{1,s3cret}"},
+		{"array_malformed", OIDTextArray, "{1}s3cret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,54 +217,6 @@ func TestMapValueByteaWithNullBytes(t *testing.T) {
 	}
 	if len(jsonBytes) == 0 {
 		t.Fatal("expected non-empty JSON for base64 bytea")
-	}
-}
-
-func TestMapValueTimestampNaiveUTCToggle(t *testing.T) {
-
-	raw := []byte("2026-05-14 10:23:45.123456")
-
-	utcMapper := valueMapper{naiveTimestampAssumeUTC: true}
-	got, err := utcMapper.mapValue(OIDTimestamp, raw, false)
-	if err != nil {
-		t.Fatalf("NaiveTimestampAssumeUTC=true: unexpected error: %v", err)
-	}
-	gotStr := gotAsString(t, got)
-	if gotStr != "2026-05-14T10:23:45.123456Z" {
-		t.Errorf("NaiveTimestampAssumeUTC=true: got %q, want %q", gotStr, "2026-05-14T10:23:45.123456Z")
-	}
-
-	localMapper := valueMapper{naiveTimestampAssumeUTC: false}
-	got2, err := localMapper.mapValue(OIDTimestamp, raw, false)
-	if err != nil {
-		t.Fatalf("NaiveTimestampAssumeUTC=false: unexpected error: %v", err)
-	}
-
-	gotStr2 := gotAsString(t, got2)
-	if gotStr2 == "" {
-		t.Errorf("NaiveTimestampAssumeUTC=false: got empty string")
-	}
-}
-
-func TestMapValueTimestampTZPrecision(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		raw  string
-		want string
-	}{
-		{"2026-05-14T10:23:45.123456789+02:00", "2026-05-14T08:23:45.123456789Z"},
-		{"2026-05-14T10:23:45.1+00:00", "2026-05-14T10:23:45.1Z"},
-		{"2026-05-14T10:23:45+00:00", "2026-05-14T10:23:45Z"},
-	}
-	for _, tc := range cases {
-		got, err := mapValue(OIDTimestampTZ, []byte(tc.raw), false)
-		if err != nil {
-			t.Errorf("raw=%q: unexpected error: %v", tc.raw, err)
-			continue
-		}
-		if gotAsString(t, got) != tc.want {
-			t.Errorf("raw=%q: got %q, want %q", tc.raw, got, tc.want)
-		}
 	}
 }
 
@@ -416,46 +349,6 @@ func TestTimestampTZShortOffset(t *testing.T) {
 	}
 }
 
-func TestIntervalEdgeCases(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		raw  string
-		want string
-	}{
-		{"0:00:00", "PT0S"},
-		{"1:00:00", "PT1H"},
-		{"0:30:00", "PT30M"},
-		{"0:00:01", "PT1S"},
-		{"0:00:01.5", "PT1.5S"},
-		{"25:00:00", "PT25H"},
-		{"PT1H30M", "PT1H30M"},
-		{"P1Y2M3DT4H5M6S", "P1Y2M3DT4H5M6S"},
-		{"", "PT0S"},
-
-		{"1 year 2 mons 3 days 04:05:06", "P1Y2M3DT4H5M6S"},
-
-		{"5 days 00:00:00", "P5D"},
-
-		{"3 mons 0:00:00", "P3M"},
-
-		{"-0:30:00", "PT-30M"},
-	}
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.raw, func(t *testing.T) {
-			t.Parallel()
-			got, err := mapValue(OIDInterval, []byte(tc.raw), false)
-			if err != nil {
-				t.Errorf("raw=%q: unexpected error: %v", tc.raw, err)
-				return
-			}
-			if got.(string) != tc.want {
-				t.Errorf("raw=%q: got %q, want %q", tc.raw, got.(string), tc.want)
-			}
-		})
-	}
-}
-
 func TestChangeKey(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -471,29 +364,6 @@ func TestChangeKey(t *testing.T) {
 		c := Change{Schema: tc.schema, Table: tc.table, PK: tc.pk}
 		if got := c.Key(); got != tc.want {
 			t.Errorf("Key(): got %q, want %q", got, tc.want)
-		}
-	}
-}
-
-func TestNaiveTimestampParseFallback(t *testing.T) {
-
-	mapper := valueMapper{naiveTimestampAssumeUTC: true}
-	cases := []struct {
-		raw  string
-		want string
-	}{
-		{"2026-05-14T10:23:45.123456", "2026-05-14T10:23:45.123456Z"},
-		{"2026-05-14T10:23:45", "2026-05-14T10:23:45Z"},
-		{"2026-05-14 10:23:45.123456789", "2026-05-14T10:23:45.123456789Z"},
-	}
-	for _, tc := range cases {
-		got, err := mapper.mapValue(OIDTimestamp, []byte(tc.raw), false)
-		if err != nil {
-			t.Errorf("raw=%q: unexpected error: %v", tc.raw, err)
-			continue
-		}
-		if gotAsString(t, got) != tc.want {
-			t.Errorf("raw=%q: got %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 }

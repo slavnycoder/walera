@@ -22,9 +22,6 @@ func TestDefaults(t *testing.T) {
 	if cfg.SlotHeadroomMin != 2 {
 		t.Errorf("SlotHeadroomMin = %d; want 2", cfg.SlotHeadroomMin)
 	}
-	if !cfg.NaiveTimestampAssumeUTC {
-		t.Error("NaiveTimestampAssumeUTC should default to true")
-	}
 	if cfg.Reconnect.ResetAfterSuccessDuration != 60*time.Second {
 		t.Errorf("ResetAfterSuccessDuration = %s; want 60s", cfg.Reconnect.ResetAfterSuccessDuration)
 	}
@@ -47,15 +44,14 @@ func TestDeriveDSNs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DeriveDSNs: unexpected error: %v", err)
 		}
-		if string(admin) != base {
+		if admin != base {
 			t.Errorf("admin = %q; want the base unchanged %q", admin, base)
 		}
-		rs := string(repl)
-		if !strings.Contains(rs, "replication=database") {
-			t.Errorf("repl = %q; want replication=database added", rs)
+		if !strings.Contains(repl, "replication=database") {
+			t.Errorf("repl = %q; want replication=database added", repl)
 		}
-		if !strings.Contains(rs, "sslmode=disable") {
-			t.Errorf("repl = %q; want sslmode=disable preserved", rs)
+		if !strings.Contains(repl, "sslmode=disable") {
+			t.Errorf("repl = %q; want sslmode=disable preserved", repl)
 		}
 	})
 
@@ -80,16 +76,16 @@ func TestDeriveDSNs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DeriveDSNs: unexpected error: %v", err)
 		}
-		if strings.Contains(string(admin), "replication=") {
+		if strings.Contains(admin, "replication=") {
 			t.Errorf("admin = %q; want replication parameter stripped", admin)
 		}
-		if !strings.Contains(string(admin), "sslmode=disable") {
+		if !strings.Contains(admin, "sslmode=disable") {
 			t.Errorf("admin = %q; want sslmode=disable preserved", admin)
 		}
-		if !strings.Contains(string(repl), "replication=database") {
+		if !strings.Contains(repl, "replication=database") {
 			t.Errorf("repl = %q; want canonical replication=database added", repl)
 		}
-		if !strings.Contains(string(repl), "sslmode=disable") {
+		if !strings.Contains(repl, "sslmode=disable") {
 			t.Errorf("repl = %q; want sslmode=disable preserved", repl)
 		}
 	})

@@ -178,7 +178,7 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
           }
           return key;
         },
-        gcTime: 1_000, // TanStack DB's five minutes would hold a user's 10 streams after ten pages
+        gcTime: 1_000, // TanStack DB's five minutes would hold a stream for every page visited
         sync: { rowUpdateMode: "full", sync: (params) => start({ table, params }) },
       };
       return config as unknown as CollectionConfig<T[K] & object, Key>;

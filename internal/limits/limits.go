@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"context"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -13,7 +14,14 @@ type Limits struct {
 	globalSem chan struct{}
 
 	mu      sync.Mutex
-	perUser map[string]int64 // no zero entries: clients choose some of the keys
+	perUser map[string]int64    // no zero entries
+	opening map[string]*opening // no idle entries: clients choose the keys
+}
+
+// opening tracks the streams being opened with one set of credentials.
+type opening struct {
+	slots    chan struct{}
+	requests int // holding a slot or waiting for one
 }
 
 type Deps struct {
@@ -26,6 +34,7 @@ func New(cfg Config, deps Deps) *Limits {
 		log:       deps.Logger,
 		globalSem: make(chan struct{}, cfg.GlobalConcurrent),
 		perUser:   make(map[string]int64),
+		opening:   make(map[string]*opening),
 	}
 }
 
@@ -57,7 +66,6 @@ func (l *Limits) AcquirePerUser(key string) (bool, int64) {
 	return true, n + 1
 }
 
-// ReleasePerUser never logs the key: it may be derived from credentials.
 func (l *Limits) ReleasePerUser(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -68,5 +76,43 @@ func (l *Limits) ReleasePerUser(key string) {
 		delete(l.perUser, key)
 	default:
 		l.perUser[key] = n - 1
+	}
+}
+
+// AcquireOpening waits for one of the key's OpeningMax slots. It refuses at once
+// when PerUserConcurrentMax requests already hold or await one, and otherwise
+// after OpenWait or when ctx is done. The key must never be logged.
+func (l *Limits) AcquireOpening(ctx context.Context, key string) (release func(), ok bool) {
+	l.mu.Lock()
+	o := l.opening[key]
+	if o == nil {
+		o = &opening{slots: make(chan struct{}, l.cfg.OpeningMax)}
+		l.opening[key] = o
+	}
+	if o.requests >= l.cfg.PerUserConcurrentMax {
+		l.mu.Unlock()
+		return nil, false
+	}
+	o.requests++
+	l.mu.Unlock()
+
+	leave := func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if o.requests--; o.requests == 0 {
+			delete(l.opening, key)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, l.cfg.OpenWait)
+	defer cancel()
+	select {
+	case o.slots <- struct{}{}:
+		return sync.OnceFunc(func() {
+			<-o.slots
+			leave()
+		}), true
+	case <-ctx.Done():
+		leave()
+		return nil, false
 	}
 }

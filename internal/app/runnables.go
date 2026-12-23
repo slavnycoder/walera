@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -9,44 +11,16 @@ import (
 	"github.com/rs/zerolog"
 )
 
-func buildRunnables(a *App) []Runnable {
-	runs := []Runnable{
-		{
-			Name: "wal-reader",
-			Run:  func(ctx context.Context) error { return a.WalReader.Run(ctx) },
-			OnError: func(err error) {
-				a.Logger.Error().Err(err).Msg("WAL reader exited with error; shutting down")
-				a.cancel()
-			},
-		},
+func (a *App) ingest(ctx context.Context) error {
+	return a.RouterIndex.Ingest(ctx, a.TxCh)
+}
+
+func (a *App) serveHTTP(context.Context) error {
+	a.Logger.Info().Str("addr", a.Config.HTTP.Addr).Msg("HTTP server listening")
+	if err := a.HTTPServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("HTTP server: %w", err)
 	}
-
-	runs = append(runs,
-		Runnable{
-			Name: "router-ingest",
-			Run:  func(ctx context.Context) error { return a.RouterIndex.Ingest(ctx, a.TxCh) },
-			OnError: func(err error) {
-				a.Logger.Error().Err(err).Msg("router ingest exited with error")
-				a.cancel()
-			},
-		},
-		Runnable{
-			Name: "http-server",
-			Run: func(ctx context.Context) error {
-				a.Logger.Info().Str("addr", a.Config.HTTP.Addr).Msg("HTTP server listening")
-				if err := a.HTTPServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					return err
-				}
-				return nil
-			},
-			OnError: func(err error) {
-				a.Logger.Error().Err(err).Msg("HTTP server exited with error")
-				a.cancel()
-			},
-		},
-	)
-
-	return runs
+	return nil
 }
 
 func newMainHTTPServer(cfg AppConfig, mux *http.ServeMux, logger zerolog.Logger) *http.Server {

@@ -4,31 +4,12 @@ package integration
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
-
-func derivedSlotName(prefix, hostname string, pid int) string {
-	var b strings.Builder
-	b.Grow(len(hostname))
-	for _, r := range hostname {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_':
-			b.WriteRune(r)
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		default:
-			b.WriteByte('_')
-		}
-	}
-	return fmt.Sprintf("%s_%s_%d", prefix, b.String(), pid)
-}
 
 func waitForSlotPrefix(t *testing.T, p *PG, prefix string, deadline time.Duration) (string, bool, bool, bool) {
 	t.Helper()
@@ -74,7 +55,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	t.Parallel()
 
 	t.Run("PublicationReuse", func(t *testing.T) {
-
+		t.Parallel()
 		h := NewHarness(t)
 		h.Auth.SetMap(
 			"test-token", "test-user",
@@ -107,7 +88,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("PublicationMissing", func(t *testing.T) {
-
+		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		auth.SetMap(
@@ -150,7 +131,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("SlotCreate", func(t *testing.T) {
-
+		t.Parallel()
 		h := NewHarness(t)
 		h.Auth.SetMap(
 			"test-token", "test-user",
@@ -170,7 +151,7 @@ func Test14SlotLifecycle(t *testing.T) {
 	})
 
 	t.Run("SlotAlreadyExists", func(t *testing.T) {
-
+		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		auth.SetMap(
@@ -178,11 +159,7 @@ func Test14SlotLifecycle(t *testing.T) {
 			[]string{"users"},
 			map[string][]string{"users": {"id", "email"}},
 		)
-		hostname, _ := os.Hostname()
-		if hostname == "" {
-			hostname = "unknown"
-		}
-		preCreated := derivedSlotName("walera", hostname, 99999)
+		const preCreated = "walera_other_1"
 		pg.CreateLogicalSlot(t, preCreated, false)
 
 		bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())
@@ -202,16 +179,13 @@ func Test14SlotLifecycle(t *testing.T) {
 		if !ok {
 			t.Fatalf("binary's own slot never appeared next to pre-created %q; stderr:\n%s", preCreated, bin.Stderr())
 		}
-		if binSlot == preCreated {
-			t.Fatalf("internal bug: skip parameter ignored; got %q == %q", binSlot, preCreated)
-		}
 		if !temp {
 			t.Errorf("binary slot %q temporary=false; expected true", binSlot)
 		}
 	})
 
 	t.Run("TemporarySlotLifecycle", func(t *testing.T) {
-
+		t.Parallel()
 		pg := NewPG(t)
 		auth := NewMockAuth(t)
 		auth.SetMap(
@@ -226,7 +200,7 @@ func Test14SlotLifecycle(t *testing.T) {
 			t.Fatalf("slot never appeared; stderr:\n%s", bin.Stderr())
 		}
 		if !temporary {
-			t.Fatalf("slot %q is not temporary; fix internal/wal/slot.go::bootstrapSlot to pass Temporary: true", slotName)
+			t.Fatalf("slot %q is not temporary; fix internal/wal/slot.go::startSlot to pass Temporary: true", slotName)
 		}
 
 		if err := bin.Signal(syscall.SIGTERM); err != nil {

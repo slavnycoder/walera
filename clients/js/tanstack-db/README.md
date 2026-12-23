@@ -86,8 +86,8 @@ function OrderPage({ id }: { id: number }) {
 - `source.options(table)` returns ordinary collection options. Add others by
   spreading: `createCollection({ ...source.options("items"), onUpdate })`.
 - A longer `gcTime`, or `0`, which turns the cleanup off, keeps the stream open
-  after the page is left. A user may have
-  [10 streams](https://github.com/slavnycoder/walera/tree/master/clients/js/client#good-to-know).
+  after the page is left. The number of streams per user is
+  [limited](https://github.com/slavnycoder/walera/tree/master/clients/js/client#good-to-know).
 - Collections are keyed by the primary key as `parse` returns it, a number or a
   string: `items.update(7, …)`. With a JavaScript `BigInt`, or the `NaN` that
   `Number` makes of a uuid, the client keeps reconnecting with `handler_error`.

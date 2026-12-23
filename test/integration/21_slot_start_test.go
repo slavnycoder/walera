@@ -12,7 +12,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/wal"
-	"github.com/walera/walera/internal/walconn"
 )
 
 // Test21CommitAtSlotStart: slot creation waits for the running transactions
@@ -20,7 +19,7 @@ import (
 // starts, and a stream opened at CurrentLSN must still receive it.
 //
 // The reader runs in this process because only its callback can commit before
-// START_REPLICATION. wal.CurrentLSN is global: no other test here may use it.
+// START_REPLICATION.
 func Test21CommitAtSlotStart(t *testing.T) {
 	t.Parallel()
 	pg := NewPG(t)
@@ -69,18 +68,22 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 	}
 
 	var start pglogrepl.LSN
-	var slotStart string
+	var slotStart pglogrepl.LSN
 	last := make(chan pgx.Tx, 1)
 	cfg := wal.Defaults()
-	cfg.ReplicationDSN = walconn.ReplicationDSN(pg.ReplicationDSN())
+	cfg.ReplicationDSN = pg.ReplicationDSN()
 	cfg.PublicationName = "cdc_sse_streamer"
+	var reader *wal.Reader
 	reader, txCh := wal.New(cfg, wal.Deps{
 		Logger: zerolog.Nop(),
 		OnSlotCreated: func() {
-			start = wal.CurrentLSN()
+			start = reader.CurrentLSN()
+			if !reader.Connected() {
+				t.Error("not connected in OnSlotCreated; the streams it drops would be refused when they come back")
+			}
 			select {
 			case tx := <-last:
-				if err := tx.QueryRow(ctx, "SELECT confirmed_flush_lsn::text FROM pg_replication_slots").Scan(&slotStart); err != nil {
+				if err := tx.QueryRow(ctx, "SELECT confirmed_flush_lsn FROM pg_replication_slots").Scan(&slotStart); err != nil {
 					t.Error(err)
 				}
 				if err := tx.Commit(ctx); err != nil {
@@ -108,7 +111,7 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 		if tx.CommitLSN <= start {
 			t.Errorf("CommitLSN = %s, CurrentLSN at slot creation = %s; a new stream would skip this transaction", tx.CommitLSN, start)
 		}
-		return tx.CommitLSN.String() == slotStart
+		return tx.CommitLSN == slotStart
 	case <-ctx.Done():
 		t.Fatal("the transaction was not streamed")
 		return false

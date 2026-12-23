@@ -19,14 +19,17 @@ variables Kubernetes injects for a Service named `walera` or `walera-…`
 such as `WALERA_POSTGRESQL_SERVICE_HOST` or `WALERA_PORT_8080_TCP_ADDR`.
 Every other unknown `WALERA_*` variable stops startup.
 
-Instances are independent: each holds its own replication slot (and WAL
-sender) and serves only its own subscribers.
-
 The listener speaks HTTP/1.1 and unencrypted HTTP/2 (h2c) and has no TLS.
 Put a reverse proxy in front for TLS, and disable response buffering for
 `/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). Keep the
-proxy's read timeout above 20 s: opening a stream can take two auth backend
-calls of up to 10 s each.
+proxy's read timeout above 30 s: a stream can wait 10 s for
+[its turn to open](#fixed-limits) and then take two auth backend calls of up to
+10 s each.
+
+Browsers send all streams of a page, and often of several tabs, over one HTTP/2
+connection. If a user may have more than about 100 streams, raise the proxy's limit
+of streams per connection too (nginx: `http2_max_concurrent_streams`, 128 by
+default); beyond it further requests to that host wait.
 
 Two flags exist besides the environment:
 
@@ -42,21 +45,57 @@ Two flags exist besides the environment:
 
 - `--dev-log` — human-readable console logs instead of JSON.
 
+## Running several instances
+
+Instances share nothing: start as many as you need with the same configuration and
+put a load balancer in front.
+
+What more instances give you:
+
+- **Availability.** When one stops, only its clients reconnect. They get a fresh
+  snapshot through another instance, so sticky sessions are not needed.
+- **Connections and fan-out.** Clients, and the work of filtering and encoding
+  changes for them, are divided between the instances.
+
+They do not help with a heavy write load: every instance decodes the whole
+stream of changes, and PostgreSQL does that work once more for each of them.
+
+Keep in mind:
+
+- **PostgreSQL.** Every instance takes one replication slot and one WAL sender;
+  [leave spare ones](postgres.md#server-settings) for a rolling update. An instance
+  without a slot answers `503` on `/readyz` and keeps trying; the others are not
+  affected.
+- **Restarts of PostgreSQL.** After a restart or a failover the clients of all
+  instances reconnect at about the same time: more instances do not soften that load
+  on the auth backend.
+- **Balancer.** Send new streams to the instance with the fewest connections
+  (nginx: `least_conn`) and only while its `/readyz` answers `200`: otherwise it
+  refuses them with `503`. Open-source nginx has no active health checks: let it
+  try one more instance with `proxy_next_upstream error timeout http_503` and
+  `proxy_next_upstream_tries 2`, and set `max_fails=0` on every `server`, or a
+  single `503` takes that instance out for 10 s. Walera also answers `503` when the
+  auth backend fails, so those handshakes are repeated on another instance too.
+  Open streams do not move, so a new instance fills up as clients reconnect.
+- **Limits are per instance.** With three instances a user can have up to three
+  times `WALERA_MAX_STREAMS_PER_USER` streams.
+- **Metrics are per instance.** Scrape each one directly, not through the balancer.
+
 ## Health and readiness
 
 | Endpoint | `200` | `503` |
 | --- | --- | --- |
-| `GET /healthz` | Connected to PostgreSQL and streaming from a replication slot. | Body `pg disconnected`. |
-| `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` (or `not yet probed` right after start). |
+| `GET /healthz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
+| `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` |
 
-Both report PostgreSQL only. `/readyz` serves the result of a probe that
-runs every 5 s; `/healthz` checks on each request. Neither calls the auth
-backend, so an auth outage does not take Walera out of rotation — it refuses
-new streams with `503` instead.
+Both answer from the same check on each request, and it covers PostgreSQL
+only. Neither calls the auth backend, so an auth outage does not take Walera
+out of rotation — it refuses new streams with `503` instead.
 
 When the replication connection drops, Walera reconnects by itself with
 backoff (1 s doubling to 30 s, with jitter) and the endpoints turn `503`
-meanwhile.
+meanwhile. So do new streams: without a slot a snapshot would look live and never
+change. Open streams stay until the new slot exists.
 
 At startup and after a reconnect the endpoints stay `503` until the new slot
 exists. PostgreSQL creates it only after the write transactions open at that
@@ -66,9 +105,9 @@ A restart does not help and starts the wait again: do not let a liveness
 check restart Walera during it.
 
 Walera closes every stream with `replication_gap` each time it creates a slot,
-at startup and on every reconnect attempt, even if replication then fails to
-start. All clients then reconnect at once, and the auth backend has to serve a
-snapshot for each stream.
+on every reconnect attempt, even if replication then fails to start. All clients
+then reconnect at once, and the auth backend has to serve a snapshot for each
+stream.
 
 ## Metrics
 
@@ -77,11 +116,11 @@ collectors:
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` — includes streams still being opened |
+| `walera_subscribers_active` | gauge | `type`: `exact`, `wildcard` — includes streams still being opened, but not those waiting for their turn |
 | `walera_events_sent_total` | counter | `type`: `exact`, `wildcard` — `tx` frames written |
 | `walera_subscriber_disconnects_total` | counter | `reason`: `client_closed`, `slow_consumer`, `tx_too_large`, `shutdown`, `auth_revoked`, `auth_unavailable`, `grants_changed`, `replication_gap`, `multi_root` — opened streams only |
 | `walera_auth_requests_total` | counter | `result`: `ok`, `unauthorized`, `forbidden`, `not_found`, `unavailable` (handshakes and refreshes) |
-| `walera_pg_connection_status` | gauge | `1` streaming, `0` disconnected or still creating the slot (updated every 5 s) |
+| `walera_pg_connection_status` | gauge | `1` has a replication slot, `0` disconnected or still creating the slot |
 
 Useful queries:
 
@@ -115,7 +154,6 @@ groups:
         annotations:
           summary: Clients are being dropped for not keeping up.
       - alert: WaleraReplicationGap
-        # Also fires when clients connect at startup before the first slot exists.
         expr: increase(walera_subscriber_disconnects_total{reason="replication_gap"}[15m]) > 0
         annotations:
           summary: Replication was interrupted; all streams were closed for a fresh snapshot.
@@ -133,19 +171,21 @@ On `SIGTERM` or `SIGINT`, at the same time:
   unless it is in the middle of a large frame, and closes; streams still
   opening get `503`. Clients reconnect elsewhere or later.
 
-Finally the admin connection to PostgreSQL is closed. This normally takes well under a second. If it is not done after 10 s,
-Walera exits with status 1. Give the container at least 10 s to stop (the
-`docker stop` default).
+This normally takes well under a second, and the exit status is 0. If it is not done
+after 10 s, or if Walera stopped because of an error, such as a busy `WALERA_ADDR`, the
+status is 1. A second signal kills Walera at once. Give the container at least 10 s to
+stop (the `docker stop` default).
 
 ## Fixed limits
 
-Only `WALERA_MAX_CONNECTIONS` is configurable.
+Only `WALERA_MAX_CONNECTIONS` and `WALERA_MAX_STREAMS_PER_USER` are configurable.
+All limits are per instance.
 
 | Limit | Value | When exceeded |
 | --- | --- | --- |
 | Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
-| Streams per `user_id` | 10 | `429` |
-| Streams being opened with the same credentials | 10 | `429` |
+| Streams per `user_id` | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
+| Streams being opened with the same credentials | 10 at once; the rest wait up to 10 s, at most `WALERA_MAX_STREAMS_PER_USER` in all | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
 | Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |
@@ -162,8 +202,10 @@ Only `WALERA_MAX_CONNECTIONS` is configurable.
 A stream that misses the write limit, or is closed in the middle of a large
 frame, ends without a final `error` or `shutdown` frame.
 
-Memory peaks at about three copies of a snapshot per stream being opened;
-nothing of it stays after it is sent.
+Memory peaks at about three copies of a snapshot per stream being opened. An open
+stream holds one copy until its client has taken it, which a slow client can draw
+out for minutes; nothing of it stays after that. So one user can hold up to
+`WALERA_MAX_STREAMS_PER_USER` snapshots: lower the limit if yours are large.
 
 ## Logs
 
@@ -173,7 +215,7 @@ header values or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
-| `WAL reader: transient error; reconnecting` | warn | Replication connection lost. Streams are closed with `replication_gap` once it is back. |
+| `WAL reader: transient error; reconnecting` | warn | Replication connection lost, or PostgreSQL reported an error, for example that the publication is missing (SQLSTATE `55000`, up to PostgreSQL 17 `42704`). Such an error is logged with its SQLSTATE only, since its text can quote row data: look in the PostgreSQL log. Streams are closed with `replication_gap` once it is back. |
 | `creating replication slot; waiting for open transactions to finish` | info | Nothing is streamed until `replication started`. If that takes long, look for a long write transaction in `pg_stat_activity`. |
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
@@ -191,6 +233,7 @@ header values or `initial_data`. Messages worth watching:
 | `auth: response parse failed` | warn | A `200` body was not valid JSON or had no `user_id`. |
 | `bootstrap: publication membership differs from WALERA_TABLES; reconcile manually via ALTER PUBLICATION` | warn | The publication and `WALERA_TABLES` disagree. |
 | `WARNING: low replication slot headroom — risk of slot exhaustion` | warn | Fewer than 2 free replication slots at startup. |
+| `walera failed; shutting down` | error | A part of Walera stopped with `error`, for example a busy `WALERA_ADDR`. The exit status is 1. |
 | `shutdown: hard cap reached; forced exit` | error | Shutdown took longer than 10 s. |
 
 `info` (default) logs `sse subscriber connected` and
