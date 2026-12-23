@@ -144,13 +144,8 @@ func TestLoadFromEnv_InvalidValues(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=Origin",
 	} {
 		t.Run(kv, func(t *testing.T) {
-			_, err := LoadFromEnv(append(baseEnv(), kv))
-			if err == nil {
+			if _, err := LoadFromEnv(append(baseEnv(), kv)); err == nil {
 				t.Fatalf("%s: err = nil; want validation error", kv)
-			}
-			if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "WALERA_MAX_") &&
-				(!strings.Contains(err.Error(), name) || strings.Contains(err.Error(), "many") || strings.Contains(err.Error(), "-5")) {
-				t.Errorf("err = %q; want %s named without its value", err, name)
 			}
 		})
 	}
@@ -187,6 +182,7 @@ func TestLoadFromEnv_InvalidValuesNotEchoed(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=" + secret + " x",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=" + secret,
 		"WALERA_MAX_CONNECTIONS=" + secret,
+		"WALERA_MAX_STREAMS_PER_USER=" + secret,
 		"WALERA_LOG_LEVEL=" + secret,
 	} {
 		name, _, _ := strings.Cut(kv, "=")

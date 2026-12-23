@@ -108,16 +108,14 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		errs = append(errs, config.FormatError("WALERA_AUTH_ALLOW_PLAINTEXT", "", "must be 0 or 1", ""))
 	}
 	setLimit := func(name string, limit *int) {
-		v := env[name]
-		if v == "" {
-			return
+		if v := env[name]; v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				errs = append(errs, config.FormatError(name, "", "must be a positive integer", ""))
+			} else {
+				*limit = n
+			}
 		}
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			errs = append(errs, config.FormatError(name, "", "must be a positive integer", ""))
-			return
-		}
-		*limit = n
 	}
 	setLimit("WALERA_MAX_CONNECTIONS", &cfg.Limits.GlobalConcurrent)
 	setLimit("WALERA_MAX_STREAMS_PER_USER", &cfg.Limits.PerUserConcurrentMax)
