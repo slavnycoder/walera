@@ -4,31 +4,12 @@ package integration
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
-
-func derivedSlotName(prefix, hostname string, pid int) string {
-	var b strings.Builder
-	b.Grow(len(hostname))
-	for _, r := range hostname {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_':
-			b.WriteRune(r)
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		default:
-			b.WriteByte('_')
-		}
-	}
-	return fmt.Sprintf("%s_%s_%d", prefix, b.String(), pid)
-}
 
 func waitForSlotPrefix(t *testing.T, p *PG, prefix string, deadline time.Duration) (string, bool, bool, bool) {
 	t.Helper()
@@ -178,11 +159,7 @@ func Test14SlotLifecycle(t *testing.T) {
 			[]string{"users"},
 			map[string][]string{"users": {"id", "email"}},
 		)
-		hostname, _ := os.Hostname()
-		if hostname == "" {
-			hostname = "unknown"
-		}
-		preCreated := derivedSlotName("walera", hostname, 99999)
+		const preCreated = "walera_other_1"
 		pg.CreateLogicalSlot(t, preCreated, false)
 
 		bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), auth.URL())

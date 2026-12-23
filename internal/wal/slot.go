@@ -22,15 +22,14 @@ func bootstrapSlot(
 	if hostErr != nil {
 		hostname = "unknown"
 	}
-	typedSlotName := cfg.NewSlotName(hostname)
-	slotName = string(typedSlotName)
+	slotName = string(cfg.NewSlotName(hostname))
 
 	if _, err = pglogrepl.IdentifySystem(ctx, pgConn); err != nil {
 		return "", 0, fmt.Errorf("wal: IdentifySystem: %w", err)
 	}
 
 	log.Info().Str("slot", slotName).Msg("creating replication slot; waiting for open transactions to finish")
-	slotResult, err := pglogrepl.CreateReplicationSlot(ctx, pgConn, string(typedSlotName), "pgoutput",
+	slotResult, err := pglogrepl.CreateReplicationSlot(ctx, pgConn, slotName, "pgoutput",
 		pglogrepl.CreateReplicationSlotOptions{
 			Temporary: true,
 			Mode:      pglogrepl.LogicalReplication,
@@ -49,7 +48,7 @@ func bootstrapSlot(
 	log.Info().Str("start_lsn", startLSN.String()).Str("slot", slotName).Msg("replication slot created")
 	onCreated()
 
-	err = pglogrepl.StartReplication(ctx, pgConn, string(typedSlotName), startLSN,
+	err = pglogrepl.StartReplication(ctx, pgConn, slotName, startLSN,
 		pglogrepl.StartReplicationOptions{
 			Mode: pglogrepl.LogicalReplication,
 			PluginArgs: []string{

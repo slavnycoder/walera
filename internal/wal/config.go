@@ -1,10 +1,9 @@
 package wal
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/url"
 	"regexp"
 	"strings"
@@ -75,14 +74,11 @@ func (w Config) NewSlotName(hostname string) SlotName {
 			b.WriteByte('_')
 		}
 	}
-	host := b.String() // ASCII only by now
-	var suffix [4]byte
-	_, _ = rand.Read(suffix[:]) // never fails
-	const maxName = 63          // longer names are cut by PostgreSQL, with the suffix
-	if room := maxName - len(w.SlotNamePrefix) - len("__") - hex.EncodedLen(len(suffix)); len(host) > room {
-		host = host[len(host)-room:]
-	}
-	return SlotName(fmt.Sprintf("%s_%s_%x", w.SlotNamePrefix, host, suffix))
+	host := b.String()                                // ASCII only by now
+	suffix := fmt.Sprintf("_%08x", mathrand.Uint32()) //nolint:gosec // unique, not secret
+	// PostgreSQL cuts names at 63 bytes, which would lose the suffix.
+	room := 63 - len(w.SlotNamePrefix) - len("_") - len(suffix)
+	return SlotName(w.SlotNamePrefix + "_" + host[max(0, len(host)-room):] + suffix)
 }
 
 // DeriveDSNs splits WALERA_DATABASE_URL into the admin and replication DSNs.

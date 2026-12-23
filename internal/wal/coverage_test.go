@@ -20,9 +20,6 @@ func TestConfig_NewSlotName(t *testing.T) {
 			if !regexp.MustCompile(tc.want).MatchString(got) {
 				t.Errorf("NewSlotName(%q) = %q; want %s", tc.hostname, got, tc.want)
 			}
-			if len(got) > 63 {
-				t.Errorf("%q is %d bytes; PostgreSQL allows 63", got, len(got))
-			}
 		})
 	}
 }

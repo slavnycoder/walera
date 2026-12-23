@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -280,8 +281,17 @@ func TestPublicationHasSchemas_PG14Skips(t *testing.T) {
 
 func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{10}}, {values: []any{3}}}}, 2, zerolog.Nop())
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {values: []any{3}}}}, 2, zerolog.Nop())
+	const warning = "low replication slot headroom"
+	var buf bytes.Buffer
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{10}}, {values: []any{3}}}}, 2, zerolog.New(&buf))
+	if strings.Contains(buf.String(), warning) {
+		t.Errorf("7 free slots: log = %s; want no warning", buf.String())
+	}
+	buf.Reset()
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {values: []any{3}}}}, 2, zerolog.New(&buf))
+	if got := buf.String(); !strings.Contains(got, warning) || !strings.Contains(got, `"free_slots":1`) || strings.Contains(got, `"slot":`) {
+		t.Errorf("1 free slot: log = %s; want the warning with free_slots 1 and no slot field", got)
+	}
 	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 2, zerolog.Nop())
 	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{4}}, {err: errors.New("boom")}}}, 2, zerolog.Nop())
 }
