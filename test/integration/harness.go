@@ -264,20 +264,22 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 
 // Below the range from which the kernel picks ports for outgoing connections: a
 // port from there could be taken before Walera listens on it. The random start
-// separates test processes that run at the same time.
+// makes overlap unlikely between test processes that run at the same time.
 var nextPort atomic.Uint32
 
 func init() { nextPort.Store(20000 + rand.Uint32N(10000)) } //nolint:gosec // a port number is not a secret
 
 func freePort(t *testing.T) string {
 	t.Helper()
+	var err error
 	for range 100 {
 		port := strconv.Itoa(int(nextPort.Add(1)))
-		if l, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
+		var l net.Listener
+		if l, err = net.Listen("tcp", "127.0.0.1:"+port); err == nil {
 			_ = l.Close()
 			return port
 		}
 	}
-	t.Fatal("no free port")
+	t.Fatalf("no free port: %v", err)
 	return ""
 }
