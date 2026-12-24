@@ -166,17 +166,10 @@ type tableRoots struct {
 	several bool
 }
 
-// anchor is what a subscriber of one schema watches: a row, or a whole table.
+// anchor is what a subscriber of one schema watches: a row, or a whole table (no pk).
 type anchor struct {
+	kind      Kind
 	table, pk string
-	all       bool
-}
-
-func anchorOf(sub *Subscriber) anchor {
-	if sub.Kind == KindWildcard {
-		return anchor{table: sub.Table, all: true}
-	}
-	return anchor{table: sub.Table, pk: sub.PK}
 }
 
 // frameKey groups subscribers for whom a transaction is filtered alike.
@@ -223,7 +216,7 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 	visible := make(map[anchor]bool, 1) // did a change of the subscriber's own row or table survive the filter?
 	var last anchor                     // most often all subscribers have the same one
 	for _, sub := range subs {
-		if a := anchorOf(sub); a != last {
+		if a := (anchor{sub.Kind, sub.Table, sub.PK}); a != last {
 			visible[a], last = false, a
 		}
 	}
@@ -235,15 +228,11 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if raw.Schema != subs[0].Schema {
 			continue
 		}
-		// Everyone's reason is known, unless a change that could not be decoded follows.
-		if tooMany && unseen == 0 && !raw.Undecoded {
-			continue
-		}
 		ch, drop := subs[0].filter(raw)
 		if drop {
 			continue
 		}
-		for _, a := range [2]anchor{{table: ch.Table, pk: ch.PK}, {table: ch.Table, all: true}} {
+		for _, a := range [2]anchor{{KindExact, ch.Table, ch.PK}, {KindWildcard, ch.Table, ""}} {
 			if seen, watched := visible[a]; watched && !seen {
 				visible[a] = true
 				unseen--
@@ -258,6 +247,9 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 			continue
 		}
 		changes = nil
+		if unseen == 0 {
+			break
+		}
 	}
 	tx.Changes = changes
 
@@ -269,7 +261,7 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if sub.Context().Err() != nil {
 			continue
 		}
-		if a := anchorOf(sub); a != last {
+		if a := (anchor{sub.Kind, sub.Table, sub.PK}); a != last {
 			due, last = visible[a], a
 		}
 		if !due {
