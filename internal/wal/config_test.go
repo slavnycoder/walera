@@ -56,6 +56,18 @@ func TestDeriveDSNs(t *testing.T) {
 		}
 	})
 
+	// An empty template must not mean the local socket.
+	t.Run("nothing to connect to rejected", func(t *testing.T) {
+		for _, url := range []string{"postgres://", "postgresql://", "postgres://?replication=database", "postgres://?sslmode=disable"} {
+			if _, _, err := wal.DeriveDSNs(url); err == nil || !strings.Contains(err.Error(), "is not a valid PostgreSQL URL") {
+				t.Errorf("%s: err = %v; want the URL refused", url, err)
+			}
+		}
+		if _, _, err := wal.DeriveDSNs("postgres:///db"); err != nil {
+			t.Errorf("a database on the local socket: %v", err)
+		}
+	})
+
 	t.Run("base containing replication parameter is normalized", func(t *testing.T) {
 		admin, repl, err := wal.DeriveDSNs("postgres://u:p@h/db?sslmode=disable&replication=database")
 		if err != nil {

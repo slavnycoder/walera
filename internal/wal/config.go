@@ -87,6 +87,9 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 		}
 	}
 	u.RawQuery = query.Encode()
+	if u.Host == "" && u.Path == "" && query.Get("host") == "" {
+		return "", "", invalid // an empty template must not mean the local socket
+	}
 	if u.Path == "" {
 		u.Path = "/" // without a host too, String would drop the // and pgx ignore the URL
 	}
