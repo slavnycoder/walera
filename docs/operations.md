@@ -215,7 +215,7 @@ groups:
         expr: sum without (type) (walera_subscribers_active) > 45000 # 90 % of WALERA_MAX_CONNECTIONS
         for: 5m
         annotations:
-          summary: Near the limit of connections; beyond it new streams get 503, which no log line or metric shows.
+          summary: Near the limit of connections; beyond it new streams get 503.
       - alert: WaleraSlowConsumers
         expr: increase(walera_subscriber_disconnects_total{reason="slow_consumer"}[15m]) > 10
         annotations:
@@ -305,7 +305,7 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 | Message | Level | Meaning |
 | --- | --- | --- |
 | `WALERA_MAX_CONNECTIONS does not fit the memory limit: Walera may run out of memory` | warn | You set more `connections` than `fit`, the number Walera would choose for `memory_bytes`, the [limit](#memory). Set fewer or give Walera more memory. |
-| `the memory limit allows fewer connections; set WALERA_MAX_CONNECTIONS to choose the number` | info | Walera now takes at most `connections`, the number that fits `memory_bytes`, the [limit](#memory); put it into the [alert](#metrics) `WaleraNearlyFull`. |
+| `the memory limit allows fewer connections; set WALERA_MAX_CONNECTIONS to choose the number` | info | Walera now takes at most `connections`, the number that fits `memory_bytes`, the [limit](#memory); put 90 % of it into the [alert](#metrics) `WaleraNearlyFull`. |
 | `connecting to PostgreSQL for the startup checks` | info | If nothing follows, PostgreSQL does not answer. Walera gives up after 30 s per address. |
 | `the connection to PostgreSQL does not verify the server; set sslmode=verify-full (docs/postgres.md#tls)` | warn | Somebody in the network could read or change what PostgreSQL sends. Harmless on a private network (see [docs/postgres.md](postgres.md#tls)). |
 | `creating the publication; waiting for locks on its tables` | info | If `publication created` does not follow, another transaction holds a lock on one of the tables. Walera gives up 30 s after the checks began. |
