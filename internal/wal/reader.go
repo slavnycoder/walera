@@ -323,6 +323,7 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 		return nil
 	}
 
+	var rowErr error
 	switch m := msg.(type) {
 	case *pglogrepl.BeginMessage:
 		txBld.HandleBegin(m)
@@ -337,19 +338,13 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 		}
 
 	case *pglogrepl.InsertMessage:
-		if err := txBld.HandleInsert(m, relCache); err != nil {
-			r.log.Warn().Err(err).Msg("HandleInsert error; change skipped")
-		}
+		rowErr = txBld.HandleRow(OpInsert, m.RelationID, nil, m.Tuple, relCache)
 
 	case *pglogrepl.UpdateMessage:
-		if err := txBld.HandleUpdate(m, relCache); err != nil {
-			r.log.Warn().Err(err).Msg("HandleUpdate error; change skipped")
-		}
+		rowErr = txBld.HandleRow(OpUpdate, m.RelationID, m.OldTuple, m.NewTuple, relCache)
 
 	case *pglogrepl.DeleteMessage:
-		if err := txBld.HandleDelete(m, relCache); err != nil {
-			r.log.Warn().Err(err).Msg("HandleDelete error; change skipped")
-		}
+		rowErr = txBld.HandleRow(OpDelete, m.RelationID, m.OldTuple, nil, relCache)
 
 	case *pglogrepl.CommitMessage:
 		tx := txBld.HandleCommit(m)
@@ -363,6 +358,9 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 
 	default:
 		r.log.Debug().Str("type", fmt.Sprintf("%T", msg)).Msg("unhandled WAL message type")
+	}
+	if rowErr != nil {
+		r.log.Warn().Err(rowErr).Msg("change skipped")
 	}
 
 	return nil
