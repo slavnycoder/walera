@@ -83,9 +83,9 @@ func TestPublicationHasSchemas_RealPG(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]bool{"pub_schema": true, "pub_list": false} {
-		got, err := publicationHasSchemas(ctx, conn, name)
-		if err != nil || got != want {
-			t.Errorf("%s: got %v, %v; want %v, nil", name, got, err, want)
+		exists, _, got, err := lookupPublication(ctx, conn, name)
+		if err != nil || !exists || got != want {
+			t.Errorf("%s: exists = %v, schemas = %v, %v; want true, %v, nil", name, exists, got, err, want)
 		}
 	}
 }

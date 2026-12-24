@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Writes to unpublished tables produce no BEGIN/COMMIT on PG 15+, only
-// keepalives. Walera must still confirm them, or the slot pins WAL forever.
+// Writes to unpublished tables produce no BEGIN/COMMIT, only keepalives.
+// Walera must still confirm them, or the slot pins WAL forever.
 func Test19UnpublishedWritesAdvanceSlot(t *testing.T) {
 	t.Parallel()
 	h := NewHarness(t)

@@ -120,7 +120,7 @@ func TestVerifyReplicationRoleUnit(t *testing.T) {
 }
 
 func TestBootstrapPublication_ExistingEmptyFails(t *testing.T) {
-	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{false}}, {values: []any{false}}}}
+	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{false, false}}}}
 	err := bootstrapPublication(context.Background(), db, wal.Config{PublicationName: "pub", Tables: []string{"public.a"}}, zerolog.Nop())
 	if err == nil || !strings.Contains(err.Error(), "has no tables") || len(db.execSQL) != 0 {
 		t.Fatalf("err = %v, exec = %#v; want no-tables error and no DDL", err, db.execSQL)
@@ -144,7 +144,7 @@ func TestBootstrapPublication_MixedCaseNameAcrossRuns(t *testing.T) {
 	}
 
 	second := &fakeBootstrapDB{
-		rowResults: []fakeRow{{values: []any{false}}, {values: []any{false}}},
+		rowResults: []fakeRow{{values: []any{false, false}}},
 		published:  []string{"public.items", "public.tags"},
 	}
 	if err := bootstrapPublication(context.Background(), second, cfg.WAL, zerolog.Nop()); err != nil {
@@ -168,8 +168,8 @@ func TestBootstrapPublication_MissingWithoutTables(t *testing.T) {
 
 func TestBootstrapPublication_RejectsWideningPublications(t *testing.T) {
 	cases := map[string][]fakeRow{
-		"FOR ALL TABLES":       {{values: []any{true}}},
-		"FOR TABLES IN SCHEMA": {{values: []any{false}}, {values: []any{true}}},
+		"FOR ALL TABLES":       {{values: []any{true, false}}},
+		"FOR TABLES IN SCHEMA": {{values: []any{false, true}}},
 	}
 	for want, rows := range cases {
 		t.Run(want, func(t *testing.T) {
@@ -190,9 +190,9 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 		after  []fakeRow
 		want   string // "" for success
 	}{
-		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false}}, {values: []any{false}}}, ""},
-		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false}}, {values: []any{false}}}, ""},
-		{"too wide", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{true}}}, "FOR ALL TABLES"},
+		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false, false}}}, ""},
+		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false, false}}}, ""},
+		{"too wide", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{true, false}}}, "FOR ALL TABLES"},
 		{"dropped again", &pgconn.PgError{Code: "42710"}, []fakeRow{{err: pgx.ErrNoRows}}, "failed to create publication"},
 		{"other error", &pgconn.PgError{Code: "42501"}, nil, "failed to create publication"},
 	} {
@@ -219,7 +219,7 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 
 func TestBootstrapPublication_Aliases(t *testing.T) {
 	missing := []fakeRow{{err: pgx.ErrNoRows}}
-	existing := []fakeRow{{values: []any{false}}, {values: []any{false}}}
+	existing := []fakeRow{{values: []any{false, false}}}
 	fits := []string{"public.shop_order", "public.tags"}
 	taken := []string{"public.shop_order", "public.orders"}
 	boom := errors.New("boom")
@@ -311,8 +311,7 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 	answers := []fakeRow{
 		{values: []any{"logical", 2, 3, 150004}},
 		{values: []any{"repl", true, false}},
-		{values: []any{false}},
-		{values: []any{false}},
+		{values: []any{false, false}},
 		{values: []any{1}},
 	}
 	var log bytes.Buffer

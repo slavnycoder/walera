@@ -113,31 +113,20 @@ func verifyReplicationRole(ctx context.Context, conn bootstrapDB, logger zerolog
 }
 
 // lookupPublication reports whether the publication exists and whether it
-// was created FOR ALL TABLES.
-func lookupPublication(ctx context.Context, conn bootstrapDB, name string) (exists, allTables bool, err error) {
+// covers more than listed tables: FOR ALL TABLES or FOR TABLES IN SCHEMA.
+func lookupPublication(ctx context.Context, conn bootstrapDB, name string) (exists, allTables, hasSchemas bool, err error) {
 	err = conn.QueryRow(ctx,
-		"SELECT puballtables FROM pg_publication WHERE pubname = $1",
+		"SELECT puballtables, EXISTS(SELECT 1 FROM pg_publication_namespace pn WHERE pn.pnpubid = p.oid) "+
+			"FROM pg_publication p WHERE pubname = $1",
 		name,
-	).Scan(&allTables)
+	).Scan(&allTables, &hasSchemas)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if err != nil {
-		return false, false, fmt.Errorf("publication existence check failed (%s): %w", name, err)
+		return false, false, false, fmt.Errorf("publication existence check failed (%s): %w", name, err)
 	}
-	return true, allTables, nil
-}
-
-// publicationHasSchemas reports whether the publication includes whole schemas (FOR TABLES IN SCHEMA).
-func publicationHasSchemas(ctx context.Context, conn bootstrapDB, name string) (bool, error) {
-	var has bool
-	if err := conn.QueryRow(ctx,
-		"SELECT EXISTS(SELECT 1 FROM pg_publication_namespace pn JOIN pg_publication p ON p.oid = pn.pnpubid WHERE p.pubname = $1)",
-		name,
-	).Scan(&has); err != nil {
-		return false, fmt.Errorf("publication schema check failed (%s): %w", name, err)
-	}
-	return has, nil
+	return true, allTables, hasSchemas, nil
 }
 
 // createdMeanwhile reports whether CREATE PUBLICATION failed because another
@@ -151,7 +140,7 @@ func createdMeanwhile(err error) bool {
 // missing and WALERA_TABLES lists tables, creates it FOR TABLE. Publications
 // that stream more than a table list are refused.
 func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config, logger zerolog.Logger) error {
-	exists, allTables, err := lookupPublication(ctx, conn, cfg.PublicationName)
+	exists, allTables, hasSchemas, err := lookupPublication(ctx, conn, cfg.PublicationName)
 	if err != nil {
 		return err
 	}
@@ -183,7 +172,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 			return cfg.Aliases.CheckTables(published)
 		}
 		if createdMeanwhile(createErr) {
-			if exists, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
+			if exists, allTables, hasSchemas, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
 				return err
 			}
 		}
@@ -199,9 +188,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 			cfg.PublicationName, cfg.PublicationName, cfg.PublicationName,
 		)
 	}
-	if hasSchemas, err := publicationHasSchemas(ctx, conn, cfg.PublicationName); err != nil {
-		return err
-	} else if hasSchemas {
+	if hasSchemas {
 		return fmt.Errorf(
 			"publication %q includes FOR TABLES IN SCHEMA, which streams every table in the schema — "+
 				"recreate it with an explicit list: DROP PUBLICATION %s; CREATE PUBLICATION %s FOR TABLE <list>",

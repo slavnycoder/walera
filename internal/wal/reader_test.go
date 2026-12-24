@@ -480,7 +480,7 @@ func TestStandby_StatusCarriesAckLSN(t *testing.T) {
 	}
 }
 
-// PG 15+ skips empty transactions, so writes to unpublished tables arrive only
+// PostgreSQL skips empty transactions, so writes to unpublished tables arrive only
 // as keepalives; their ServerWALEnd must be acknowledged or the slot pins WAL.
 func TestStandby_KeepaliveAdvancesAckWhenIdle(t *testing.T) {
 	fc := newFakeConn([]pgproto3.BackendMessage{
