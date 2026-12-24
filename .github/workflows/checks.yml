@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: [18, 19]
+        postgres: [15, 18, 19]
     steps:
       - uses: actions/checkout@v7
 

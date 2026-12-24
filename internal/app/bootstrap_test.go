@@ -91,6 +91,8 @@ func TestVerifyPGPrereqsUnit(t *testing.T) {
 		{"minimal", 2, 3, 190000, `"wal_level" does not meet Walera's prerequisites (actual="minimal" required="replica or logical")`},
 		{"logical", 0, 3, 180003, `"max_replication_slots" does not meet Walera's prerequisites (actual="0" required=">= 1")`},
 		{"logical", 2, 0, 180003, `"max_wal_senders" does not meet Walera's prerequisites (actual="0" required=">= 1")`},
+		{"logical", 2, 3, 140025, "PostgreSQL 14 is too old: Walera needs 15 or newer"},
+		{"logical", 2, 3, 150000, ""},
 	} {
 		db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{tc.level, tc.slots, tc.senders, tc.version}}}}
 		_, err := verifyPGPrereqs(context.Background(), db, zerolog.Nop())
@@ -118,7 +120,7 @@ func TestVerifyReplicationRoleUnit(t *testing.T) {
 }
 
 func TestBootstrapPublication_ExistingEmptyFails(t *testing.T) {
-	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}}}
+	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{false}}, {values: []any{false}}}}
 	err := bootstrapPublication(context.Background(), db, wal.Config{PublicationName: "pub", Tables: []string{"public.a"}}, zerolog.Nop())
 	if err == nil || !strings.Contains(err.Error(), "has no tables") || len(db.execSQL) != 0 {
 		t.Fatalf("err = %v, exec = %#v; want no-tables error and no DDL", err, db.execSQL)
@@ -142,7 +144,7 @@ func TestBootstrapPublication_MixedCaseNameAcrossRuns(t *testing.T) {
 	}
 
 	second := &fakeBootstrapDB{
-		rowResults: []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}},
+		rowResults: []fakeRow{{values: []any{false}}, {values: []any{false}}},
 		published:  []string{"public.items", "public.tags"},
 	}
 	if err := bootstrapPublication(context.Background(), second, cfg.WAL, zerolog.Nop()); err != nil {
@@ -167,7 +169,7 @@ func TestBootstrapPublication_MissingWithoutTables(t *testing.T) {
 func TestBootstrapPublication_RejectsWideningPublications(t *testing.T) {
 	cases := map[string][]fakeRow{
 		"FOR ALL TABLES":       {{values: []any{true}}},
-		"FOR TABLES IN SCHEMA": {{values: []any{false}}, {values: []any{150004}}, {values: []any{true}}},
+		"FOR TABLES IN SCHEMA": {{values: []any{false}}, {values: []any{true}}},
 	}
 	for want, rows := range cases {
 		t.Run(want, func(t *testing.T) {
@@ -188,8 +190,8 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 		after  []fakeRow
 		want   string // "" for success
 	}{
-		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}}, ""},
-		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}}, ""},
+		{"already there", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{false}}, {values: []any{false}}}, ""},
+		{"committed meanwhile", &pgconn.PgError{Code: "23505"}, []fakeRow{{values: []any{false}}, {values: []any{false}}}, ""},
 		{"too wide", &pgconn.PgError{Code: "42710"}, []fakeRow{{values: []any{true}}}, "FOR ALL TABLES"},
 		{"dropped again", &pgconn.PgError{Code: "42710"}, []fakeRow{{err: pgx.ErrNoRows}}, "failed to create publication"},
 		{"other error", &pgconn.PgError{Code: "42501"}, nil, "failed to create publication"},
@@ -217,7 +219,7 @@ func TestBootstrapPublication_CreatedByAnotherInstance(t *testing.T) {
 
 func TestBootstrapPublication_Aliases(t *testing.T) {
 	missing := []fakeRow{{err: pgx.ErrNoRows}}
-	existing := []fakeRow{{values: []any{false}}, {values: []any{150004}}, {values: []any{false}}}
+	existing := []fakeRow{{values: []any{false}}, {values: []any{false}}}
 	fits := []string{"public.shop_order", "public.tags"}
 	taken := []string{"public.shop_order", "public.orders"}
 	boom := errors.New("boom")
@@ -269,18 +271,6 @@ func TestBootstrapPublication_Aliases(t *testing.T) {
 	}
 }
 
-// PG 14 has no pg_publication_namespace; the check must skip, not query it.
-func TestPublicationHasSchemas_PG14Skips(t *testing.T) {
-	db := &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{140010}}}}
-	got, err := publicationHasSchemas(context.Background(), db, "pub")
-	if err != nil || got {
-		t.Fatalf("publicationHasSchemas = %v, %v; want false, nil", got, err)
-	}
-	if len(db.rowResults) != 0 {
-		t.Fatalf("unused rows %d; want exactly one query (version)", len(db.rowResults))
-	}
-}
-
 func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
 	const warning = "low replication slot headroom"
@@ -322,7 +312,6 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 		{values: []any{"logical", 2, 3, 150004}},
 		{values: []any{"repl", true, false}},
 		{values: []any{false}},
-		{values: []any{150004}},
 		{values: []any{false}},
 		{values: []any{1}},
 	}

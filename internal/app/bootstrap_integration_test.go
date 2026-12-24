@@ -73,11 +73,6 @@ func TestPublicationHasSchemas_RealPG(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	conn := connAs(t, ctx, dsnFor(host, port, "walera", "walera"))
-	if version, err := serverVersion(ctx, conn); err != nil {
-		t.Fatal(err)
-	} else if version < 150000 {
-		t.Skip("FOR TABLES IN SCHEMA needs PostgreSQL 15")
-	}
 	for _, ddl := range []string{
 		"CREATE TABLE public.t1 (id int primary key)",
 		"CREATE PUBLICATION pub_schema FOR TABLES IN SCHEMA public",
@@ -107,7 +102,7 @@ func TestPublicationTables_RealPG(t *testing.T) {
 		"CREATE TABLE public.events_1 PARTITION OF public.events FOR VALUES FROM (0) TO (10)",
 		`CREATE PUBLICATION pub_leaf FOR TABLE public."Order", public.events`,
 		`CREATE PUBLICATION pub_root FOR TABLE public."Order", public.events WITH (publish_via_partition_root)`,
-		"CREATE PUBLICATION pub_both FOR TABLE public.events, public.events_1", // PostgreSQL 14 lists events_1 twice
+		"CREATE PUBLICATION pub_both FOR TABLE public.events, public.events_1",
 	} {
 		if _, err := conn.Exec(ctx, ddl); err != nil {
 			t.Fatalf("%s: %v", ddl, err)
@@ -141,8 +136,8 @@ func TestPrereqs_RealPG(t *testing.T) {
 	}
 
 	// The container runs with the default wal_level, replica.
-	version, err := serverVersion(ctx, super)
-	if err != nil {
+	var version int
+	if err := super.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	slots, err := verifyPGPrereqs(ctx, super, zerolog.Nop())

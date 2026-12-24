@@ -58,6 +58,9 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 	).Scan(&walLevel, &maxSlots, &maxSenders, &version); err != nil {
 		return 0, fmt.Errorf("failed to query pg_settings for prereq verification: %w", err)
 	}
+	if version < 150000 {
+		return 0, fmt.Errorf("PostgreSQL %d is too old: Walera needs 15 or newer", version/10000)
+	}
 	wantLevel, levelOK := "logical", walLevel == "logical"
 	// PostgreSQL 19 raises replica to logical by itself while a slot exists.
 	if version >= 190000 {
@@ -80,17 +83,6 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 		logger.Info().Str("setting", s.name).Str("value", s.value).Msg("postgres prereq verified")
 	}
 	return maxSlots, nil
-}
-
-// serverVersion returns server_version_num, for example 190000.
-func serverVersion(ctx context.Context, conn bootstrapDB) (int, error) {
-	var version int
-	if err := conn.QueryRow(ctx,
-		"SELECT current_setting('server_version_num')::int",
-	).Scan(&version); err != nil {
-		return 0, fmt.Errorf("server version check failed: %w", err)
-	}
-	return version, nil
 }
 
 func verifyReplicationRole(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) error {
@@ -136,16 +128,8 @@ func lookupPublication(ctx context.Context, conn bootstrapDB, name string) (exis
 	return true, allTables, nil
 }
 
-// publicationHasSchemas reports whether the publication includes whole
-// schemas (FOR TABLES IN SCHEMA, PG 15+). PG 14 has no such publications.
+// publicationHasSchemas reports whether the publication includes whole schemas (FOR TABLES IN SCHEMA).
 func publicationHasSchemas(ctx context.Context, conn bootstrapDB, name string) (bool, error) {
-	version, err := serverVersion(ctx, conn)
-	if err != nil {
-		return false, err
-	}
-	if version < 150000 {
-		return false, nil
-	}
 	var has bool
 	if err := conn.QueryRow(ctx,
 		"SELECT EXISTS(SELECT 1 FROM pg_publication_namespace pn JOIN pg_publication p ON p.oid = pn.pnpubid WHERE p.pubname = $1)",
@@ -241,7 +225,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 // publicationTables returns the tables of the publication as schema.table.
 func publicationTables(ctx context.Context, conn bootstrapDB, publication string) ([]string, error) {
 	rows, err := conn.Query(ctx,
-		"SELECT DISTINCT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
+		"SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = $1",
 		publication,
 	)
 	var tables []string
