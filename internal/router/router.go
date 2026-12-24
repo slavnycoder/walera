@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -102,6 +101,7 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 	// A row or a table with subscribers is looked up once: they may be many.
 	watched := make(map[string]struct{}, 1)
 	roots := make(map[tableName]*tableRoots, 1)
+	var tables []string // of roots, in one order for all grants
 	for _, ch := range tx.Changes {
 		key := ch.Key()
 		if _, done := watched[key]; !done {
@@ -113,17 +113,13 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 		table := tableName{ch.Schema, ch.Table}
 		if r := roots[table]; r == nil {
 			roots[table] = &tableRoots{first: ch.PK}
+			tables = append(tables, ch.Table)
 			add(b.wildcard.Lookup(ch.WildcardKey()))
 		} else if r.first != ch.PK {
 			r.several = true
 		}
 	}
 
-	tables := make([]string, 0, 1)
-	for t := range roots {
-		tables = append(tables, t.table)
-	}
-	slices.Sort(tables)
 	keys := make(map[Grant]string, 1) // most often many subscribers have the same one
 
 	groups := make(map[frameKey][]*Subscriber, 1)
