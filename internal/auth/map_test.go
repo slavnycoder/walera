@@ -52,7 +52,7 @@ func TestParseWhitelist(t *testing.T) {
 	got, err := ParseWhitelist([]byte(`{"user_id":"u1","roots":["legacy"],"tables":{"users":["id","name"]},"ttl_seconds":60,"expires_at":0,"initial_data":{"foo":1}}`))
 	want := &Whitelist{
 		UserID:      "u1",
-		Tables:      map[string]map[string]struct{}{"users": {"id": {}, "name": {}}},
+		Grant:       &Grant{Tables: map[string]map[string]struct{}{"users": {"id": {}, "name": {}}}, key: `{"users":{"id":{},"name":{}}}`},
 		TTLSeconds:  60,
 		InitialData: []byte(`{"foo":1}`),
 	}
@@ -112,7 +112,7 @@ func TestWhitelist_Key(t *testing.T) {
 // The router must learn of it even when nothing is left to show.
 func TestWhitelist_Filter_Undecoded(t *testing.T) {
 	t.Parallel()
-	grant := &Whitelist{Tables: map[string]map[string]struct{}{"users": {}}}
+	grant := &Grant{Tables: map[string]map[string]struct{}{"users": {}}}
 	for _, op := range []wal.Op{wal.OpInsert, wal.OpUpdate} {
 		c := wal.Change{Schema: "public", Table: "users", Op: op, PK: "42", PKCol: "id", Undecoded: true}
 		if out, drop := grant.Filter(c); drop || !reflect.DeepEqual(out, c) {

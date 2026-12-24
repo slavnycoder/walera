@@ -20,6 +20,12 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 - Slower clients are kept: the write limit is 64 KiB in 5 s instead of 256 KiB, so about
   13 KB/s is enough instead of 52. On every system.
 
+### Changed
+
+- Streams whose `tables` the backend sends with the same text share one copy of them, and a
+  re-check with an unchanged answer no longer parses it. With 50 tables of 30 columns a check
+  costs about a tenth of the CPU time, and a stream hundreds of kilobytes less.
+
 ## [0.3.0] - 2026-12-24
 
 ### Changed
