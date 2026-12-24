@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 )
 
@@ -82,7 +83,7 @@ func TestAliases_CheckTables(t *testing.T) {
 // orders joins the publication without an alias, then tags is renamed to orders.
 func TestReader_Aliases(t *testing.T) {
 	var msgs []pgproto3.BackendMessage
-	columns := []testColumn{{flags: 1, name: "id", dataType: OIDInt4}, {name: "note", dataType: OIDText}}
+	columns := []testColumn{{flags: 1, name: "id", dataType: pgtype.Int4OID}, {name: "note", dataType: pgtype.TextOID}}
 	for _, msg := range [][]byte{
 		encodeRelationMsg(1, "public", "shop_order", columns),
 		encodeRelationMsg(2, "public", "orders", columns),

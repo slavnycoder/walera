@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 )
 
 // BenchmarkDecodeTx decodes one committed transaction from pgoutput messages.
 func BenchmarkDecodeTx(b *testing.B) {
 	columns := []testColumn{
-		{name: "id", dataType: OIDInt8, flags: 1}, {name: "title", dataType: OIDText}, {name: "done", dataType: OIDBool},
-		{name: "qty", dataType: OIDInt4}, {name: "price", dataType: OIDNumeric}, {name: "meta", dataType: OIDJSONB},
-		{name: "updated_at", dataType: OIDTimestampTZ},
+		{name: "id", dataType: pgtype.Int8OID, flags: 1}, {name: "title", dataType: pgtype.TextOID}, {name: "done", dataType: pgtype.BoolOID},
+		{name: "qty", dataType: pgtype.Int4OID}, {name: "price", dataType: pgtype.NumericOID}, {name: "meta", dataType: pgtype.JSONBOID},
+		{name: "updated_at", dataType: pgtype.TimestamptzOID},
 	}
 	update := encodeUpdateMsg(1, []string{"42", "item 42", "t", "7", "10.50", `{"color": "red", "size": 3}`, "2026-12-23 18:15:42.123456+00"})
 

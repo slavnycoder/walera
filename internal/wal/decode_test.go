@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func fakeBeginMsg(xid uint32, finalLSN pglogrepl.LSN) *pglogrepl.BeginMessage {
@@ -25,8 +26,8 @@ func fakeRelationCache() (*relationCache, *pglogrepl.RelationMessage) {
 		Namespace:    "public",
 		RelationName: "test_table",
 		Columns: []*pglogrepl.RelationMessageColumn{
-			{Name: "id", DataType: OIDInt4, Flags: 0x01},
-			{Name: "name", DataType: OIDText, Flags: 0x00},
+			{Name: "id", DataType: pgtype.Int4OID, Flags: 0x01},
+			{Name: "name", DataType: pgtype.TextOID, Flags: 0x00},
 		},
 	}
 	cache := newRelationCache(nil)
@@ -165,9 +166,9 @@ func TestHandleUpdateAbsenceNotNull(t *testing.T) {
 		Namespace:    "public",
 		RelationName: "multi_col",
 		Columns: []*pglogrepl.RelationMessageColumn{
-			{Name: "id", DataType: OIDInt4, Flags: 0x01},
-			{Name: "a", DataType: OIDText, Flags: 0x00},
-			{Name: "b", DataType: OIDText, Flags: 0x00},
+			{Name: "id", DataType: pgtype.Int4OID, Flags: 0x01},
+			{Name: "a", DataType: pgtype.TextOID, Flags: 0x00},
+			{Name: "b", DataType: pgtype.TextOID, Flags: 0x00},
 		},
 	}
 	cache := newRelationCache(nil)
@@ -471,7 +472,7 @@ func TestHandleInsertMalformedValue(t *testing.T) {
 		Namespace:    "public",
 		RelationName: "err_table",
 		Columns: []*pglogrepl.RelationMessageColumn{
-			{Name: "id", DataType: OIDInt4, Flags: 0x01},
+			{Name: "id", DataType: pgtype.Int4OID, Flags: 0x01},
 		},
 	}
 	cache := newRelationCache(nil)

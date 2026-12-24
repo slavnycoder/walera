@@ -5,14 +5,15 @@ import (
 	"fmt"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var allowedPKOIDs = map[uint32]bool{
-	OIDInt2: true,
-	OIDInt4: true,
-	OIDInt8: true,
-	OIDUUID: true,
-	OIDText: true,
+	pgtype.Int2OID: true,
+	pgtype.Int4OID: true,
+	pgtype.Int8OID: true,
+	pgtype.UUIDOID: true,
+	pgtype.TextOID: true,
 }
 
 var errUnsupportedPKType = errors.New("relation: PK column OID not in allowed scalar set (int2/int4/int8/uuid/text)")

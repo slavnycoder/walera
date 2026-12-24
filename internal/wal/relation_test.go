@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pglogrepl"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func makeRelMsg(id uint32, schema, table string, cols []struct {
@@ -39,9 +40,9 @@ func TestRelationCacheUpdate(t *testing.T) {
 		dataType uint32
 		isPK     bool
 	}{
-		{"id", OIDInt4, true},
-		{"name", OIDText, false},
-		{"email", OIDVarchar, false},
+		{"id", pgtype.Int4OID, true},
+		{"name", pgtype.TextOID, false},
+		{"email", pgtype.VarcharOID, false},
 	})
 
 	if err := cache.Update(msg); err != nil {
@@ -75,9 +76,9 @@ func TestRelationCacheCompositePKRejected(t *testing.T) {
 		dataType uint32
 		isPK     bool
 	}{
-		{"order_id", OIDInt4, true},
-		{"item_id", OIDInt4, true},
-		{"qty", OIDInt4, false},
+		{"order_id", pgtype.Int4OID, true},
+		{"item_id", pgtype.Int4OID, true},
+		{"qty", pgtype.Int4OID, false},
 	})
 
 	err := cache.Update(msg)
@@ -96,14 +97,14 @@ func TestRelationCacheUnsupportedPKOID(t *testing.T) {
 		name string
 		oid  uint32
 	}{
-		{"jsonb", OIDJSONB},
-		{"bytea", OIDBytea},
-		{"numeric", OIDNumeric},
-		{"float4", OIDFloat4},
-		{"float8", OIDFloat8},
-		{"bool", OIDBool},
-		{"timestamp", OIDTimestamp},
-		{"timestamptz", OIDTimestampTZ},
+		{"jsonb", pgtype.JSONBOID},
+		{"bytea", pgtype.ByteaOID},
+		{"numeric", pgtype.NumericOID},
+		{"float4", pgtype.Float4OID},
+		{"float8", pgtype.Float8OID},
+		{"bool", pgtype.BoolOID},
+		{"timestamp", pgtype.TimestampOID},
+		{"timestamptz", pgtype.TimestamptzOID},
 		{"custom_oid_9999", 9999},
 	}
 
@@ -118,7 +119,7 @@ func TestRelationCacheUnsupportedPKOID(t *testing.T) {
 				isPK     bool
 			}{
 				{"id", tc.oid, true},
-				{"value", OIDText, false},
+				{"value", pgtype.TextOID, false},
 			})
 			err := cache.Update(msg)
 			if err == nil {
@@ -138,11 +139,11 @@ func TestRelationCacheUUIDDataType(t *testing.T) {
 		name string
 		oid  uint32
 	}{
-		{"uuid", OIDUUID},
-		{"text", OIDText},
-		{"int8", OIDInt8},
-		{"int2", OIDInt2},
-		{"int4", OIDInt4},
+		{"uuid", pgtype.UUIDOID},
+		{"text", pgtype.TextOID},
+		{"int8", pgtype.Int8OID},
+		{"int2", pgtype.Int2OID},
+		{"int4", pgtype.Int4OID},
 	}
 
 	for _, tc := range allowedCases {
@@ -156,7 +157,7 @@ func TestRelationCacheUUIDDataType(t *testing.T) {
 				isPK     bool
 			}{
 				{"id", tc.oid, true},
-				{"data", OIDText, false},
+				{"data", pgtype.TextOID, false},
 			})
 			if err := cache.Update(msg); err != nil {
 				t.Errorf("OID %d (%s): unexpected error: %v", tc.oid, tc.name, err)
@@ -177,8 +178,8 @@ func TestRelationCacheOverwrite(t *testing.T) {
 		dataType uint32
 		isPK     bool
 	}{
-		{"id", OIDInt4, true},
-		{"name", OIDText, false},
+		{"id", pgtype.Int4OID, true},
+		{"name", pgtype.TextOID, false},
 	})
 	if err := cache.Update(msg1); err != nil {
 		t.Fatalf("first update: %v", err)
@@ -193,9 +194,9 @@ func TestRelationCacheOverwrite(t *testing.T) {
 		dataType uint32
 		isPK     bool
 	}{
-		{"id", OIDInt4, true},
-		{"name", OIDText, false},
-		{"price", OIDNumeric, false},
+		{"id", pgtype.Int4OID, true},
+		{"name", pgtype.TextOID, false},
+		{"price", pgtype.NumericOID, false},
 	})
 	if err := cache.Update(msg2); err != nil {
 		t.Fatalf("second update: %v", err)
@@ -222,8 +223,8 @@ func TestRelationCacheNoPKRejected(t *testing.T) {
 		dataType uint32
 		isPK     bool
 	}{
-		{"message", OIDText, false},
-		{"created_at", OIDTimestampTZ, false},
+		{"message", pgtype.TextOID, false},
+		{"created_at", pgtype.TimestamptzOID, false},
 	})
 
 	err := cache.Update(msg)
@@ -259,13 +260,13 @@ func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
 	}
 	cache := newRelationCache(nil)
 	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
-		{"id", OIDInt4, true}, {"title", OIDText, false}, {"secret", OIDText, false},
+		{"id", pgtype.Int4OID, true}, {"title", pgtype.TextOID, false}, {"secret", pgtype.TextOID, false},
 	})); err != nil {
 		t.Fatal(err)
 	}
 	// REPLICA IDENTITY FULL flags every column as key; title is gone.
 	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
-		{"id", OIDInt4, true}, {"secret", OIDText, true},
+		{"id", pgtype.Int4OID, true}, {"secret", pgtype.TextOID, true},
 	})); err == nil {
 		t.Fatal("the new layout was accepted; want it rejected")
 	}

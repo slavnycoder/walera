@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 )
 
@@ -317,8 +318,8 @@ func TestReplyRequestedACKTimingInRun(t *testing.T) {
 func TestRunResetsTxBufferOnErrorReturn(t *testing.T) {
 
 	relWAL := encodeRelationMsg(42, "public", "events", []testColumn{
-		{flags: 0x01, name: "id", dataType: OIDInt4},
-		{flags: 0x00, name: "payload", dataType: OIDText},
+		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
+		{flags: 0x00, name: "payload", dataType: pgtype.TextOID},
 	})
 	insWAL := encodeInsertMsg(42, []string{"1", "hello"})
 
@@ -394,8 +395,8 @@ func TestProcessWALMessageAllTypes(t *testing.T) {
 	relCache := newRelationCache(nil)
 
 	relWAL := encodeRelationMsg(11, "public", "items", []testColumn{
-		{flags: 0x01, name: "id", dataType: OIDInt4},
-		{flags: 0x00, name: "name", dataType: OIDText},
+		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
+		{flags: 0x00, name: "name", dataType: pgtype.TextOID},
 	})
 	if err := r.processWALMessage(ctx, relWAL, txBld, relCache); err != nil {
 		t.Fatalf("processWALMessage(Relation): %v", err)
@@ -440,8 +441,8 @@ func TestProcessWALMessageRelationError(t *testing.T) {
 	relCache := newRelationCache(nil)
 
 	relWAL := encodeRelationMsg(77, "public", "bad_table", []testColumn{
-		{flags: 0x01, name: "a", dataType: OIDInt4},
-		{flags: 0x01, name: "b", dataType: OIDInt4},
+		{flags: 0x01, name: "a", dataType: pgtype.Int4OID},
+		{flags: 0x01, name: "b", dataType: pgtype.Int4OID},
 	})
 	err := r.processWALMessage(ctx, relWAL, txBld, relCache)
 	if err != nil {
@@ -501,8 +502,8 @@ func TestProcessWALMessageUpdateAndDelete(t *testing.T) {
 	relCache := newRelationCache(nil)
 
 	relWAL := encodeRelationMsg(22, "public", "products", []testColumn{
-		{flags: 0x01, name: "id", dataType: OIDInt4},
-		{flags: 0x00, name: "price", dataType: OIDText},
+		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
+		{flags: 0x00, name: "price", dataType: pgtype.TextOID},
 	})
 	_ = r.processWALMessage(ctx, relWAL, txBld, relCache)
 
@@ -753,7 +754,7 @@ func TestProcessWALMessageCommitCtxCancelled(t *testing.T) {
 	_ = r.processWALMessage(ctx, encodeBeginMsg(99, 9000), txBld, relCache)
 
 	relWAL := encodeRelationMsg(33, "public", "z", []testColumn{
-		{flags: 0x01, name: "id", dataType: OIDInt4},
+		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
 	})
 	_ = r.processWALMessage(ctx, relWAL, txBld, relCache)
 
@@ -772,7 +773,7 @@ func TestProcessWALMessageCommitCtxCancelled(t *testing.T) {
 func TestRunLoopProcessWALError(t *testing.T) {
 
 	relWAL := encodeRelationMsg(55, "public", "things", []testColumn{
-		{flags: 0x01, name: "id", dataType: OIDInt4},
+		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
 	})
 	msgs := []pgproto3.BackendMessage{
 		buildXLogData(relWAL),

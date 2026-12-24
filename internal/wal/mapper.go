@@ -14,55 +14,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const (
-	OIDInt2        uint32 = 21
-	OIDInt4        uint32 = 23
-	OIDInt8        uint32 = 20
-	OIDFloat4      uint32 = 700
-	OIDFloat8      uint32 = 701
-	OIDBool        uint32 = 16
-	OIDText        uint32 = 25
-	OIDVarchar     uint32 = 1043
-	OIDBpchar      uint32 = 1042
-	OIDUUID        uint32 = 2950
-	OIDTimestamp   uint32 = 1114
-	OIDTimestampTZ uint32 = 1184
-	OIDDate        uint32 = 1082
-	OIDTime        uint32 = 1083
-	OIDTimeTZ      uint32 = 1266
-	OIDInterval    uint32 = 1186
-	OIDJSONB       uint32 = 3802
-	OIDJSON        uint32 = 114
-	OIDBytea       uint32 = 17
-	OIDNumeric     uint32 = 1700
-	OIDInet        uint32 = 869
-	OIDCidr        uint32 = 650
-
-	OIDInt2Array    uint32 = 1005
-	OIDInt4Array    uint32 = 1007
-	OIDInt8Array    uint32 = 1016
-	OIDTextArray    uint32 = 1009
-	OIDVarcharArray uint32 = 1015
-	OIDBpcharArray  uint32 = 1014
-	OIDFloat4Array  uint32 = 1021
-	OIDFloat8Array  uint32 = 1022
-	OIDBoolArray    uint32 = 1000
-	OIDUUIDArray    uint32 = 2951
-	OIDNumericArray uint32 = 1231
-)
-
 var arrayElementOID = map[uint32]uint32{
-	OIDInt2Array:    OIDInt2,
-	OIDInt4Array:    OIDInt4,
-	OIDInt8Array:    OIDInt8,
-	OIDTextArray:    OIDText,
-	OIDVarcharArray: OIDVarchar,
-	OIDBpcharArray:  OIDBpchar,
-	OIDFloat4Array:  OIDFloat4,
-	OIDFloat8Array:  OIDFloat8,
-	OIDBoolArray:    OIDBool,
-	OIDUUIDArray:    OIDUUID,
-	OIDNumericArray: OIDNumeric,
+	pgtype.Int2ArrayOID:    pgtype.Int2OID,
+	pgtype.Int4ArrayOID:    pgtype.Int4OID,
+	pgtype.Int8ArrayOID:    pgtype.Int8OID,
+	pgtype.TextArrayOID:    pgtype.TextOID,
+	pgtype.VarcharArrayOID: pgtype.VarcharOID,
+	pgtype.BPCharArrayOID:  pgtype.BPCharOID,
+	pgtype.Float4ArrayOID:  pgtype.Float4OID,
+	pgtype.Float8ArrayOID:  pgtype.Float8OID,
+	pgtype.BoolArrayOID:    pgtype.BoolOID,
+	pgtype.UUIDArrayOID:    pgtype.UUIDOID,
+	pgtype.NumericArrayOID: pgtype.NumericOID,
 }
 
 // sessionSettings make pgoutput print values the way mapValue reads them, whatever
@@ -87,19 +50,19 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 
 	s := string(raw)
 
+	if elemOID, ok := arrayElementOID[oid]; ok {
+		return parseArray(s, elemOID)
+	}
+
 	switch oid {
-	case OIDInt2, OIDInt4:
+	case pgtype.Int2OID, pgtype.Int4OID:
 		n, err := strconv.Atoi(s)
 		if err != nil {
 			return nil, fmt.Errorf("wal: OID %d: not an integer", oid)
 		}
 		return n, nil
 
-	case OIDInt8:
-
-		return s, nil
-
-	case OIDFloat4, OIDFloat8:
+	case pgtype.Float4OID, pgtype.Float8OID:
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil {
 			return nil, fmt.Errorf("wal: OID %d: not a float", oid)
@@ -110,7 +73,7 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 		}
 		return f, nil
 
-	case OIDBool:
+	case pgtype.BoolOID:
 		switch s {
 		case "t", "true":
 			return true, nil
@@ -120,39 +83,19 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 			return nil, errors.New("wal: OID 16 (bool): unexpected value")
 		}
 
-	case OIDText, OIDVarchar, OIDBpchar:
-		return s, nil
-
-	case OIDUUID:
-		return s, nil
-
-	case OIDNumeric:
-
-		return s, nil
-
-	case OIDTimestamp:
+	case pgtype.TimestampOID:
 		return parseTimestamp(time.DateTime, s)
 
-	case OIDTimestampTZ:
+	case pgtype.TimestamptzOID:
 		return parseTimestamp(time.DateTime+"Z07", s)
 
-	case OIDDate:
-
-		return s, nil
-
-	case OIDTime, OIDTimeTZ:
-
-		return s, nil
-
-	case OIDJSONB, OIDJSON:
+	case pgtype.JSONBOID, pgtype.JSONOID:
 		if !json.Valid(raw) {
 			return nil, fmt.Errorf("wal: OID %d (json/jsonb): invalid JSON", oid)
 		}
-
 		return json.RawMessage(raw), nil
 
-	case OIDBytea:
-
+	case pgtype.ByteaOID:
 		const maxByteaSize = 64 * 1024 * 1024
 		if !strings.HasPrefix(s, `\x`) {
 			return nil, errors.New("wal: OID 17 (bytea): expected \\x prefix")
@@ -167,17 +110,7 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 		}
 		return base64.StdEncoding.EncodeToString(decoded), nil
 
-	case OIDInet, OIDCidr:
-		return s, nil
-
-	case OIDInt2Array, OIDInt4Array, OIDInt8Array, OIDTextArray, OIDVarcharArray,
-		OIDBpcharArray, OIDFloat4Array, OIDFloat8Array, OIDBoolArray, OIDUUIDArray,
-		OIDNumericArray:
-		elemOID := arrayElementOID[oid]
-		return parseArray(s, elemOID)
-
-	default:
-
+	default: // also int8 and numeric: as JSON numbers they would lose digits
 		return s, nil
 	}
 }
