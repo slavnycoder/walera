@@ -51,18 +51,19 @@ func removeLeftovers(ctx context.Context) error {
 	return err
 }
 
-// state is how the container ended, or "" while it runs.
-func (c *container) state(ctx context.Context) string {
+// state is how the container ended, or "" while it runs. An error, also after
+// Ctrl-C, says nothing about the container.
+func (c *container) state(ctx context.Context) (string, error) {
 	out, err := docker(ctx, "inspect", "-f", "{{.State.Running}} {{.State.OOMKilled}} {{.State.ExitCode}}", c.id)
 	switch f := strings.Fields(out); {
 	case err != nil:
-		return err.Error()
+		return "", err
 	case f[0] == "true":
-		return ""
+		return "", nil
 	case f[1] == "true":
-		return "out of memory"
+		return "out of memory", nil
 	default:
-		return "exited with " + f[2]
+		return "exited with " + f[2], nil
 	}
 }
 

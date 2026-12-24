@@ -154,7 +154,7 @@ func startWalera(ctx context.Context, opt options) (*container, error) {
 				return c, nil
 			}
 		}
-		if state := c.state(ctx); state != "" {
+		if state, err := c.state(ctx); err != nil || state != "" {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -246,7 +246,12 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	lag := make(chan []int64, 1)
 	go func() { lag <- watchLag(lagCtx) }()
 
-	for end := time.Now().Add(p.window); time.Now().Before(end) && walera.state(ctx) == ""; {
+	for end := time.Now().Add(p.window); time.Now().Before(end); {
+		if died, err := walera.state(ctx); err != nil {
+			return res, err
+		} else if died != "" {
+			break
+		}
 		time.Sleep(time.Second)
 		res.PeakMB = max(res.PeakMB, walera.peakMB()) // gone together with a dead container
 	}
@@ -266,7 +271,12 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	}
 	res.LateMs = ms(late)
 
-	for end := time.Now().Add(p.drain); time.Now().Before(end) && walera.state(ctx) == ""; time.Sleep(100 * time.Millisecond) {
+	for end := time.Now().Add(p.drain); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if died, err := walera.state(ctx); err != nil {
+			return res, err
+		} else if died != "" {
+			break
+		}
 		if missing, err := undelivered(ctx, p.streams); err != nil {
 			return res, err
 		} else if missing == 0 {
@@ -285,7 +295,9 @@ func finish(ctx context.Context, res result, p plan, cl *clients, walera *contai
 	if missing > 0 {
 		res.Problems["streams without all their transactions"] = missing
 	}
-	res.Died = walera.state(ctx)
+	if res.Died, err = walera.state(ctx); err != nil {
+		return res, err
+	}
 	if d := after.at.Sub(before.at).Seconds(); d > 0 && res.Died == "" {
 		cores := func(a, b time.Duration) float64 { return round((b - a).Seconds() / d) }
 		res.WaleraCPU = cores(before.walera, after.walera)
