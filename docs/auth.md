@@ -67,6 +67,8 @@ the token, put that into `user_id`: `"7:acme"`. For Walera it is an opaque strin
 appears in the logs, so keep secrets out of it, and `WALERA_MAX_STREAMS_PER_USER` counts
 the streams of each different value.
 
+Keep the address out of any middleware that demands a login: a refresh has none.
+
 A client that sends neither a bearer token nor a forwarded cookie or header
 gets `401` from Walera without a backend call.
 
@@ -95,13 +97,13 @@ gets `401` from Walera without a backend call.
 | `user_id` | Required, a non-empty string, on a refresh too. Walera [sends it back](#request) on every refresh. |
 | `tables` | Table name (no schema), or its [alias](#table-aliases) if it has one → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. Users with exactly the same tables and columns share the work of filtering and encoding, so give users of one role identical lists. |
 | `ttl_seconds` | Optional refresh interval for this stream, at most 3600: Walera takes a larger number as one hour, so that a mistake here cannot switch the re-checks off. Read from the handshake only. |
-| `expires_at` | Optional end of this stream: a whole number of Unix seconds, like `exp` in a JWT. At that time the stream ends with `auth_revoked`, and the client opens a new one with its current credentials. Without the field, or with `null` or `0`, there is no limit, so make sure that a missing `exp` does not end up here. Read from the handshake only. |
+| `expires_at` | Optional end of this stream: a whole number of Unix seconds, like `exp` in a JWT. At that time, or at once if it has passed, the stream ends with `auth_revoked`, and the client opens a new one with its current credentials. Without the field, or with `null` or `0`, there is no limit, so make sure that a missing `exp` does not end up here. Read from the handshake only. |
 | `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |
 
 A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts
-as unavailable. So does an `expires_at` that is a fraction, a text or more than a year
-ahead, such as milliseconds by mistake; on a refresh as well, although its value is not
-used there.
+as unavailable. So does an `expires_at` that is a fraction, a text, or more than a year
+from now in either direction, such as milliseconds or a duration (`3600`) by mistake; on
+a refresh as well, although its value is not used there.
 
 ## Table aliases
 
@@ -211,7 +213,8 @@ openssl rand -hex 32   # the value of WALERA_AUTH_SECRET
 
 - It is at least 32 visible ASCII characters without spaces. Walera reads it only from
   the environment, not from the configuration file, and does not start without it.
-- Compare it in constant time (`hmac.compare_digest` in Python).
+- Compare it in constant time (`hmac.compare_digest` in Python), and do not let the
+  backend start with an empty one: a request without the header would then pass.
 - All instances of Walera get the same one.
 - To replace it without an interruption, let the backend accept both the old and the new
   one, restart Walera with the new one, then drop the old.
@@ -221,19 +224,20 @@ openssl rand -hex 32   # the value of WALERA_AUTH_SECRET
 Walera needs the client's credentials once, to open a stream. Give it what your API
 takes: a short-lived access token or the session cookie, never a refresh token.
 
-An open stream does not depend on them any more. It goes on after the token has expired
-and after the user has logged out, as long as the refreshes confirm the user. A stream
-opened with a stolen token does too. Therefore:
+An open stream outlives them, also one opened with a stolen token. Therefore:
 
-- **Close the stream on logout.** The page does it, with `close()` in
-  [`@walera/client`](../clients/js/client/README.md#states): Walera does not learn of a
-  logout.
+- **Close the streams on logout, in every open tab.** Walera does not learn of a logout.
+  `close()` in [`@walera/client`](../clients/js/client/README.md#states) covers only its
+  own page; a `BroadcastChannel` can tell the other tabs. Streams on other devices go on
+  until `expires_at`.
 - **Send `expires_at`**, for example 12 hours from now, so that no stream goes on for
   ever. The time in the token's `exp` ties the stream to the token, but every new stream
   costs a snapshot: with tokens of 15 minutes, four an hour for each open page.
-- **For "log out everywhere"** put a version number into `user_id`, `"7:3"`, and raise
-  the user's number at such a logout. Answer `401` to a refresh with an old one, and the
-  open streams end.
+- **For "log out everywhere"** give each user a version number and write it into every
+  token or session you issue. Answer with the number from the token, `"7:3"`, not with the
+  one in the user's record. Such a logout raises the number in the record; from then on
+  answer `401` to an older one, on a refresh and also when a stream opens. Otherwise a
+  stolen token that has not expired opens a new stream.
 
 ## Forwarding cookies and headers
 
@@ -254,7 +258,6 @@ WALERA_AUTH_FORWARD_HEADERS=X-Tenant
   `Authorization`, `Host`, `Content-Length`, `Content-Type`, `Accept`,
   `Connection`, `Transfer-Encoding`, `Cookie`, `X-Request-Id`, `Origin`,
   `X-Walera-Secret`.
-- They are sent only when a stream opens, [not on a refresh](#request).
 
 ## Plain HTTP
 
@@ -265,9 +268,9 @@ development, such as the quick start.
 ## Credential handling
 
 The secret, tokens, cookies, forwarded header values and `initial_data` are never
-logged. Once a stream is open, Walera no longer holds the credentials it was opened
-with. Their bytes can stay in the memory of the process
-[for some time](architecture.md#security-decisions).
+logged. After the opening Walera neither uses nor stores the client's credentials, but a
+dump of its memory can still show those of connected clients
+([why](architecture.md#security-decisions)), so give it short-lived ones.
 
 ## Table streams
 
@@ -340,9 +343,6 @@ the tables and columns that user may read.
 
 ## Upgrading from 5.x
 
-Walera 5.x sent the client's credentials on every refresh and so kept them for as long
-as the stream was open. 6.0 calls another address and names the user instead:
-
 | | 5.x | 6.0 |
 | --- | --- | --- |
 | Address | `/auth/sessions` | `/auth/permissions` |
@@ -357,12 +357,16 @@ The answer only gains `expires_at`, but its `user_id` must now be
 [enough to decide the permissions](#request). Walera also needs PostgreSQL 15 or newer.
 
 1. Generate [the secret](#the-secret). Add `/auth/permissions` to the backend and keep
-   `/auth/sessions` as it is. Where the old address has rules of its own, in your proxy or
-   framework, the new one needs them too. Let your pages close their streams on logout.
+   `/auth/sessions` as it is. Exceptions made for the old address, from CSRF checks or the
+   redirect to HTTPS for example, are needed for the new one too. A rule that demands a
+   login must not cover it: a refresh has no credentials, so streams would open and then
+   end at their first refresh. Let your pages close their streams
+   [on logout](#which-credentials-to-give).
 2. Update Walera to 6.0 and set `WALERA_AUTH_SECRET` in the same step: 5.x does not know
    the variable and does not start with it. Instances of both versions can run side by
    side.
-3. Remove `/auth/sessions` once no 5.x is left and you do not want to go back.
+3. Remove `/auth/sessions` once no 5.x is left and you do not want to go back. Going back
+   also means removing `WALERA_AUTH_SECRET`.
 
 Do not update Walera first. Your backend would answer `404` to the new address, and on
 `404` `@walera/client` stops and clears the screen instead of trying again.

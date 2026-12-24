@@ -256,8 +256,8 @@ Walera never decides access itself. On every subscription it calls
 `POST <WALERA_AUTH_URL>/auth/permissions` with the client's credentials and the
 channel (`items:1`). Your backend answers with the user ID and, per table, the
 columns that user may see. Every `WALERA_AUTH_TTL` while the stream is open Walera
-asks again, now with the user ID: it does not keep the credentials. Anything else — a
-denial, an error, a timeout — closes or refuses the stream.
+asks again, now with the user ID instead of the credentials. If the backend refuses,
+fails or does not answer, the stream does not open, or ends.
 
 A stream therefore goes on after a logout or the end of the token, unless your page
 closes it or your backend [sets a limit](docs/auth.md#which-credentials-to-give).

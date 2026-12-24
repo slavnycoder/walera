@@ -461,7 +461,8 @@ func TestReadCredentials_ScrubsRequest(t *testing.T) {
 	}
 }
 
-// A dump of the process must not give away everybody who is connected.
+// Proves only that the header strings are released: net/http still has the raw
+// request in the connection's buffers (docs/architecture.md, "Security decisions").
 func TestHandshake_OpenStreamKeepsNoCredentials(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil)

@@ -148,12 +148,12 @@ forces exit if anything hangs, and so does a second signal.
 - **Fail closed.** No credentials, no grant, an unreachable or confused
   auth backend, an unknown table: the stream is refused or ended. There is
   no cached or default grant and no circuit breaker that opens access.
-- **Credentials do not linger.** They are needed to open a stream and never again.
+- **Credentials are used once.** After the opening Walera neither uses nor stores them:
   `Authorization`, `Cookie` and forwarded headers are removed from the request, which
-  lives as long as the stream, and the last reference to them goes when the stream is
-  open. Two limits: the bytes stay in the memory of the process until it is reused, and
-  on an HTTP/2 connection, usually the one from your proxy, the header compression table
-  keeps recent headers while the connection lives.
+  lives as long as the stream. A dump of its memory can still show those of connected
+  clients, because Go's HTTP server holds on to them while the connection lives: over
+  HTTP/1.1 the raw request stays in the read buffer, and over HTTP/2, usually from your
+  proxy, recent headers stay in the compression table. So give Walera short-lived ones.
 - **Nothing sent to a stranger.** Redirects from the auth backend are not followed, so
   neither credentials nor the secret travel to another host. Plain `http://` to the
   backend needs an explicit opt-in.

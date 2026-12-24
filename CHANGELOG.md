@@ -22,8 +22,8 @@ Moving from 5.x takes a change in your auth backend first:
 - **Breaking:** `WALERA_AUTH_SECRET` is required. Walera sends it with every request to the
   auth backend as `X-Walera-Secret`, which therefore cannot be in
   `WALERA_AUTH_FORWARD_HEADERS` ([docs/auth.md](docs/auth.md#the-secret)).
-- **Breaking:** Walera no longer keeps the client's credentials while a stream is open. A
-  re-check sends `user_id` instead of `Authorization`, cookies and forwarded headers. The
+- **Breaking:** Walera uses the client's credentials only to open a stream. A re-check
+  sends `user_id` instead of `Authorization`, cookies and forwarded headers. The
   field `snapshot` is gone: a request without `user_id` opens a stream
   ([docs/auth.md](docs/auth.md#request)).
 - **Breaking:** an expired token or a logout no longer ends an open stream. Close it on the

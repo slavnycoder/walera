@@ -181,8 +181,9 @@ needs to reach it, so keep it out of your public proxy if you can.
 
 - Walera sends the browser's cookie once, when a stream opens. Then it asks every minute
   (`WALERA_AUTH_TTL`) by `user_id`, so a user with `is_active = False` loses the stream,
-  but one who has logged out does not: call `close()` on the page at logout. `expires_at`
-  ends every stream after 12 hours at the latest ([why](auth.md#which-credentials-to-give)).
+  but one who has logged out does not: at logout call `close()` in every open tab.
+  `expires_at` ends every stream after 12 hours at the latest, on other devices too
+  ([more](auth.md#which-credentials-to-give)).
 - With JWT instead of sessions check the token where the view reads `request.user`; the
   rest stays the same.
 - The rows are read by the same `COLUMNS` that go into the grant. Walera filters
@@ -214,6 +215,8 @@ Django gets the same secret, so that nobody else can ask the view about a user:
 import os
 
 WALERA_AUTH_SECRET = os.environ["WALERA_AUTH_SECRET"]
+if not WALERA_AUTH_SECRET:  # a request without the header would pass
+    raise ValueError("WALERA_AUTH_SECRET is empty")
 ```
 
 The role `walera` needs only `REPLICATION`, and the server, before PostgreSQL 19,
@@ -415,6 +418,9 @@ DROP FUNCTION touch_order;
   That is harmless now and then, for example when the admin saves a list with
   `list_editable`. In a loop over many orders give each its own `atomic()`.
 - **`TRUNCATE` is not streamed**, and a row-level trigger does not see it either.
+- **`LoginRequiredMiddleware`** sends a refresh, which has no session, to the login page:
+  streams open and end with `auth_unavailable` after their first refresh. Put
+  `@login_not_required` from `django.contrib.auth.decorators` on `permissions`.
 - **[django-modern-rest](https://github.com/wemake-services/django-modern-rest)**
   answers a `POST` with `201` unless told otherwise, and Walera accepts only `200`.
   Its `DjangoSessionSyncAuth` demands a CSRF token, which Walera does not have, and a
