@@ -32,8 +32,7 @@ func TestAliases_Validate(t *testing.T) {
 		"setting below":   {Aliases{"auth_ttl": "60s"}, "above [aliases]"},
 		"used by another": {Aliases{"public.a": "x", "public.b": "x"}, `"public.a" and "public.b" have the same alias`},
 	} {
-		cfg := Defaults()
-		cfg.Aliases = tc.aliases
+		cfg := Config{PublicationName: "walera_pub", Aliases: tc.aliases}
 		err := cfg.Validate()
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: err = %v; want %q", name, err, tc.want)

@@ -22,6 +22,8 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
   `HandleDelete error; …` are one now: `change skipped`. Its `error` names the operation and
   the table, or the table's OID if Walera skips that table.
 - `WALERA_PUBLICATION` may be `walera`: PostgreSQL never confuses it with a slot name.
+- The startup logs about free replication slots no longer have `slot_headroom_min`: it was
+  always 2.
 
 ### Removed
 

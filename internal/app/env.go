@@ -71,7 +71,6 @@ func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 		File:     used,
 		LogLevel: zerolog.InfoLevel,
 		Addr:     ":8080",
-		WAL:      wal.Defaults(),
 		Router:   router.Defaults(),
 		Auth:     auth.Defaults(),
 		SSE:      sse.Defaults(),
@@ -86,7 +85,7 @@ func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 	cfg.Addr = cmp.Or(env["WALERA_ADDR"], cfg.Addr)
 	// Unquoted identifiers: PostgreSQL folds them to lower case, so fold here
 	// too or catalog lookups by the configured name miss what CREATE made.
-	cfg.WAL.PublicationName = strings.ToLower(cmp.Or(env["WALERA_PUBLICATION"], cfg.WAL.PublicationName))
+	cfg.WAL.PublicationName = strings.ToLower(cmp.Or(env["WALERA_PUBLICATION"], "walera_pub"))
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
 	cfg.WAL.Aliases = file.Aliases
 	cfg.SSE.Aliases = file.Aliases

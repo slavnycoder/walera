@@ -276,7 +276,6 @@ func publicationTables(ctx context.Context, conn bootstrapDB, publication string
 }
 
 func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots int, logger zerolog.Logger) {
-	const headroomMin = 2
 	var usedSlots int
 	if err := conn.QueryRow(ctx,
 		"SELECT count(*) FROM pg_replication_slots",
@@ -285,18 +284,16 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots int, logg
 		return
 	}
 	freeSlots := maxSlots - usedSlots
-	if freeSlots < headroomMin {
+	if freeSlots < 2 {
 		logger.Warn().
 			Int("max_replication_slots", maxSlots).
 			Int("used_slots", usedSlots).
 			Int("free_slots", freeSlots).
-			Int("slot_headroom_min", headroomMin).
 			Msg("WARNING: low replication slot headroom — risk of slot exhaustion")
 		return
 	}
 	logger.Info().
 		Int("free_slots", freeSlots).
-		Int("slot_headroom_min", headroomMin).
 		Msg("slot headroom check passed")
 }
 

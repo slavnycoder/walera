@@ -369,8 +369,8 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 	if err := prepareDatabase(ctx, cfg, zerolog.New(&log), &fakeBootstrapDB{rowResults: answers, published: []string{"public.tags"}}); err != nil {
 		t.Fatalf("prepareDatabase ok: %v", err)
 	}
-	if !strings.Contains(log.String(), `"free_slots":1,"slot_headroom_min":2`) {
-		t.Errorf("log = %s; want 1 of 2 slots free, at least 2 wanted", &log)
+	if !strings.Contains(log.String(), `"free_slots":1,"message":"WARNING: low`) {
+		t.Errorf("log = %s; want a warning about 1 of 2 slots free", &log)
 	}
 
 	cfg.Aliases = wal.Aliases{"public.shop_order": "orders"}

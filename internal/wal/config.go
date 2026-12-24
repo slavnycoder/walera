@@ -34,11 +34,6 @@ type Config struct {
 	Aliases Aliases
 }
 
-// Defaults are Walera's WAL settings; the DSNs come from WALERA_DATABASE_URL.
-func Defaults() Config {
-	return Config{PublicationName: "walera_pub"}
-}
-
 // newSlotName differs on every call: instances may share a hostname, and after
 // a lost connection PostgreSQL may keep the old slot for a while.
 func newSlotName(hostname string) string {

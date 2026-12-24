@@ -159,7 +159,7 @@ func TestValidate_Rejects(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := wal.Defaults()
+			cfg := wal.Config{PublicationName: "walera_pub"}
 			tc.mutate(&cfg)
 			err := cfg.Validate()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -171,9 +171,7 @@ func TestValidate_Rejects(t *testing.T) {
 
 func TestValidate_Accepts(t *testing.T) {
 	for _, name := range []string{"walera_pub", "walera", "_x", "A1"} {
-		cfg := wal.Defaults()
-		cfg.PublicationName = name
-		cfg.Tables = []string{"public.orders", "app.users"}
+		cfg := wal.Config{PublicationName: name, Tables: []string{"public.orders", "app.users"}}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Validate(%q): %v", name, err)
 		}
