@@ -11,6 +11,17 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
 
 ## [Unreleased]
 
+### Changed
+
+- The log messages `HandleInsert error; change skipped`, `HandleUpdate error; …` and
+  `HandleDelete error; …` are one now: `change skipped`. Its `error` names the operation and
+  the table.
+
+### Fixed
+
+- A `bytea` value over 64 MiB no longer closes the streams that must not see its column.
+  The ones that would have got it are closed with `tx_too_large`, not `replication_gap`.
+
 ## [0.2.1] - 2026-12-24
 
 ### Security

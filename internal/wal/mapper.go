@@ -98,13 +98,9 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 		return json.RawMessage(raw), nil
 
 	case pgtype.ByteaOID:
-		const maxByteaSize = 64 * 1024 * 1024
-		if !strings.HasPrefix(s, `\x`) {
+		hexStr, ok := strings.CutPrefix(s, `\x`)
+		if !ok {
 			return nil, errors.New("wal: OID 17 (bytea): expected \\x prefix")
-		}
-		hexStr := s[2:]
-		if len(hexStr)/2 > maxByteaSize {
-			return nil, fmt.Errorf("wal: OID 17 (bytea): payload exceeds 64 MiB limit")
 		}
 		decoded, err := hex.DecodeString(hexStr)
 		if err != nil {
