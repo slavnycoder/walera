@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/rs/zerolog"
 
@@ -43,6 +45,10 @@ func validateHTTP(c *AppConfig) error {
 		o, ok := sse.CanonicalOrigin(raw)
 		if !ok {
 			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_CORS_ORIGINS entry %d", i+1), "is not a valid URL with scheme and host", "e.g. https://app.example"))
+			continue
+		}
+		if strings.ContainsFunc(o, func(r rune) bool { return r == '*' || r > unicode.MaxASCII }) {
+			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_CORS_ORIGINS entry %d", i+1), "can never match: there are no wildcards, and browsers send international names in punycode", "list each origin, e.g. https://app.example"))
 			continue
 		}
 		canon = append(canon, o)

@@ -21,6 +21,7 @@ func TestPreflight(t *testing.T) {
 		{"listed", "users/42", testOrigin, true},
 		{"all_rows", "users/all", testOrigin, true},
 		{"other_case_and_path", "users/42", "HTTPS://App.Example/Some/Path", true},
+		{"default_port", "users/42", testOrigin + ":443", true},
 		{"none", "users/42", "", false},
 		{"not_listed", "users/42", "https://evil.example", false},
 		{"other_port", "users/42", testOrigin + ":8080", false},

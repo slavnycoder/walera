@@ -8,14 +8,22 @@ import (
 	"time"
 )
 
-// CanonicalOrigin returns scheme://host in lower case, the form origins are
-// compared in.
+// CanonicalOrigin returns scheme://host in lower case and without the default
+// port, the form origins are compared in.
 func CanonicalOrigin(s string) (string, bool) {
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", false
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	// Browsers leave out the default port.
+	switch scheme {
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return scheme + "://" + host, true
 }
 
 // setCommonHeaders sets what every response the handler writes has, and the time

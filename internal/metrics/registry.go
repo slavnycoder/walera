@@ -63,6 +63,10 @@ func New() *Registry {
 	} {
 		r.subscriberDisconnects.WithLabelValues(reason).Add(0)
 	}
+	for _, kind := range []string{"exact", "wildcard"} {
+		r.subscribersActive.WithLabelValues(kind)
+		r.eventsSentTotal.WithLabelValues(kind)
+	}
 
 	return r
 }

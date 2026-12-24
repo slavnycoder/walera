@@ -185,7 +185,7 @@ Walera reads environment variables and, if there is one, a TOML
 | `WALERA_ADDR` | no | `:8080` | Listen address for SSE, health and metrics. |
 | `WALERA_PUBLICATION` | no | `walera_pub` | Name of the publication to stream. An unquoted identifier (`[A-Za-z_][A-Za-z0-9_]{0,62}`), not `walera` (the slot name prefix). Folded to lower case, as PostgreSQL does: `MyPub` means `mypub`. |
 | `WALERA_TABLES` | no | empty | Comma-separated `schema.table` list, folded to lower case like `WALERA_PUBLICATION`. Used to create the publication when it does not exist; compared against it (warning only) when it does. |
-| `WALERA_CORS_ORIGINS` | no | empty | Comma-separated origins allowed to read streams cross-origin, e.g. `https://app.example`. Empty means no CORS headers. |
+| `WALERA_CORS_ORIGINS` | no | empty | Comma-separated origins allowed to read streams cross-origin, e.g. `https://app.example`. Compared exactly; there are no wildcards. Empty means no CORS headers. |
 | `WALERA_AUTH_TTL` | no | `60s` | How often a live stream re-checks its permissions. Go duration, at least `1s`. |
 | `WALERA_AUTH_FORWARD_COOKIES` | no | empty | Comma-separated cookie names forwarded from the client to the auth backend when a stream opens. |
 | `WALERA_AUTH_FORWARD_HEADERS` | no | empty | Comma-separated header names forwarded from the client to the auth backend when a stream opens. |

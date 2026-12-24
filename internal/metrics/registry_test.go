@@ -35,6 +35,8 @@ func TestRegistry_Series(t *testing.T) {
 	var connected bool
 	r.ReportPGConnection(func() bool { return connected })
 	initial := []string{
+		`walera_events_sent_total{type="exact"} 0`,
+		`walera_events_sent_total{type="wildcard"} 0`,
 		"walera_pg_connection_status 0",
 		`walera_subscriber_disconnects_total{reason="auth_revoked"} 0`,
 		`walera_subscriber_disconnects_total{reason="auth_unavailable"} 0`,
@@ -45,6 +47,8 @@ func TestRegistry_Series(t *testing.T) {
 		`walera_subscriber_disconnects_total{reason="shutdown"} 0`,
 		`walera_subscriber_disconnects_total{reason="slow_consumer"} 0`,
 		`walera_subscriber_disconnects_total{reason="tx_too_large"} 0`,
+		`walera_subscribers_active{type="exact"} 0`,
+		`walera_subscribers_active{type="wildcard"} 0`,
 	}
 	if got := waleraSeries(t, r); !slices.Equal(got, initial) {
 		t.Errorf("a new registry has\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(initial, "\n"))

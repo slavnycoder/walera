@@ -3,6 +3,7 @@ package app
 import (
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -210,6 +211,41 @@ func TestLoadConfig_InvalidValuesNotEchoed(t *testing.T) {
 				t.Fatalf("err = %q; echoed the value", err)
 			}
 		})
+	}
+}
+
+func TestLoadConfig_CORSOriginsThatNeverMatch(t *testing.T) {
+	for origin, problem := range map[string]string{
+		"https://*.example.com": "no wildcards",
+		"https://пример.рф":     "punycode",
+		"*":                     "not a valid URL",
+	} {
+		_, err := LoadConfig(append(baseEnv(), "WALERA_CORS_ORIGINS=https://ok.example,"+origin), "")
+		if err == nil || !strings.Contains(err.Error(), "WALERA_CORS_ORIGINS entry 2") || !strings.Contains(err.Error(), problem) || strings.Contains(err.Error(), origin) {
+			t.Errorf("err = %v; want entry 2 refused with %q and without its value", err, problem)
+		}
+	}
+}
+
+func TestLoadConfig_CORSOriginsAsBrowsersSendThem(t *testing.T) {
+	for origin, want := range map[string]string{
+		"https://a.example:443":         "https://a.example",
+		"http://b.example:80":           "http://b.example",
+		"https://c.example:80":          "https://c.example:80",
+		"https://[::1]:443":             "https://[::1]",
+		"http://[::80]":                 "http://[::80]",
+		"http://localhost:8081":         "http://localhost:8081",
+		"capacitor://localhost":         "capacitor://localhost",
+		"tauri://localhost":             "tauri://localhost",
+		"app://-":                       "app://-",
+		"https://xn--e1afmkfd.xn--p1ai": "https://xn--e1afmkfd.xn--p1ai",
+	} {
+		cfg, err := LoadConfig(append(baseEnv(), "WALERA_CORS_ORIGINS="+origin), "")
+		if err != nil {
+			t.Errorf("%s: %v", origin, err)
+		} else if !slices.Equal(cfg.SSE.CORSOrigins, []string{want}) {
+			t.Errorf("%s became %v; want %s", origin, cfg.SSE.CORSOrigins, want)
+		}
 	}
 }
 
