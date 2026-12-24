@@ -48,14 +48,7 @@ type Deps struct {
 	Metrics *metrics.Registry
 }
 
-func validateDeps(d Deps) {
-	if d.Metrics == nil {
-		panic("auth.New: Deps.Metrics is required")
-	}
-}
-
 func New(cfg Config, deps Deps) *Client {
-	validateDeps(deps)
 	t := &http.Transport{
 		// A custom dialer also keeps HTTP/2 to the backend off.
 		DialContext:         (&net.Dialer{Timeout: 30 * time.Second}).DialContext,

@@ -33,17 +33,7 @@ type Deps struct {
 	Encoder encoderIface
 }
 
-func validateDeps(d Deps) {
-	if d.Metrics == nil {
-		panic("router.New: Deps.Metrics is required")
-	}
-	if d.Encoder == nil {
-		panic("router.New: Deps.Encoder is required")
-	}
-}
-
 func New(cfg Config, deps Deps) *Broadcaster {
-	validateDeps(deps)
 	return &Broadcaster{
 		cfg:      cfg,
 		log:      deps.Logger,

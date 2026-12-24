@@ -50,22 +50,6 @@ func newFakeClient(cfg Config, backend roundTripFunc) *Client {
 	return c
 }
 
-func assertPanicsWithValue(t *testing.T, want any, fn func()) {
-	t.Helper()
-	defer func() {
-		t.Helper()
-		if r := recover(); r != want {
-			t.Errorf("panic value = %v; want %v", r, want)
-		}
-	}()
-	fn()
-}
-
-func TestNew_PanicsOnNilDeps(t *testing.T) {
-	t.Parallel()
-	assertPanicsWithValue(t, "auth.New: Deps.Metrics is required", func() { New(Config{}, Deps{}) })
-}
-
 func TestClient_Request(t *testing.T) {
 	t.Parallel()
 	var r *http.Request

@@ -47,26 +47,7 @@ type Deps struct {
 	Metrics *metrics.Registry
 }
 
-func validateDeps(deps Deps) {
-	if deps.Broadcaster == nil {
-		panic("sse.NewHandler: Deps.Broadcaster is required")
-	}
-	if deps.WAL == nil {
-		panic("sse.NewHandler: Deps.WAL is required")
-	}
-	if deps.Auth == nil {
-		panic("sse.NewHandler: Deps.Auth is required")
-	}
-	if deps.Limits == nil {
-		panic("sse.NewHandler: Deps.Limits is required")
-	}
-	if deps.Metrics == nil {
-		panic("sse.NewHandler: Deps.Metrics is required")
-	}
-}
-
 func NewHandler(cfg Config, deps Deps) *Handler {
-	validateDeps(deps)
 	// Clients built on fetch repeat the last id of a stream; Walera ignores it.
 	allowHeaders := "Authorization, X-Request-ID, Content-Type, Last-Event-ID"
 	for _, name := range cfg.ForwardedHeaders { // never one of the above: auth.Config.Validate

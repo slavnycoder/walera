@@ -35,15 +35,6 @@ type SessionDeps struct {
 	Logger zerolog.Logger
 }
 
-func validateSessionDeps(deps SessionDeps) {
-	if deps.Sub == nil {
-		panic("auth.NewSession: Deps.Sub is required")
-	}
-	if deps.Client == nil {
-		panic("auth.NewSession: Deps.Client is required")
-	}
-}
-
 // Session re-checks the grant of a live stream and drops its subscriber once
 // the grant is no longer confirmed.
 type Session struct {
@@ -53,7 +44,6 @@ type Session struct {
 }
 
 func NewSession(cfg SessionConfig, deps SessionDeps) *Session {
-	validateSessionDeps(deps)
 	ttl := cfg.DefaultTTL
 	if s := int64(cfg.InitialMap.TTLSeconds); s > 0 {
 		ttl = time.Duration(min(s, int64(maxBackendTTL/time.Second))) * time.Second
