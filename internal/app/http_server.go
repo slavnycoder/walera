@@ -29,6 +29,8 @@ func newHTTPServer(cfg AppConfig, handler http.Handler) *http.Server {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		Protocols:         p,
+		// net/http's own answer to "OPTIONS *" bypasses Handler and waits for a body.
+		DisableGeneralOptionsHandler: true,
 		// A handler's write deadline only queues RST_STREAM, which cannot leave
 		// while the client is not reading TCP. This closes the connection.
 		HTTP2: &http.HTTP2Config{WriteByteTimeout: cfg.SSE.WriteTimeout},
@@ -42,8 +44,9 @@ func bounded(h http.Handler, writeTimeout time.Duration) http.Handler {
 		rc := http.NewResponseController(w)
 		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
 		// Nothing here takes a body, and over HTTP/1.1 net/http waits for an
-		// announced one before it sends the response.
-		if r.ContentLength != 0 {
+		// announced one before it sends the response. Over HTTP/2 it does not, and
+		// an unknown length (-1) is also what some proxies send for no body.
+		if r.ContentLength > 0 || r.ContentLength < 0 && r.ProtoMajor == 1 {
 			_ = rc.SetReadDeadline(time.Now())
 			w.WriteHeader(http.StatusBadRequest)
 			return

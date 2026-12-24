@@ -141,13 +141,14 @@ func TestHTTPServer_RefusesBody(t *testing.T) {
 	health.Routes(mux, func() bool { return true }, metrics.New(), nil)
 	addr := serve(t, newHTTPServer(AppConfig{SSE: sse.Defaults()}, mux))
 	for _, tc := range []struct {
-		header string
-		want   int
+		request, header string
+		want            int
 	}{
-		{"", http.StatusOK},
-		{"Content-Length: 0\r\n", http.StatusOK},
-		{"Content-Length: 1\r\n", http.StatusBadRequest},
-		{"Transfer-Encoding: chunked\r\n", http.StatusBadRequest},
+		{"GET /healthz", "", http.StatusOK},
+		{"GET /healthz", "Content-Length: 0\r\n", http.StatusOK},
+		{"GET /healthz", "Content-Length: 1\r\n", http.StatusBadRequest},
+		{"GET /healthz", "Transfer-Encoding: chunked\r\n", http.StatusBadRequest},
+		{"OPTIONS *", "Content-Length: 1\r\n", http.StatusBadRequest},
 	} {
 		conn, err := net.Dial("tcp", addr)
 		if err != nil {
@@ -155,17 +156,44 @@ func TestHTTPServer_RefusesBody(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-		if _, err := io.WriteString(conn, "GET /healthz HTTP/1.1\r\nHost: x\r\n"+tc.header+"\r\n"); err != nil {
+		if _, err := io.WriteString(conn, tc.request+" HTTP/1.1\r\nHost: x\r\n"+tc.header+"\r\n"); err != nil {
 			t.Fatal(err)
 		}
 		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 		if err != nil {
-			t.Errorf("%q: %v", tc.header, err)
+			t.Errorf("%s, %q: %v", tc.request, tc.header, err)
 			continue
 		}
 		_ = resp.Body.Close()
 		if resp.StatusCode != tc.want {
-			t.Errorf("%q: status %d; want %d", tc.header, resp.StatusCode, tc.want)
+			t.Errorf("%s, %q: status %d; want %d", tc.request, tc.header, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+// Proxies built on Go forward a bodyless GET from HTTP/3 with an unknown length.
+func TestHTTPServer_H2CUnknownLength(t *testing.T) {
+	mux := http.NewServeMux()
+	health.Routes(mux, func() bool { return true }, metrics.New(), nil)
+	addr := serve(t, newHTTPServer(AppConfig{SSE: sse.Defaults()}, mux))
+	http2 := new(http.Protocols)
+	http2.SetUnencryptedHTTP2(true)
+	transport := &http.Transport{Protocols: http2}
+	defer transport.CloseIdleConnections()
+	pending, w := io.Pipe()
+	defer w.Close()
+	for name, body := range map[string]io.Reader{"empty": io.MultiReader(), "never sent": pending} {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", body)
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s: status %d; want 200", name, resp.StatusCode)
 		}
 	}
 }
