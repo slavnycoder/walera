@@ -1,8 +1,12 @@
 package auth
 
 import (
+	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/walera/walera/internal/wal"
 )
@@ -56,6 +60,38 @@ func TestParseWhitelist(t *testing.T) {
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseWhitelist = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestParseWhitelist_ExpiresAt(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"user_id":"u1"}`, `{"user_id":"u1","expires_at":0}`} {
+		if got, err := ParseWhitelist([]byte(body)); err != nil || !got.ExpiresAt.IsZero() {
+			t.Errorf("%s: %+v, %v; want no end", body, got, err)
+		}
+	}
+	at := time.Now().Add(365 * 24 * time.Hour).Unix()
+	got, err := ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u1","expires_at":%d}`, at))
+	if err != nil || got.ExpiresAt.Unix() != at {
+		t.Errorf("a year away: %+v, %v; want %d", got, err, at)
+	}
+}
+
+// An absurd number is refused or already past, never "no end".
+func TestParseWhitelist_ExpiresAtFailsClosed(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"-1", "-62135596800", "-9223372036854775808", // the second is Go's zero time
+		strconv.FormatInt(time.Now().Add(367*24*time.Hour).Unix(), 10),
+		"1766500000000", "9223372036854775807", "99999999999999999999", "1766500000.5",
+	} {
+		got, err := ParseWhitelist([]byte(`{"user_id":"u1","expires_at":` + value + `}`))
+		if err == nil && (got.ExpiresAt.IsZero() || time.Until(got.ExpiresAt) > 0) {
+			t.Errorf("%s: ExpiresAt = %v; want an error or the past", value, got.ExpiresAt)
+		}
+		if err != nil && strings.Contains(err.Error(), value) {
+			t.Errorf("%s: error quotes the value: %v", value, err)
+		}
 	}
 }
 

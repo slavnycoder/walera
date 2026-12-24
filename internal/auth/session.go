@@ -79,6 +79,11 @@ func (s *Session) Recheck(fresh *Whitelist) bool {
 
 // RefreshLoop runs until ctx is done; the caller cancels it when Sub is dropped.
 func (s *Session) RefreshLoop(ctx context.Context) {
+	if at := s.cfg.InitialMap.ExpiresAt; !at.IsZero() {
+		// A timer of its own: a re-check may be waiting for its next attempt.
+		defer time.AfterFunc(time.Until(at), func() { s.deps.Sub.Drop("auth_revoked") }).Stop()
+	}
+
 	// Streams opened together must not refresh together.
 	jitter := time.Duration(mathrand.Int64N(int64(s.ttl / 2))) //nolint:gosec // G404: not security-sensitive
 	select {

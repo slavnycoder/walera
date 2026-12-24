@@ -4,9 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strings"
+	"time"
 
 	"github.com/walera/walera/internal/wal"
 )
+
+// maxExpiry tells Unix seconds from milliseconds, which would never end a stream.
+const maxExpiry = 366 * 24 * time.Hour
 
 type Whitelist struct {
 	UserID string
@@ -14,6 +19,8 @@ type Whitelist struct {
 	Tables map[string]map[string]struct{}
 
 	TTLSeconds int
+
+	ExpiresAt time.Time // ends the stream; zero for never
 
 	// InitialData is the raw JSON value the auth backend wants delivered to
 	// the client as the first SSE frame after handshake. nil when the backend
@@ -79,12 +86,17 @@ type wireMap struct {
 	UserID      string              `json:"user_id"`
 	Tables      map[string][]string `json:"tables"`
 	TTLSeconds  int                 `json:"ttl_seconds"`
+	ExpiresAt   int64               `json:"expires_at"`
 	InitialData json.RawMessage     `json:"initial_data,omitempty"`
 }
 
 func ParseWhitelist(body []byte) (*Whitelist, error) {
 	var w wireMap
 	if err := json.Unmarshal(body, &w); err != nil {
+		var wrong *json.UnmarshalTypeError
+		if errors.As(err, &wrong) {
+			wrong.Value, _, _ = strings.Cut(wrong.Value, " ") // "number 1.5": the error goes to the log
+		}
 		return nil, err
 	}
 	if w.UserID == "" {
@@ -96,6 +108,13 @@ func ParseWhitelist(body []byte) (*Whitelist, error) {
 		TTLSeconds:  w.TTLSeconds,
 		Tables:      make(map[string]map[string]struct{}, len(w.Tables)),
 		InitialData: w.InitialData,
+	}
+	if w.ExpiresAt != 0 {
+		// Year 1 is Go's zero time, which would mean "never"; 1970 is just as past.
+		m.ExpiresAt = time.Unix(max(w.ExpiresAt, 1), 0)
+		if time.Until(m.ExpiresAt) > maxExpiry {
+			return nil, errors.New("auth: ParseWhitelist: expires_at is over a year away; it must be Unix time in seconds")
+		}
 	}
 	for tbl, cols := range w.Tables {
 		set := make(map[string]struct{}, len(cols))

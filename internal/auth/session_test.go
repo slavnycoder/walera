@@ -55,6 +55,7 @@ func TestSession_Recheck(t *testing.T) {
 	}{
 		{"same", `{"user_id":"user-1","tables":{"orders":["email","id"]}}`, ""},
 		{"snapshot_ignored", `{"user_id":"user-1","tables":{"orders":["id","email"]},"initial_data":{"id":1}}`, ""},
+		{"expires_at_ignored", `{"user_id":"user-1","tables":{"orders":["id","email"]},"expires_at":1}`, ""},
 		{"column_added", `{"user_id":"user-1","tables":{"orders":["id","email","name"]}}`, "grants_changed"},
 		{"column_removed", `{"user_id":"user-1","tables":{"orders":["id"]}}`, "grants_changed"},
 		{"column_swapped", `{"user_id":"user-1","tables":{"orders":["id","name"]}}`, "grants_changed"},
@@ -180,6 +181,45 @@ func TestSession_RefreshLoop(t *testing.T) {
 				}
 				if got := s.deps.Sub.Reason(); got != "" {
 					t.Errorf("Reason = %q; want the stream alive", got)
+				}
+			})
+		})
+	}
+}
+
+// The end comes on time even while a re-check waits for its retries.
+func TestSession_ExpiresAt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		in     time.Duration // 0 = no expires_at
+		status int
+		want   time.Duration // when the stream ends
+		reason string
+	}{
+		"in time":        {10 * time.Minute, 200, 10 * time.Minute, "auth_revoked"},
+		"during retries": {5 * time.Second, 503, 5 * time.Second, "auth_revoked"}, // the attempts take from 1 s to 14 s
+		"already past":   {-time.Minute, 200, 0, "auth_revoked"},
+		"none":           {0, 200, time.Hour, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestSession(t, 1, nil, func(*http.Request) (*http.Response, error) {
+					return answer(tc.status, sessionBody), nil
+				})
+				if tc.in != 0 {
+					s.cfg.InitialMap.ExpiresAt = time.Now().Add(tc.in)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				start := time.Now()
+				go s.RefreshLoop(ctx)
+				select {
+				case <-s.deps.Sub.Done():
+				case <-time.After(time.Hour):
+				}
+				if got := s.deps.Sub.Reason(); got != tc.reason || time.Since(start) != tc.want {
+					t.Errorf("Reason = %q after %v; want %q after %v", got, time.Since(start), tc.reason, tc.want)
 				}
 			})
 		})

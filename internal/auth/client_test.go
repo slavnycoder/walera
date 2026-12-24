@@ -144,6 +144,8 @@ func TestClient_Unavailable(t *testing.T) {
 		{"other_2xx", 201, validBody},
 		{"malformed_json", 200, "not json"},
 		{"no_user_id", 200, `{"tables":{"users":["id"]}}`},
+		{"expires_at_in_milliseconds", 200, `{"user_id":"u1","tables":{},"expires_at":1766500000000}`},
+		{"expires_at_not_a_number", 200, `{"user_id":"u1","tables":{},"expires_at":"2026-12-24"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
