@@ -24,7 +24,7 @@ func newHTTPServer(cfg AppConfig, handler http.Handler) *http.Server {
 	p.SetUnencryptedHTTP2(true)
 	return &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           handler,
+		Handler:           bounded(handler, cfg.SSE.WriteTimeout),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
@@ -33,4 +33,21 @@ func newHTTPServer(cfg AppConfig, handler http.Handler) *http.Server {
 		// while the client is not reading TCP. This closes the connection.
 		HTTP2: &http.HTTP2Config{WriteByteTimeout: cfg.SSE.WriteTimeout},
 	}
+}
+
+// bounded keeps a client from holding a request forever. A handler that takes
+// longer or writes more than writeTimeout allows sets a deadline of its own.
+func bounded(h http.Handler, writeTimeout time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+		// Nothing here takes a body, and over HTTP/1.1 net/http waits for an
+		// announced one before it sends the response.
+		if r.ContentLength != 0 {
+			_ = rc.SetReadDeadline(time.Now())
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }

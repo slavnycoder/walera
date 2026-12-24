@@ -37,7 +37,8 @@ func TestPreflight(t *testing.T) {
 				want = commonHeaders(tc.origin) // as the browser sent it
 			}
 			want.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			want.Set("Access-Control-Allow-Headers", "Authorization, X-Request-ID, Content-Type, X-Tenant, X-Region-Id")
+			want.Set("Access-Control-Allow-Headers", "Authorization, X-Request-ID, Content-Type, Last-Event-ID, X-Tenant, X-Region-Id")
+			want.Set("Cache-Control", "no-store")
 			want.Set("Access-Control-Max-Age", "86400")
 			w := serve(h, r)
 			if w.Code != http.StatusNoContent || w.Body.Len() != 0 || !reflect.DeepEqual(w.Header(), want) {

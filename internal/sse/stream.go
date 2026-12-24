@@ -17,7 +17,6 @@ func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
 	h.setCommonHeaders(w, r)
 	hdr := w.Header()
 	hdr.Set("Content-Type", "text/event-stream")
-	hdr.Set("Cache-Control", "no-cache")
 	hdr.Set("X-Accel-Buffering", "no")
 	hdr.Set("Transfer-Encoding", "identity")
 	w.WriteHeader(http.StatusOK)

@@ -45,6 +45,8 @@ Browsers' `EventSource` cannot send an `Authorization` header. Use a
 fetch-based client, or forward a session cookie with
 `WALERA_AUTH_FORWARD_COOKIES`.
 
+Send no request body: the answer is `400`. `HEAD` is answered with `405`.
+
 ## Frames
 
 The stream starts with `retry: 15000` (reconnect after 15 s). Then:
@@ -138,7 +140,7 @@ fetch-based client.
 
 | Status | When |
 | --- | --- |
-| `400` | Invalid table or primary key (`{"error":"invalid_channel"}`), `since_lsn` (`invalid_since_lsn`) or `X-Request-ID` (`invalid_request_id`). |
+| `400` | A request body, or an invalid table or primary key (`{"error":"invalid_channel"}`), `since_lsn` (`invalid_since_lsn`) or `X-Request-ID` (`invalid_request_id`). |
 | `401` | No credentials, or the auth backend answered `401` (its body is passed through). |
 | `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
 | `404` | The auth backend answered `404` (body passed through). |

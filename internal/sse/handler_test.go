@@ -160,6 +160,7 @@ func commonHeaders(origin string) http.Header {
 	return http.Header{
 		"Vary":                             {"Origin"},
 		"X-Content-Type-Options":           {"nosniff"},
+		"Cache-Control":                    {"no-store"},
 		"Access-Control-Allow-Origin":      {origin},
 		"Access-Control-Allow-Credentials": {"true"},
 		"Timing-Allow-Origin":              {origin},
@@ -205,7 +206,6 @@ func TestHandler_OpensStream(t *testing.T) {
 
 			wantHeader := commonHeaders(testOrigin)
 			wantHeader.Set("Content-Type", "text/event-stream")
-			wantHeader.Set("Cache-Control", "no-cache")
 			wantHeader.Set("X-Accel-Buffering", "no")
 			resp.Header.Del("Date")
 			if resp.StatusCode != http.StatusOK || !reflect.DeepEqual(resp.Header, wantHeader) {

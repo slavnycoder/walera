@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/walera/walera/internal/auth"
 )
@@ -33,9 +32,6 @@ func (h *Handler) writeAuthError(w http.ResponseWriter, r *http.Request, err err
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
-	// The body may be large, and the request holds a global slot while it is
-	// written. net/http clears the deadline once the response is flushed.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.cfg.WriteTimeout))
 	h.setCommonHeaders(w, r)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(refused.Status)

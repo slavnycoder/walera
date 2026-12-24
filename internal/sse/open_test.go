@@ -530,3 +530,20 @@ func TestOpen_RefusalDeadlineDoesNotOutliveResponse(t *testing.T) {
 		t.Errorf("status = %d; want 401", resp.StatusCode)
 	}
 }
+
+// Over HTTP/1.1 a HEAD that opened a stream would hold it after the client left.
+func TestHead_405(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	for _, path := range []string{"/sse/v1/users/42", "/sse/v1/users/all"} {
+		r := httptest.NewRequest(http.MethodHead, path, nil)
+		r.Header.Set("Authorization", "Bearer valid")
+		w := serve(kit.h, r)
+		if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET, OPTIONS" {
+			t.Errorf("%s: %d, Allow %q; want 405 and GET, OPTIONS", path, w.Code, w.Header().Get("Allow"))
+		}
+	}
+	if n := kit.backend.hits.Load(); n != 0 {
+		t.Errorf("%d backend calls; want none", n)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // CanonicalOrigin returns scheme://host in lower case, the form origins are
@@ -17,9 +18,13 @@ func CanonicalOrigin(s string) (string, bool) {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
 }
 
-// setCommonHeaders sets what every response the handler writes has.
+// setCommonHeaders sets what every response the handler writes has, and the time
+// a client has to take it: a refusal may be large and holds a global slot. A
+// stream goes on to set its own deadlines.
 func (h *Handler) setCommonHeaders(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.cfg.WriteTimeout))
 	hdr := w.Header()
+	hdr.Set("Cache-Control", "no-store") // rows, or a refusal meant for one user
 	hdr.Set("X-Content-Type-Options", "nosniff")
 	hdr.Add("Vary", "Origin")
 

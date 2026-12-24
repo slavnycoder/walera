@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"net/http"
 	"regexp"
+	"time"
 
 	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
@@ -66,7 +67,8 @@ func validateDeps(deps Deps) {
 
 func NewHandler(cfg Config, deps Deps) *Handler {
 	validateDeps(deps)
-	allowHeaders := "Authorization, X-Request-ID, Content-Type"
+	// Clients built on fetch repeat the last id of a stream; Walera ignores it.
+	allowHeaders := "Authorization, X-Request-ID, Content-Type, Last-Event-ID"
 	for _, name := range cfg.ForwardedHeaders { // never one of the above: auth.Config.Validate
 		allowHeaders += ", " + http.CanonicalHeaderKey(name)
 	}
@@ -81,6 +83,15 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 
 func (h *Handler) serve(kind router.Kind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Opening a stream may take longer than the server's deadline for a response.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		// ServeMux sends HEAD here too. Its response has no body, so a stream
+		// would never notice that the client has left.
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET, OPTIONS")
+			h.writeStatusOnlyError(w, r, http.StatusMethodNotAllowed, 0)
+			return
+		}
 		// The key is empty only on the route for all rows: {pk} matches neither "" nor "all".
 		sc := router.SubscriberConfig{Kind: kind, Schema: "public", Table: r.PathValue("table"), PK: r.PathValue("pk")}
 		if !tableNameRe.MatchString(sc.Table) || len(sc.PK) > 256 {

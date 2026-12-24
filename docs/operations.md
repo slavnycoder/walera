@@ -23,10 +23,10 @@ Every other unknown `WALERA_*` variable stops startup.
 
 The listener speaks HTTP/1.1 and unencrypted HTTP/2 (h2c) and has no TLS.
 Put a reverse proxy in front for TLS, and disable response buffering for
-`/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). Keep the
-proxy's read timeout above 30 s: a stream can wait 10 s for
-[its turn to open](#fixed-limits) and then take two auth backend calls of up to
-10 s each.
+`/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). The proxy must
+not add a body to `GET` requests: Walera refuses them. Keep its read timeout
+above 30 s: a stream can wait 10 s for [its turn to open](#fixed-limits) and
+then take two auth backend calls of up to 10 s each.
 
 Browsers send all streams of a page, and often of several tabs, over one HTTP/2
 connection. If a user may have more than about 100 streams, raise the proxy's limit
@@ -236,6 +236,7 @@ All limits are per instance.
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
 | Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |
+| Time to take any other response, such as `/metrics` | 5 s | connection closed; over HTTP/2 the stream |
 | HTTP/2 connection accepting no bytes | 5 s | connection closed with all its streams |
 | Changes per transaction, per subscriber (after filtering) | 10,000 | stream ends with `tx_too_large` |
 | `tx` frame size | 10 MiB | stream ends with `tx_too_large` |
@@ -244,6 +245,7 @@ All limits are per instance.
 | Auth response body | 10 MiB | treated as unavailable |
 | Auth refresh retries | 1 s, 3 s, 9 s | stream ends with `auth_unavailable` |
 | Request headers | 16 KiB | `431` |
+| Request body | none | `400` |
 | Shutdown | 10 s | exit status 1 |
 
 A stream that misses the write limit, or is closed in the middle of a large
