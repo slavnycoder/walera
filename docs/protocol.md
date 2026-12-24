@@ -171,8 +171,7 @@ clients reconnect at the same time; try again after a few seconds.
   - changes of a table that Walera skips, also when that begins while it runs: it has no
     [usable primary key](postgres.md#tables), a `REPLICA IDENTITY` other than `DEFAULT`,
     or a name that is another table's alias (logged as `relation skipped`);
-  - with `publish_via_partition_root`, a delete in a partition with `REPLICA IDENTITY
-    USING INDEX`: row streams get nothing, and table streams an empty `pk`
+  - deletes in a partition without `REPLICA IDENTITY DEFAULT`
     ([details](postgres.md#partitioned-tables));
   - with synchronous replication, a transaction streamed just before it
     became visible to the query that read the snapshot.

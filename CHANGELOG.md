@@ -24,16 +24,18 @@ conditions can apply to you.
 - A column the user was not granted could be sent. This affected published tables with
   `REPLICA IDENTITY USING INDEX` on a single column of type `smallint`, `integer`,
   `bigint`, `uuid` or `text`: Walera took that column for the primary key and sent its
-  value to everyone who was granted the table. Such tables are skipped now.
+  value to everyone who was granted the table. Row streams were matched by it too: with an
+  index on `user_id`, a stream of row 42 could receive the changes of another row that had
+  42 there, in all granted columns, together with child rows from the same transaction.
+  Such tables are skipped now.
 - Parts of an answer of the auth backend, which can be row data, could get into the log.
   This took a backend whose answers were longer than their `Content-Length` or not valid
   HTTP. The log now names only the problem.
 - Clients, also without credentials, could keep connections busy without limit. Requests
   with a body are refused now, and a client has 5 s to take any response that is not a
   stream.
-- One client could have any number of streams being opened at once, up to
-  `WALERA_MAX_CONNECTIONS`, each with an answer of the auth backend in memory, because
-  they were limited only per credentials. Now all clients together have a limit too.
+- Opening streams was limited only per credentials, so one client could fill the memory
+  with answers of the auth backend. There is a limit for all clients together now.
 
 ### Fixed
 
@@ -41,7 +43,8 @@ conditions can apply to you.
   before.
 - A change with a value that cannot be decoded closes the streams that would have got it
   with `replication_gap`; they missed it unnoticed before.
-- A large transaction no longer takes extra processor time for every open stream.
+- A large transaction no longer takes extra processor time for every stream that receives
+  it. The log line `subscriber dropped: tx_too_large` has lost its field `filtered_count`.
 - A stream no longer gets `503` because the auth backend has just closed an idle
   connection: Walera asks again.
 - Forwarded cookies reach the auth backend exactly as they came. Quotes around a value
@@ -74,6 +77,8 @@ These can stop or alter an existing setup:
   `;`, stops startup. The parameter was ignored before, even if it was `sslmode`.
 - `WALERA_CORS_ORIGINS` entries that can never match, with a `*` or with letters outside
   ASCII, stop startup.
+- With `WALERA_TABLES` naming a partitioned table without partitions, the first start stops
+  with `has no tables`, like every later one. It succeeded before.
 - Connecting to PostgreSQL at startup ends after 30 s per address, even with a longer
   `connect_timeout`, and the startup checks 30 s after that. Walera then exits and names
   the step it waited for.
