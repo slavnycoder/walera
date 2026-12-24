@@ -46,26 +46,21 @@ lint:
 vet:
 	go vet ./...
 
-# Enforce the directional `internal/` import graph. Any match in any of the
-# four `go list -deps | grep -E` invocations is a violation and fails the
-# build. Uses bash explicitly so `pipefail` propagates a
-# failed `go list` (e.g. import cycle) instead of being swallowed by the
-# subsequent `grep`.
-deps-check: SHELL := /bin/bash
+# Enforce the one-way `internal/` import graph: `forbid A 'B|C'` fails when A
+# imports B or C, directly or not. The list is assigned first, so that `set -e`
+# also stops the target when `go list` itself fails (e.g. an import cycle).
 deps-check:
-	@set -eo pipefail; \
-	if go list -deps ./internal/router/... | grep -E 'internal/(auth|sse)$$'; then \
-		echo "deps-check: FAIL - internal/router imports auth or sse"; exit 1; \
-	fi; \
-	if go list -deps ./internal/wal/... | grep -E 'internal/sse$$'; then \
-		echo "deps-check: FAIL - internal/wal imports sse"; exit 1; \
-	fi; \
-	if go list -deps ./internal/config/... | grep -E 'internal/(auth|health|limits|router|sse|wal)$$'; then \
-		echo "deps-check: FAIL - internal/config imports a sibling internal/* package"; exit 1; \
-	fi; \
-	if go list -deps ./internal/health/... | grep -E 'internal/(auth|router|sse|wal)$$'; then \
-		echo "deps-check: FAIL - internal/health imports auth, router, sse, or wal"; exit 1; \
-	fi; \
+	@set -e; \
+	forbid() { \
+		deps=$$(go list -deps ./internal/$$1/...); \
+		if echo "$$deps" | grep -E "internal/($$2)$$"; then \
+			echo "deps-check: FAIL - internal/$$1 imports the above"; exit 1; \
+		fi; \
+	}; \
+	forbid router 'auth|sse'; \
+	forbid wal 'sse'; \
+	forbid config 'auth|health|limits|router|sse|wal'; \
+	forbid health 'auth|router|sse|wal'; \
 	echo "deps-check: OK"
 
 # Build the production container image as `walera:dev`; the CI
