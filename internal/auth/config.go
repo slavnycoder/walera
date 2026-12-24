@@ -81,11 +81,8 @@ func (c Config) Validate() error {
 		}
 	}
 
-	const secretHint = "generate one with: openssl rand -hex 32"
-	if c.Secret == "" {
-		errs = append(errs, errors.New("WALERA_AUTH_SECRET is required; "+secretHint))
-	} else if !secretRe.MatchString(c.Secret) {
-		errs = append(errs, config.FormatError("WALERA_AUTH_SECRET", "must be at least 32 visible ASCII characters without spaces", secretHint))
+	if !secretRe.MatchString(c.Secret) {
+		errs = append(errs, config.FormatError("WALERA_AUTH_SECRET", "is required and must be at least 32 visible ASCII characters without spaces or line breaks", "generate one with: openssl rand -hex 32"))
 	}
 
 	// Forwarded-credential allowlists. Cookie names follow RFC 6265 tokens;

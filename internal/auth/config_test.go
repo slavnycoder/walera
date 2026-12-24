@@ -62,7 +62,7 @@ func TestValidate_Secret(t *testing.T) {
 		"missing":  {"", "WALERA_AUTH_SECRET is required"},
 		"short":    {"hunter2" + strings.Repeat("s", 24), "at least 32"},
 		"space":    {"hunter2 " + strings.Repeat("s", 32), "at least 32"},
-		"newline":  {"hunter2" + strings.Repeat("s", 32) + "\n", "at least 32"},
+		"newline":  {"hunter2" + strings.Repeat("s", 32) + "\n", "line breaks"},
 		"no ASCII": {"hunter2" + strings.Repeat("я", 32), "at least 32"},
 		"fits":     {"hunter2" + strings.Repeat("s", 25), ""},
 	} {

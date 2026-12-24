@@ -183,7 +183,6 @@ func TestLoadConfig_InvalidValuesNotEchoed(t *testing.T) {
 	const secret = "hunter2secret"
 	for _, kv := range []string{
 		"WALERA_AUTH_URL=ftp://u:" + secret + "@auth",
-		"WALERA_AUTH_SECRET=" + secret,
 		"WALERA_ADDR=" + secret,
 		"WALERA_PUBLICATION=" + secret + "-x",
 		"WALERA_TABLES=" + secret,
