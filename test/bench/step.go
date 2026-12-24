@@ -171,7 +171,11 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 		return res, err
 	}
 	res = result{Load: load, Streams: len(p.streams)}
-	if err := diskFree("/", minDiskFree); err != nil {
+	dockerRoot, err := docker(ctx, "info", "-f", "{{.DockerRootDir}}")
+	if err != nil {
+		return res, err
+	}
+	if err := diskFree(dockerRoot, minDiskFree); err != nil {
 		return res, err
 	}
 	if err := execAll(ctx, reset); err != nil {
