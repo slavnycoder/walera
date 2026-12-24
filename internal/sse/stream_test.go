@@ -60,33 +60,14 @@ func TestStream_SlowClientDoesNotStallOthers(t *testing.T) {
 	kit := newTestHandler(t, nil)
 	srv := newTestServer(t, kit.h)
 
-	dialRaw(t, srv.Listener.Addr().String(), rawRequest)
+	slowConn := dialRaw(t, srv.Listener.Addr().String(), rawRequest)
 	slowSub := kit.bc.waitSubs(t, 1)[0]
 
 	fastResp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/2")
 	fastSub := kit.bc.waitSubs(t, 2)[1]
 
-	// Fill the slow client's socket buffers and queue until Send keeps refusing:
-	// loopback buffers can absorb megabytes, so one refusal may be transient.
-	big := []byte("data: " + strings.Repeat("x", 64*1024) + "\n\n")
-	filled := false
-	var refusedSince time.Time
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		if slowSub.Send(big) {
-			refusedSince = time.Time{}
-			continue
-		}
-		if refusedSince.IsZero() {
-			refusedSince = time.Now()
-		} else if time.Since(refusedSince) > 200*time.Millisecond {
-			filled = true
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if !filled {
-		t.Fatal("slow client's queue never filled")
-	}
+	slowSub.Send(bytes.Repeat([]byte("x"), 32<<20)) // more than loopback buffers absorb
+	readUntilContains(t, slowConn, "xxxx")          // the write has begun and cannot end
 
 	frame := "event: tx\ndata: {\"fast\":true}\n\n"
 	if !fastSub.Send([]byte(frame)) {
@@ -161,15 +142,15 @@ func TestStream_ServerShutdownCompletesAfterDrop(t *testing.T) {
 		t.Fatalf("Shutdown: %v; want nil within 2s after the shutdown drop", err)
 	}
 	rest, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(rest), "event: shutdown") {
-		t.Fatalf("body = %q; want shutdown frame", rest)
+	if want := "event: shutdown\ndata: {\"reason\":\"service_restart\"}\n\n"; !strings.HasSuffix(string(rest), want) {
+		t.Fatalf("body = %q; want %q last", rest, want)
 	}
 }
 
 func wantOneDisconnect(t *testing.T, kit *testHandlerKit, reason string) {
 	t.Helper()
 	var m dto.Metric
-	if err := kit.h.metrics.SubscriberDisconnects(reason).Write(&m); err != nil {
+	if err := kit.h.deps.Metrics.SubscriberDisconnects(reason).Write(&m); err != nil {
 		t.Fatal(err)
 	}
 	if v := m.GetCounter().GetValue(); v != 1 {
@@ -257,7 +238,7 @@ func TestStream_NoFramesAfterRevoke(t *testing.T) {
 		sub.Drop("auth_revoked")
 		w := httptest.NewRecorder()
 		kit.h.stream(w, httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil), sub, queue, nil)
-		if got, want := w.Body.String(), testPrelude+string(errorFrame("auth_revoked")); got != want {
+		if got, want := w.Body.String(), testPrelude+"event: error\ndata: {\"reason\":\"auth_revoked\"}\n\n"; got != want {
 			t.Fatalf("body = %q; want %q", got, want)
 		}
 	}

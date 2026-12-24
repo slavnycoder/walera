@@ -30,14 +30,15 @@ const writeChunk = 256 << 10
 
 // serveStream runs one subscription end to end. The subscriber is registered
 // before the backend reads its snapshot, so no change can fall between the two.
+// sc.StartLSN is 0, never a valid position, when the client gave none.
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
 	// A snapshot would look live, but no change could follow it, and the next
 	// slot closes the stream.
-	if !h.wal.Connected() || !h.limits.AcquireGlobal() {
+	if !h.deps.WAL.Connected() || !h.deps.Limits.AcquireGlobal() {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
-	defer h.limits.ReleaseGlobal()
+	defer h.deps.Limits.ReleaseGlobal()
 
 	cr, ok := h.readCredentials(w, r)
 	if !ok {
@@ -47,7 +48,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	// The user is unknown until the backend answers, and answers can be large.
 	// Waiting comes before registration: a change that passes meanwhile will be
 	// in the snapshot and needs no second one.
-	releaseOpen, ok := h.limits.AcquireOpening(r.Context(), cr.limitKey())
+	releaseOpen, ok := h.deps.Limits.AcquireOpening(r.Context(), cr.limitKey())
 	if !ok {
 		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
 		return
@@ -58,20 +59,20 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	// have, and one from before a failover could skip new ones.
 	defaultStart := sc.StartLSN == 0
 	if defaultStart {
-		sc.StartLSN = h.wal.CurrentLSN()
+		sc.StartLSN = h.deps.WAL.CurrentLSN()
 	}
 	queue, send := h.newQueue(sc.Kind)
 	sc.Send = send
 	sub := router.NewSubscriber(sc)
-	h.bc.Register(sub)
+	h.deps.Broadcaster.Register(sub)
 	defer func() {
 		sub.Drop("client_closed")
-		h.bc.Deregister(sub)
+		h.deps.Broadcaster.Deregister(sub)
 	}()
 	// The slot may have gone during the wait. A position that moved back means a
 	// new slot after a failover, which may have dropped the old streams before
 	// this one was registered. A client's own position may be ahead of ours.
-	if !h.wal.Connected() || defaultStart && h.wal.CurrentLSN() < sc.StartLSN {
+	if !h.deps.WAL.Connected() || defaultStart && h.deps.WAL.CurrentLSN() < sc.StartLSN {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
@@ -86,11 +87,11 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		h.writeAuthError(w, r, err)
 		return
 	}
-	if !h.limits.AcquirePerUser(grant.UserID) {
+	if !h.deps.Limits.AcquirePerUser(grant.UserID) {
 		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
 		return
 	}
-	defer h.limits.ReleasePerUser(grant.UserID)
+	defer h.deps.Limits.ReleasePerUser(grant.UserID)
 	var hidden []string
 	for table := range grant.Tables {
 		if h.cfg.Aliases.Hides(table) {
@@ -99,7 +100,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}
 	if len(hidden) > 0 {
 		slices.Sort(hidden)
-		h.logger.Warn().
+		h.deps.Logger.Warn().
 			Strs("tables", hidden).
 			Str("channel", channel).
 			Str("auth_request_id", cr.requestID).
@@ -119,7 +120,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 			Bearer:     cr.bearer,
 			Forwarded:  cr.fwd,
 		},
-		auth.SessionDeps{Sub: sub, Client: h.authClient, Logger: h.logger},
+		auth.SessionDeps{Sub: sub, Client: h.deps.Auth, Logger: h.deps.Logger},
 	)
 
 	if clean := sub.Activate(grant); !clean && len(snapshot) > 0 {
@@ -146,7 +147,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	// Before the snapshot is written: a slow client must not block its own later streams.
 	releaseOpen()
 	h.writeSSEHeaders(w, r)
-	h.logger.Info().
+	h.deps.Logger.Info().
 		Str("subscriber_id", sub.ID).
 		Str("kind", string(sub.Kind)).
 		Str("channel", channel).
@@ -215,8 +216,8 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 	defer func() {
 		sub.Drop("client_closed") // the first drop wins
 		reason := sub.Reason()
-		h.metrics.SubscriberDisconnects(reason).Inc()
-		h.logger.Info().Str("subscriber_id", sub.ID).Str("reason", reason).Msg("sse subscriber disconnected")
+		h.deps.Metrics.SubscriberDisconnects(reason).Inc()
+		h.deps.Logger.Info().Str("subscriber_id", sub.ID).Str("reason", reason).Msg("sse subscriber disconnected")
 	}()
 
 	if err := write(preludeFrame, snapshot); err != nil {
@@ -260,7 +261,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 				sub.Drop(writeFailureReason(err))
 				return
 			}
-			h.metrics.EventsSent(kind).Add(float64(len(frames)))
+			h.deps.Metrics.EventsSent(kind).Add(float64(len(frames)))
 			hb.Reset(h.cfg.HeartbeatInterval)
 		case <-hb.C:
 			if err := write(heartbeatBytes); err != nil {

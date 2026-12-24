@@ -73,7 +73,7 @@ func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (crede
 	if t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		cr.bearer = t
 	}
-	cr.fwd = h.authClient.ForwardedFromRequest(r)
+	cr.fwd = h.deps.Auth.ForwardedFromRequest(r)
 	r.Header.Del("Authorization")
 	r.Header.Del("Cookie")
 	for name := range cr.fwd.Headers {
@@ -96,7 +96,7 @@ func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (crede
 // fetchSession returns the grant and the ready-to-send snapshot frame. The raw
 // snapshot is detached: the grant lives as long as the stream.
 func (h *Handler) fetchSession(ctx context.Context, cr credentials, channel string) (*auth.Whitelist, []byte, error) {
-	grant, err := h.authClient.OpenSession(ctx, cr.bearer, cr.fwd, channel, cr.requestID)
+	grant, err := h.deps.Auth.OpenSession(ctx, cr.bearer, cr.fwd, channel, cr.requestID)
 	if err != nil {
 		return nil, nil, err
 	}

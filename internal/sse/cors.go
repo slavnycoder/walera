@@ -17,7 +17,7 @@ func CanonicalOrigin(s string) (string, bool) {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
 }
 
-// setCommonHeaders sets what every response has.
+// setCommonHeaders sets what every response the handler writes has.
 func (h *Handler) setCommonHeaders(w http.ResponseWriter, r *http.Request) {
 	hdr := w.Header()
 	hdr.Set("X-Content-Type-Options", "nosniff")

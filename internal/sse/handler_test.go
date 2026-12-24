@@ -162,23 +162,32 @@ func commonHeaders(origin string) http.Header {
 
 func TestHandler_OpensStream(t *testing.T) {
 	t.Parallel()
+	longTable, longPK := strings.Repeat("x", 64), strings.Repeat("k", 256)
 	for _, tc := range []struct {
-		path   string
-		want   router.SubscriberConfig
-		buffer int
+		name, path string
+		want       router.SubscriberConfig
+		buffer     int
+		channel    string
 	}{
-		{"users/42", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x200}, 16},
-		{"users/all", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32},
-		{"users/a%6Cl", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32},
-		{"users/42?since_lsn=16/B374D848", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x16B374D848}, 16},
-		{"users/all?since_lsn=0/300", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x300}, 32},
+		{"row", "users/42", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x200}, 16, "users:42"},
+		{"all_rows", "users/all", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32, "users:all"},
+		{"all_rows_escaped", "users/a%6Cl", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32, "users:all"},
+		{"longest_names", longTable + "/" + longPK, router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: longTable, PK: longPK, StartLSN: 0x200}, 16, longTable + ":" + longPK},
+		{"row_since", "users/42?since_lsn=16/B374D848", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x16B374D848}, 16, "users:42"},
+		{"all_rows_since", "users/all?since_lsn=0/300", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x300}, 32, "users:all"},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil)
+			kit := newTestHandler(t, testLimits(1, 1))
+			kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
+				if body, _ := io.ReadAll(r.Body); !strings.Contains(string(body), `"channel":"`+tc.channel+`"`) {
+					t.Errorf("asked the backend %s; want the channel %s", body, tc.channel)
+				}
+				_, _ = w.Write(permMapJSON("u1", map[string][]string{tc.want.Table: {"id"}}, 60))
+			})
 			stub := &stubWAL{}
 			stub.lsn.Store(0x200)
-			kit.h.wal = stub
+			kit.h.deps.WAL = stub
 			srv := newTestServer(t, kit.h)
 			req := validRequest(t, srv.URL+"/sse/v1/"+tc.path)
 			req.Header.Set("Origin", testOrigin)
@@ -213,6 +222,10 @@ func TestHandler_OpensStream(t *testing.T) {
 			body, err := io.ReadAll(resp.Body)
 			if err != nil || !strings.HasPrefix(string(body), testPrelude) || !strings.HasSuffix(string(body), string(errorFrame("test"))) {
 				t.Errorf("body = %q, %v; want the prelude first and the reason last", body, err)
+			}
+			// The body ends when the handler has returned.
+			if !kit.limits.AcquireGlobal() || !kit.limits.AcquirePerUser("u1") {
+				t.Error("the ended stream still counts against the limits")
 			}
 		})
 	}
@@ -256,7 +269,7 @@ func TestHandler_Refuses(t *testing.T) {
 		{name: "no_slot", before: func(kit *testHandlerKit) {
 			stub := &stubWAL{}
 			stub.down.Store(true)
-			kit.h.wal = stub
+			kit.h.deps.WAL = stub
 		}, status: 503, retryAfter: "5"},
 		{name: "global_limit", before: func(kit *testHandlerKit) { kit.limits.AcquireGlobal() }, status: 503, retryAfter: "5"},
 		{name: "opening_limit", before: func(kit *testHandlerKit) {
@@ -304,6 +317,11 @@ func TestHandler_Refuses(t *testing.T) {
 			}
 			if n := kit.bc.registered(); tc.calls == 0 && n != 0 {
 				t.Errorf("%d subscribers registered; want none", n)
+			}
+			if tc.calls > 0 {
+				if _, ok := kit.limits.AcquireOpening(ctx, credentials{bearer: "valid"}.limitKey()); !ok {
+					t.Error("the refused request still holds its opening slot")
+				}
 			}
 		})
 	}
@@ -385,7 +403,7 @@ func TestReadCredentials_ScrubsRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := newTestHandler(t, nil)
-			kit.h.authClient = auth.New(auth.Config{
+			kit.h.deps.Auth = auth.New(auth.Config{
 				BackendURL:       kit.backend.srv.URL,
 				OpenTimeout:      2 * time.Second,
 				ForwardedCookies: []string{"session"},

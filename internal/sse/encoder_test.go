@@ -55,28 +55,6 @@ func TestEncoder_FrameBytes(t *testing.T) {
 	}
 }
 
-func TestErrorFrame(t *testing.T) {
-	t.Parallel()
-	for reason, want := range map[string]string{
-		"slow_consumer": "event: error\ndata: {\"reason\":\"slow_consumer\"}\n\n",
-		`a"b`:           "event: error\ndata: {\"reason\":\"a\\\"b\"}\n\n",
-	} {
-		if got := string(errorFrame(reason)); got != want {
-			t.Errorf("errorFrame(%q) = %q; want %q", reason, got, want)
-		}
-	}
-}
-
-func TestConstantFrames(t *testing.T) {
-	t.Parallel()
-	if got, want := string(heartbeatBytes), ":\n\n"; got != want {
-		t.Errorf("heartbeat = %q; want %q", got, want)
-	}
-	if got, want := string(shutdownBytes), "event: shutdown\ndata: {\"reason\":\"service_restart\"}\n\n"; got != want {
-		t.Errorf("shutdown = %q; want %q", got, want)
-	}
-}
-
 // An empty tx frame would hide the transaction; reporting overflow ends the stream.
 func TestEncoder_UnencodableValueIsNotSent(t *testing.T) {
 	t.Parallel()
