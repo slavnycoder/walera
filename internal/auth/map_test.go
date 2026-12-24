@@ -62,6 +62,18 @@ func TestParseWhitelist(t *testing.T) {
 	}
 }
 
+func TestParseWhitelist_SharesGrant(t *testing.T) {
+	t.Parallel()
+	a, errA := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id"]}}`))
+	b, errB := ParseWhitelist([]byte(`{"user_id":"u2","tables":{"users":["id"]}}`))
+	if errA != nil || errB != nil {
+		t.Fatal(errA, errB)
+	}
+	if a.Grant != b.Grant || a.UserID != "u1" || b.UserID != "u2" {
+		t.Errorf("%+v and %+v; want one grant and two users", a, b)
+	}
+}
+
 // Anything but Unix seconds is refused: some would never end a stream, a
 // duration would end each one at once.
 func TestParseWhitelist_ExpiresAt(t *testing.T) {

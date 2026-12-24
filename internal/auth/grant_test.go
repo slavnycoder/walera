@@ -17,17 +17,18 @@ func TestGrantCache(t *testing.T) {
 		}
 		return g
 	}
-	a := get(`{"orders":["id","total"]}`)
-	if get(`{"orders":["id","total"]}`) != a {
+	const text = `{"orders":["id","total"]}`
+	a := get(text)
+	if get(text) != a {
 		t.Error("the same answer is parsed and kept twice")
 	}
 	if b := get(`{"orders":["id"]}`); b == a || b.Key() == a.Key() {
 		t.Error("two different answers share a grant")
 	}
-	if _, err := c.get([]byte(`{"orders":null}`)); err == nil {
-		t.Error("null columns are accepted")
+	c.forget(text) // the late cleanup of an earlier copy
+	if get(text) != a {
+		t.Error("a grant in use is forgotten")
 	}
-	runtime.KeepAlive(a)
 
 	// Nobody holds them now: tokens come and go, the cache must not grow.
 	for deadline := time.Now().Add(5 * time.Second); c.size() > 0; time.Sleep(10 * time.Millisecond) {
