@@ -21,7 +21,7 @@ import (
 )
 
 // envVars is every variable Walera reads. Any other WALERA_* variable fails
-// startup, so a typo or a v3 name never silently falls back to a default.
+// startup, so a typo never silently falls back to a default.
 var envVars = []string{
 	"WALERA_DATABASE_URL", "WALERA_AUTH_URL", "WALERA_AUTH_SECRET", "WALERA_ADDR", "WALERA_PUBLICATION",
 	"WALERA_TABLES", "WALERA_CORS_ORIGINS", "WALERA_AUTH_TTL",

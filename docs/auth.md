@@ -4,8 +4,6 @@ Walera does not authenticate users or store permissions. It asks your
 backend, through one endpoint, and enforces the answer. Every unclear
 outcome closes or refuses the stream.
 
-The address and the request changed in 6.0: see [Upgrading from 5.x](#upgrading-from-5x).
-
 ## When Walera calls it
 
 - **Handshake.** Before the stream opens, with the client's own credentials: who is
@@ -340,33 +338,3 @@ curl -i -X POST localhost:9000/auth/permissions \
 A real backend looks the token or session up the same way the rest of your
 API does, and on a refresh the user, who may have been disabled since. It returns only
 the tables and columns that user may read.
-
-## Upgrading from 5.x
-
-| | 5.x | 6.0 |
-| --- | --- | --- |
-| Address | `/auth/sessions` | `/auth/permissions` |
-| Who is asking | not checked | `X-Walera-Secret` |
-| New stream | `"snapshot": true` | no `user_id` |
-| Refresh | `"snapshot": false`, with the credentials | `user_id`, without credentials |
-| The token expires | the stream ends at the next refresh | the stream goes on, unless you send `expires_at` |
-| The user logs out | the stream ends at the next refresh | the page [closes it](#which-credentials-to-give) |
-| The user is disabled, or their permissions change | the stream ends at the next refresh | the same |
-
-The answer only gains `expires_at`, but its `user_id` must now be
-[enough to decide the permissions](#request). Walera also needs PostgreSQL 15 or newer.
-
-1. Generate [the secret](#the-secret). Add `/auth/permissions` to the backend and keep
-   `/auth/sessions` as it is. Exceptions made for the old address, from CSRF checks or the
-   redirect to HTTPS for example, are needed for the new one too. A rule that demands a
-   login must not cover it: a refresh has no credentials, so streams would open and then
-   end at their first refresh. Let your pages close their streams
-   [on logout](#which-credentials-to-give).
-2. Update Walera to 6.0 and set `WALERA_AUTH_SECRET` in the same step: 5.x does not know
-   the variable and does not start with it. Instances of both versions can run side by
-   side.
-3. Remove `/auth/sessions` once no 5.x is left and you do not want to go back. Going back
-   also means removing `WALERA_AUTH_SECRET`.
-
-Do not update Walera first. Your backend would answer `404` to the new address, and on
-`404` `@walera/client` stops and clears the screen instead of trying again.

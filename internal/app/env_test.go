@@ -93,8 +93,8 @@ func TestLoadConfig_RequiredVars(t *testing.T) {
 	}
 }
 
-// v3 names and config-file era variables must fail loudly, naming the
-// variable but never echoing its value.
+// Unknown variables must fail loudly, naming the variable but never echoing
+// its value.
 func TestLoadConfig_RejectsUnknownVars(t *testing.T) {
 	env := append(baseEnv(),
 		"WALERA_AUTH_BACKEND_URL=https://old.example",
