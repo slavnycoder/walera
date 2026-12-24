@@ -18,7 +18,7 @@
 # call would fail. distroless/static-debian12 ships the minimum runtime files
 # (ca-certificates, /etc/passwd, /etc/group, tzdata).
 
-FROM golang:1.26.12-alpine AS build
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS build
 WORKDIR /src
 
 # Cache go.mod / go.sum as a separate layer so source-only edits don't bust
@@ -39,7 +39,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/cdc-sse
 
 # --- Runtime stage: distroless static, nonroot user.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/cdc-sse /cdc-sse
 # Where Walera looks for walera.toml.
 WORKDIR /walera
