@@ -25,6 +25,7 @@ type permissionResponse struct {
 }
 
 type MockAuth struct {
+	t      *testing.T
 	server *httptest.Server
 
 	mu         sync.RWMutex
@@ -38,8 +39,8 @@ type MockAuth struct {
 	cookieAuth map[string]map[string]permissionResponse
 
 	// lastOpenCookies / lastOpenHeaders capture exactly what the most recent
-	// /auth/sessions call carried, so tests can assert allowlisted credentials
-	// reached the backend and non-allowlisted ones were stripped.
+	// opening carried, so tests can assert allowlisted credentials reached the
+	// backend and non-allowlisted ones were stripped.
 	lastOpenCookies []*http.Cookie
 	lastOpenHeaders http.Header
 
@@ -54,6 +55,7 @@ type MockAuth struct {
 func NewMockAuth(t *testing.T) *MockAuth {
 	t.Helper()
 	m := &MockAuth{
+		t:          t,
 		permsByTok: make(map[string]permissionResponse),
 		permsByUID: make(map[string]permissionResponse),
 		tokUser:    make(map[string]string),
@@ -61,7 +63,7 @@ func NewMockAuth(t *testing.T) *MockAuth {
 		cookieAuth: make(map[string]map[string]permissionResponse),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/auth/sessions", m.serveOpenSession)
+	mux.HandleFunc("/auth/permissions", m.servePermissions)
 	mux.HandleFunc("/_admin/revoke", m.serveAdminRevoke)
 	m.server = httptest.NewServer(mux)
 	t.Cleanup(func() {
@@ -97,8 +99,8 @@ func (m *MockAuth) SetMap(token, userID string, tables []string, fields map[stri
 // SetCookieMap registers a session cookie (name=value) that resolves to the
 // given user and table/field whitelist. An OpenSession with no bearer but a
 // matching cookie authenticates as this user. The user is also registered in
-// permsByUID; refresh replays the same cookie to /auth/sessions, so this keeps
-// the subscription alive.
+// permsByUID, which answers the re-checks: they name the user and carry no
+// cookie.
 func (m *MockAuth) SetCookieMap(cookieName, cookieValue, userID string, tables []string, fields map[string][]string) {
 	tbl := make(map[string][]string, len(tables))
 	for _, t := range tables {
@@ -123,16 +125,16 @@ func (m *MockAuth) SetCookieMap(cookieName, cookieValue, userID string, tables [
 	m.mu.Unlock()
 }
 
-// LastOpenCookies returns the cookies the most recent /auth/sessions call
-// carried (a copy, safe to read after the call).
+// LastOpenCookies returns the cookies the most recent opening carried (a copy,
+// safe to read after the call).
 func (m *MockAuth) LastOpenCookies() []*http.Cookie {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return append([]*http.Cookie(nil), m.lastOpenCookies...)
 }
 
-// LastOpenHeaders returns the headers the most recent /auth/sessions call
-// carried (a clone, safe to read after the call).
+// LastOpenHeaders returns the headers the most recent opening carried (a clone,
+// safe to read after the call).
 func (m *MockAuth) LastOpenHeaders() http.Header {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -160,33 +162,33 @@ func (m *MockAuth) Revoke(userID string) {
 	m.mu.Unlock()
 }
 
+// ExpireToken makes the token useless for opening; the user keeps the rights.
+func (m *MockAuth) ExpireToken(token string) {
+	m.mu.Lock()
+	delete(m.permsByTok, token)
+	m.mu.Unlock()
+}
+
 func (m *MockAuth) FailMode(on bool) { m.failMode.Store(on) }
 
-// SetOpenDelay injects an artificial latency into serveOpenSession so tests can
+// SetOpenDelay injects an artificial latency into servePermissions so tests can
 // exercise the handshake's auth-call timeout and the global-slot release path.
 func (m *MockAuth) SetOpenDelay(d time.Duration) { m.openDelayNs.Store(int64(d)) }
 
 func (m *MockAuth) RequestCount() int64 { return m.requests.Load() }
 
-// SetSnapshot supplies initial_data for snapshot requests.
+// SetSnapshot supplies initial_data for openings.
 func (m *MockAuth) SetSnapshot(fn func(channel string) json.RawMessage) {
 	m.mu.Lock()
 	m.snapshot = fn
 	m.mu.Unlock()
 }
 
-// OpenCount is the number of authorized requests that asked for a snapshot;
+// OpenCount is the number of authorized openings, each with a snapshot;
 // refused ones are not counted.
 func (m *MockAuth) OpenCount() int64 { return m.opens.Load() }
 
-func (m *MockAuth) snapshotFor(r *http.Request) json.RawMessage {
-	var body struct {
-		Channel  string `json:"channel"`
-		Snapshot bool   `json:"snapshot"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !body.Snapshot {
-		return nil
-	}
+func (m *MockAuth) snapshotFor(channel string) json.RawMessage {
 	m.opens.Add(1)
 	m.mu.RLock()
 	fn := m.snapshot
@@ -194,10 +196,10 @@ func (m *MockAuth) snapshotFor(r *http.Request) json.RawMessage {
 	if fn == nil {
 		return nil
 	}
-	return fn(body.Channel)
+	return fn(channel)
 }
 
-func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
+func (m *MockAuth) servePermissions(w http.ResponseWriter, r *http.Request) {
 	m.requests.Add(1)
 	if r.Header.Get("X-Walera-Secret") != authSecret {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -208,11 +210,24 @@ func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	var body struct {
+		Channel string  `json:"channel"`
+		UserID  *string `json:"user_id"` // set in a re-check, absent in an opening
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	if d := m.openDelayNs.Load(); d > 0 {
 		time.Sleep(time.Duration(d))
 	}
 	if m.failMode.Load() {
 		http.Error(w, `{"reason":"unavailable"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	if body.UserID != nil {
+		m.serveRecheck(w, r, *body.UserID)
 		return
 	}
 
@@ -247,7 +262,7 @@ func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		resp.InitialData = m.snapshotFor(r)
+		resp.InitialData = m.snapshotFor(body.Channel)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(mustJSON(resp))
@@ -272,11 +287,30 @@ func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp.InitialData = m.snapshotFor(r)
-	body := mustJSON(resp)
+	resp.InitialData = m.snapshotFor(body.Channel)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	_, _ = w.Write(mustJSON(resp))
+}
+
+func (m *MockAuth) serveRecheck(w http.ResponseWriter, r *http.Request, userID string) {
+	for _, name := range []string{"Authorization", "Cookie"} {
+		if len(r.Header.Values(name)) != 0 {
+			m.t.Errorf("mock auth: a re-check carries %s; want only the user_id", name)
+		}
+	}
+	m.mu.RLock()
+	resp, ok := m.permsByUID[userID]
+	revoked := m.revoked[userID]
+	m.mu.RUnlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	if revoked || !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"reason":"revoked"}`))
+		return
+	}
+	_, _ = w.Write(mustJSON(resp))
 }
 
 // resolveCookieAuth looks for any request cookie whose name+value was

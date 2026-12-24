@@ -70,24 +70,30 @@ func TestClient_Request(t *testing.T) {
 		r = req
 		return answer(200, validBody), nil
 	})
+	open := func(ctx context.Context) (*Whitelist, error) {
+		return c.OpenSession(ctx, "the-token", ForwardedAuth{}, "users:42", "id.1_A-b")
+	}
+	refresh := func(ctx context.Context) (*Whitelist, error) {
+		return c.RefreshSession(ctx, "u1", "users:42", "id.1_A-b")
+	}
 	for _, tc := range []struct {
-		name     string
-		call     func(context.Context, string, ForwardedAuth, string, string) (*Whitelist, error)
-		wantBody string
+		name               string
+		call               func(context.Context) (*Whitelist, error)
+		wantAuth, wantBody string
 	}{
-		{"open", c.OpenSession, `{"channel":"users:42","snapshot":true}`},
-		{"refresh", c.RefreshSession, `{"channel":"users:42","snapshot":false}`},
+		{"open", open, "Bearer the-token", `{"channel":"users:42"}`},
+		{"refresh", refresh, "", `{"channel":"users:42","user_id":"u1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			grant, err := tc.call(t.Context(), "the-token", ForwardedAuth{}, "users:42", "id.1_A-b")
+			grant, err := tc.call(t.Context())
 			if err != nil || grant.UserID != "u1" {
 				t.Fatalf("grant = %+v, %v; want u1's", grant, err)
 			}
-			if r.Method != http.MethodPost || r.URL.String() != "http://backend/auth/sessions" {
-				t.Errorf("request = %s %s; want POST /auth/sessions", r.Method, r.URL)
+			if r.Method != http.MethodPost || r.URL.String() != "http://backend/auth/permissions" {
+				t.Errorf("request = %s %s; want POST /auth/permissions", r.Method, r.URL)
 			}
 			for name, want := range map[string]string{
-				"Authorization": "Bearer the-token", "Content-Type": "application/json",
+				"Authorization": tc.wantAuth, "Content-Type": "application/json",
 				"Accept": "application/json", "X-Request-ID": "id.1_A-b",
 				"X-Walera-Secret": "the-secret",
 			} {
@@ -213,7 +219,7 @@ func TestClient_SeparateTimeouts(t *testing.T) {
 		if _, err := c.OpenSession(t.Context(), "tok", ForwardedAuth{}, "users:1", "req"); err != nil {
 			t.Errorf("open: %v; want the longer timeout to apply", err)
 		}
-		_, err := c.RefreshSession(t.Context(), "tok", ForwardedAuth{}, "users:1", "req")
+		_, err := c.RefreshSession(t.Context(), "u1", "users:1", "req")
 		var unavailable *UnavailableError
 		if !errors.As(err, &unavailable) {
 			t.Errorf("refresh: err = %v; want the shorter timeout to apply", err)
@@ -326,7 +332,7 @@ func TestClient_DoesNotFollowRedirects(t *testing.T) {
 				return answer(200, validBody), nil
 			}
 			resp := answer(http.StatusTemporaryRedirect, "")
-			resp.Header = http.Header{"Location": {"http://other.example/auth/sessions"}}
+			resp.Header = http.Header{"Location": {"http://other.example/auth/permissions"}}
 			return resp, nil
 		})
 	_, err := c.OpenSession(t.Context(), "tok", c.ForwardedFromRequest(handshake()), "users:42", "req")

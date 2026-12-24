@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
+	"weak"
 
 	"github.com/rs/zerolog"
 
@@ -338,16 +341,20 @@ func TestStream_HeartbeatFollowsPrelude(t *testing.T) {
 	kit.bc.waitSubs(t, 1)[0].Drop("test")
 }
 
-// The refresh repeats the client's own credentials. The backend sends no TTL, so
-// the configured one applies.
+// Only the opening carries the client's credentials. The backend sends no TTL,
+// so the configured one applies.
 func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil)
 	kit.h.cfg.DefaultTTL = 50 * time.Millisecond
 	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
 		n := kit.backend.hits.Load()
-		if bearer, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie"); bearer != "Bearer valid" || cookie != "session=s1" {
-			t.Errorf("backend call %d has Authorization %q and Cookie %q; want the client's", n, bearer, cookie)
+		wantBearer, wantCookie := "Bearer valid", "session=s1"
+		if n > 1 {
+			wantBearer, wantCookie = "", ""
+		}
+		if bearer, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie"); bearer != wantBearer || cookie != wantCookie {
+			t.Errorf("backend call %d has Authorization %q and Cookie %q; want %q and %q", n, bearer, cookie, wantBearer, wantCookie)
 		}
 		if n > 1 {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -401,7 +408,7 @@ func TestClientIP_IsPeerAddressAndIgnoresXFF(t *testing.T) {
 	}
 }
 
-// The request must not keep a second copy of the credentials refresh replays,
+// The request lives as long as the stream and must not keep the credentials,
 // even when it is rejected.
 func TestReadCredentials_ScrubsRequest(t *testing.T) {
 	t.Parallel()
@@ -436,5 +443,44 @@ func TestReadCredentials_ScrubsRequest(t *testing.T) {
 				t.Errorf("backend hits = %d; want 0", got)
 			}
 		})
+	}
+}
+
+// A dump of the process must not give away everybody who is connected.
+func TestHandshake_OpenStreamKeepsNoCredentials(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	mux := http.NewServeMux()
+	kit.h.Routes(mux)
+	names := []string{"Authorization", "Cookie", "X-Api-Key"}
+	values := make(chan weak.Pointer[byte], len(names))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range names {
+			values <- weak.Make(unsafe.StringData(r.Header.Get(name))) //nolint:gosec // G103: only a weak pointer can tell what is still in use
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(t.Context())
+	for _, name := range names { // long: the runtime packs short strings together
+		req.Header.Set(name, "Bearer session="+strings.Repeat("x", 64))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	readUntilContains(t, resp.Body, ":\n\n") // a heartbeat: the stream is running
+
+	for _, name := range names {
+		value := <-values
+		for deadline := time.Now().Add(2 * time.Second); value.Value() != nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("%s is still in use by the open stream", name)
+				break
+			}
+			runtime.GC()
+		}
 	}
 }

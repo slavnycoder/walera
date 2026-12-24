@@ -107,26 +107,26 @@ func (c *Client) ForwardedFromRequest(r *http.Request) ForwardedAuth {
 	return fwd
 }
 
-// OpenSession authorizes a new stream and asks for its snapshot.
+// OpenSession authorizes a new stream with the client's credentials and asks
+// for its snapshot.
 func (c *Client) OpenSession(ctx context.Context, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
-	return c.session(ctx, c.open, true, bearer, fwd, channel, requestID)
-}
-
-// RefreshSession re-checks the grant of a live stream.
-func (c *Client) RefreshSession(ctx context.Context, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
-	return c.session(ctx, c.refresh, false, bearer, fwd, channel, requestID)
-}
-
-func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, bearer string, fwd ForwardedAuth, channel, requestID string) (*Whitelist, error) {
-	// Credential gate: never make an unauthenticated backend call. The open
-	// proceeds when a bearer OR any forwarded cookie/header is present.
+	// Never ask the backend about nobody.
 	if bearer == "" && fwd.Empty() {
 		c.mc.AuthRequests("unauthorized").Inc()
 		return nil, &RefusedError{Status: http.StatusUnauthorized, Body: []byte(`{"reason":"missing_credentials"}`)}
 	}
+	return c.ask(ctx, c.open, map[string]string{"channel": channel}, bearer, fwd, requestID)
+}
 
-	body, _ := json.Marshal(map[string]any{"channel": channel, "snapshot": snapshot}) // a string and a bool cannot fail
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/auth/sessions", bytes.NewReader(body))
+// RefreshSession re-checks the grant of a live stream. It names the user:
+// the client's credentials are gone by then.
+func (c *Client) RefreshSession(ctx context.Context, userID, channel, requestID string) (*Whitelist, error) {
+	return c.ask(ctx, c.refresh, map[string]string{"channel": channel, "user_id": userID}, "", ForwardedAuth{}, requestID)
+}
+
+func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]string, bearer string, fwd ForwardedAuth, requestID string) (*Whitelist, error) {
+	body, _ := json.Marshal(question) // strings cannot fail
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/auth/permissions", bytes.NewReader(body))
 	if err != nil {
 		c.mc.AuthRequests("unavailable").Inc()
 		return nil, &UnavailableError{Cause: err}

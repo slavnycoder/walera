@@ -64,7 +64,7 @@ func Test13SecHandshakeAdmission(t *testing.T) {
 
 		time.Sleep(50 * time.Millisecond)
 		if hitsAfter := h.Auth.RequestCount(); hitsAfter != hitsBefore {
-			t.Errorf("auth backend received %d /auth/sessions call(s) for a 400-rejected handshake; want 0",
+			t.Errorf("auth backend received %d /auth/permissions call(s) for a 400-rejected handshake; want 0",
 				hitsAfter-hitsBefore)
 		}
 	})

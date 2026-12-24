@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -32,8 +31,6 @@ func newTestSession(t *testing.T, ttlSeconds int, log io.Writer, backend roundTr
 		InitialMap: grant,
 		Channel:    "orders:42",
 		DefaultTTL: time.Minute,
-		Bearer:     "tok-1",
-		Forwarded:  ForwardedAuth{Cookies: []*http.Cookie{{Name: "session_id", Value: "sess-1"}}},
 	}, SessionDeps{
 		Sub:    router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Table: "orders", PK: "42"}),
 		Client: newFakeClient(Defaults(), backend),
@@ -228,41 +225,28 @@ func TestSession_JitterSpreadsRefreshes(t *testing.T) {
 	})
 }
 
-func TestSession_RefreshSendsClientCredentials(t *testing.T) {
+func TestSession_RefreshAsksByUser(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, bearer string
-		want         []string // Authorization
-	}{
-		{"bearer_and_cookie", "tok-1", []string{"Bearer tok-1"}},
-		{"cookie_only", "", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ids := map[string]bool{}
-			s := newTestSession(t, 0, nil, func(r *http.Request) (*http.Response, error) {
-				if got := r.Header.Values("Authorization"); !slices.Equal(got, tc.want) {
-					t.Errorf("Authorization = %q; want %q", got, tc.want)
-				}
-				if got := r.Header.Get("Cookie"); got != "session_id=sess-1" {
-					t.Errorf("Cookie = %q; want the client's", got)
-				}
-				if body, _ := io.ReadAll(r.Body); string(body) != `{"channel":"orders:42","snapshot":false}` {
-					t.Errorf("body = %s; want the stream's channel, no snapshot", body)
-				}
-				ids[r.Header.Get("X-Request-ID")] = true
-				return answer(200, sessionBody), nil
-			})
-			s.cfg.Bearer = tc.bearer
-			s.tryRefresh(t.Context())
-			s.tryRefresh(t.Context())
-			if len(ids) != 2 || ids[""] {
-				t.Errorf("request IDs = %v; want a new one for each refresh", ids)
+	ids := map[string]bool{}
+	s := newTestSession(t, 0, nil, func(r *http.Request) (*http.Response, error) {
+		for _, name := range []string{"Authorization", "Cookie"} {
+			if got := r.Header.Values(name); len(got) != 0 {
+				t.Errorf("%s = %q; want none", name, got)
 			}
-			if got := s.deps.Sub.Reason(); got != "" {
-				t.Errorf("Reason = %q; want the stream alive", got)
-			}
-		})
+		}
+		if body, _ := io.ReadAll(r.Body); string(body) != `{"channel":"orders:42","user_id":"user-1"}` {
+			t.Errorf("body = %s; want the stream's channel and user", body)
+		}
+		ids[r.Header.Get("X-Request-ID")] = true
+		return answer(200, sessionBody), nil
+	})
+	s.tryRefresh(t.Context())
+	s.tryRefresh(t.Context())
+	if len(ids) != 2 || ids[""] {
+		t.Errorf("request IDs = %v; want a new one for each refresh", ids)
+	}
+	if got := s.deps.Sub.Reason(); got != "" {
+		t.Errorf("Reason = %q; want the stream alive", got)
 	}
 }
 

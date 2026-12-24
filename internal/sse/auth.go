@@ -49,7 +49,7 @@ func (h *Handler) writeJSON(w http.ResponseWriter, r *http.Request, status int, 
 	_ = json.NewEncoder(w).Encode(map[string]string{key: value})
 }
 
-// credentials are the client's own; they are replayed on every refresh.
+// credentials are the client's own; only opening the stream needs them.
 type credentials struct {
 	requestID string
 	bearer    string
@@ -74,10 +74,16 @@ func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (crede
 		cr.bearer = t
 	}
 	cr.fwd = h.deps.Auth.ForwardedFromRequest(r)
-	r.Header.Del("Authorization")
-	r.Header.Del("Cookie")
+	scrub := func(name string) {
+		// net/http keeps the values of all headers in one array: a deleted one
+		// would live as long as the others.
+		clear(r.Header[name])
+		delete(r.Header, name)
+	}
+	scrub("Authorization")
+	scrub("Cookie")
 	for name := range cr.fwd.Headers {
-		r.Header.Del(name)
+		scrub(name)
 	}
 	if cr.bearer == "" && cr.fwd.Empty() {
 		h.writeStatusOnlyError(w, r, http.StatusUnauthorized, 0)

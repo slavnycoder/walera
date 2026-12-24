@@ -25,11 +25,6 @@ type SessionConfig struct {
 
 	// DefaultTTL applies unless the backend sent its own; it is not capped.
 	DefaultTTL time.Duration
-
-	// Bearer and Forwarded are the client's own credentials, replayed on every
-	// refresh so logout and token expiry reach a live stream. Never logged.
-	Bearer    string
-	Forwarded ForwardedAuth
 }
 
 type SessionDeps struct {
@@ -105,11 +100,11 @@ func (s *Session) RefreshLoop(ctx context.Context) {
 	}
 }
 
-// tryRefresh re-checks the grant with the client's credentials. Only an
-// unavailable backend is retried; every other outcome confirms the grant or drops.
+// tryRefresh re-checks the grant. Only an unavailable backend is retried;
+// every other outcome confirms the grant or drops.
 func (s *Session) tryRefresh(ctx context.Context) {
 	for attempt := 0; ; attempt++ {
-		fresh, err := s.deps.Client.RefreshSession(ctx, s.cfg.Bearer, s.cfg.Forwarded, s.cfg.Channel, rand.Text())
+		fresh, err := s.deps.Client.RefreshSession(ctx, s.cfg.InitialMap.UserID, s.cfg.Channel, rand.Text())
 		if ctx.Err() != nil {
 			return // the stream is gone; nothing to refresh or report
 		}

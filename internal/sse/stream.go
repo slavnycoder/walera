@@ -117,8 +117,6 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 			InitialMap: grant,
 			Channel:    channel,
 			DefaultTTL: h.cfg.DefaultTTL,
-			Bearer:     cr.bearer,
-			Forwarded:  cr.fwd,
 		},
 		auth.SessionDeps{Sub: sub, Client: h.deps.Auth, Logger: h.deps.Logger},
 	)
@@ -137,6 +135,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 			return
 		}
 	}
+	cr = credentials{requestID: cr.requestID} // this frame lives as long as the stream
 	if sub.Context().Err() != nil {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
