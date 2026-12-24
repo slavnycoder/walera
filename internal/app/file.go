@@ -5,8 +5,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -62,14 +65,51 @@ func readFile(path string) (fileConfig, error) {
 		return fileConfig{}, errors.Join(errs...)
 	case errors.As(err, &invalid):
 		problem := tomlNoiseRe.ReplaceAllString(invalid.Error(), "")
-		if key := invalid.Key(); len(key) > 1 && strings.EqualFold(key[0], "aliases") {
+		switch key := invalid.Key(); {
+		case len(key) > 1 && strings.EqualFold(key[0], "aliases"):
 			problem = `must be "public.<table>" = "<alias>", both in quotes; put other settings above [aliases]`
+		case len(key) == 1 && strings.Contains(problem, "cannot decode TOML"):
+			problem = cmp.Or(wantedValue(key[0]), problem)
 		}
 		return fileConfig{}, fileError(invalid, problem)
 	case err != nil:
 		return fileConfig{}, errors.New("WALERA_CONFIG: the file is not valid TOML")
 	}
+
+	// go-toml ignores the case of a key, so the last of two spellings would win.
+	var keys map[string]any
+	_ = toml.Unmarshal(raw, &keys) // it was decoded above
+	seen := map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		name := strings.ToLower(key)
+		if seen[name] {
+			return fileConfig{}, fmt.Errorf("WALERA_CONFIG: key %q is set twice, in different letter case", name)
+		}
+		seen[name] = true
+	}
 	return f, nil
+}
+
+// wantedValue says what a key of the file must hold.
+func wantedValue(key string) string {
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[fileConfig]()) {
+		if !strings.EqualFold(f.Tag.Get("toml"), key) {
+			continue
+		}
+		switch f.Type.Kind() {
+		case reflect.Slice:
+			return `must be a list of strings, like ["a", "b"]`
+		case reflect.Pointer:
+			return "must be a whole number"
+		case reflect.Bool:
+			return "must be true or false"
+		case reflect.String:
+			return "must be a string in quotes"
+		default:
+			return ""
+		}
+	}
+	return ""
 }
 
 func fileError(e *toml.DecodeError, problem string) error {

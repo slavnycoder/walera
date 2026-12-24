@@ -95,11 +95,12 @@ tables = ["public.shop_order"]
 [aliases]
 "public.shop_order" = "orders"
 "public.Item" = "items"
+"public.item" = "old_items"
 `)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (wal.Aliases{"public.shop_order": "orders", "public.Item": "items"}); !maps.Equal(cfg.WAL.Aliases, want) {
+	if want := (wal.Aliases{"public.shop_order": "orders", "public.Item": "items", "public.item": "old_items"}); !maps.Equal(cfg.WAL.Aliases, want) {
 		t.Errorf("aliases = %v; want %v", cfg.WAL.Aliases, want)
 	}
 }
@@ -135,10 +136,14 @@ func TestConfigFile_Errors(t *testing.T) {
 		"unknown section":   {"[auth]\nurl = '" + secret + "'", `key "auth`},
 		"database url":      {"database_url = 'postgres://u:" + secret + "@db/app'", `line 1, key "database_url": holds a password`},
 		"repeated key":      {"auth_ttl = '1m'\nauth_ttl = '" + secret + "'", `line 2, key "auth_ttl"`},
-		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections": cannot decode TOML string`},
+		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections": must be a whole number`},
 		"huge number":       {"max_connections = 1e98765", `line 1, key "max_connections": unable to parse float`},
-		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables": cannot decode TOML string`},
-		"number in a list":  {"tables = ['" + secret + "', 98765]", `line 1, key "tables": cannot decode TOML integer`},
+		"text for a list":   {"\ntables = '" + secret + "'", `line 2, key "tables": must be a list of strings, like ["a", "b"]`},
+		"number in a list":  {"tables = ['" + secret + "', 98765]", `line 1, key "tables": must be a list of strings, like ["a", "b"]`},
+		"number for a flag": {"auth_allow_plaintext = 98765", `line 1, key "auth_allow_plaintext": must be true or false`},
+		"number for text":   {"auth_ttl = 98765", `line 1, key "auth_ttl": must be a string in quotes`},
+		"upper-case key":    {"AUTH_TTL = 98765", `line 1, key "AUTH_TTL": must be a string in quotes`},
+		"key in two cases":  {"auth_url = 'https://a'\nAUTH_URL = 'https://" + secret + "'", `key "auth_url" is set twice`},
 		"no quotes":         {"auth_url = " + secret, `line 1: unexpected character at start of value`},
 		"text after value":  {"auth_url = 'https://a'" + secret, `line 1: expected newline`},
 		"open string":       {"auth_url = \"" + secret, `line 1`},
