@@ -14,12 +14,13 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
 ### Changed
 
 - **Breaking:** `/readyz` answers exactly like `/healthz`: `200` with an empty body, or `503`
-  with `pg disconnected`. The JSON body is gone; the status codes are the same.
+  with `pg disconnected`. The JSON body is gone; the status codes are the same. The `503`
+  body of `/healthz` now ends with a newline.
 - **Breaking:** `/healthz`, `/readyz` and `/metrics` send no CORS headers. They are not for
   browsers, and the public proxy should not pass them.
 - The log messages `HandleInsert error; change skipped`, `HandleUpdate error; …` and
   `HandleDelete error; …` are one now: `change skipped`. Its `error` names the operation and
-  the table.
+  the table, or the table's OID if Walera skips that table.
 - `WALERA_PUBLICATION` may be `walera`: PostgreSQL never confuses it with a slot name.
 
 ### Removed

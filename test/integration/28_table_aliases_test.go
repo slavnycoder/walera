@@ -79,6 +79,9 @@ cors_origins = ["https://app.example"]
 	if row.StatusCode != http.StatusOK || all.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d and %d; want 200; stderr:\n%s", row.StatusCode, all.StatusCode, bin.Stderr())
 	}
+	if got := row.Header.Get("Access-Control-Allow-Origin"); got != "https://app.example" {
+		t.Errorf("Access-Control-Allow-Origin = %q; want the origin from the file", got)
+	}
 	rowGot.waitFor(t, "initial_data", 15*time.Second)
 	allGot.waitFor(t, "initial_data", 15*time.Second)
 	// Sent as one query, so all statements share a transaction.

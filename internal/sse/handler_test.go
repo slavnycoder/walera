@@ -180,7 +180,7 @@ func TestHandler_OpensStream(t *testing.T) {
 		{"all_rows", "users/all", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32, "users:all"},
 		{"all_rows_escaped", "users/a%6Cl", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32, "users:all"},
 		{"longest_names", longTable + "/" + longPK, router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: longTable, PK: longPK, StartLSN: 0x200}, 16, longTable + ":" + longPK},
-		{"unknown_parameter", "users/42?since_lsn=garbage", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x200}, 16, "users:42"},
+		{"unknown_parameter", "users/42?since_lsn=0/300", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x200}, 16, "users:42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

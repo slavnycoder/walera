@@ -72,11 +72,7 @@ func TestHandleRow_InsertMapsTypes(t *testing.T) {
 	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(10, pglogrepl.LSN(1000)))
 
-	insMsg := &pglogrepl.InsertMessage{
-		RelationID: 42,
-		Tuple:      fakeTupleData([]fakeCol{textCol("99"), textCol("hello")}),
-	}
-	if err := b.HandleRow(OpInsert, insMsg.RelationID, nil, insMsg.Tuple, cache); err != nil {
+	if err := b.HandleRow(OpInsert, 42, nil, fakeTupleData([]fakeCol{textCol("99"), textCol("hello")}), cache); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 
@@ -138,12 +134,7 @@ func TestHandleRow_UpdateAbsenceNotNull(t *testing.T) {
 	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(20, pglogrepl.LSN(2000)))
 
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 99,
-
-		NewTuple: fakeTupleData([]fakeCol{textCol("1"), toastCol(), textCol("new_b")}),
-	}
-	if err := b.HandleRow(OpUpdate, updMsg.RelationID, updMsg.OldTuple, updMsg.NewTuple, cache); err != nil {
+	if err := b.HandleRow(OpUpdate, 99, nil, fakeTupleData([]fakeCol{textCol("1"), toastCol(), textCol("new_b")}), cache); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -175,11 +166,7 @@ func TestHandleRow_DeletePKOnly(t *testing.T) {
 	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(30, pglogrepl.LSN(3000)))
 
-	delMsg := &pglogrepl.DeleteMessage{
-		RelationID: 42,
-		OldTuple:   fakeTupleData([]fakeCol{textCol("77"), textCol("")}),
-	}
-	if err := b.HandleRow(OpDelete, delMsg.RelationID, delMsg.OldTuple, nil, cache); err != nil {
+	if err := b.HandleRow(OpDelete, 42, fakeTupleData([]fakeCol{textCol("77"), textCol("")}), nil, cache); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 
@@ -235,11 +222,7 @@ func TestHandleRow_UpdateNullValue(t *testing.T) {
 	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(50, pglogrepl.LSN(5000)))
 
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 42,
-		NewTuple:   fakeTupleData([]fakeCol{textCol("3"), nullCol()}),
-	}
-	if err := b.HandleRow(OpUpdate, updMsg.RelationID, updMsg.OldTuple, updMsg.NewTuple, cache); err != nil {
+	if err := b.HandleRow(OpUpdate, 42, nil, fakeTupleData([]fakeCol{textCol("3"), nullCol()}), cache); err != nil {
 		t.Fatalf("update with NULL: %v", err)
 	}
 
@@ -262,11 +245,7 @@ func TestHandleRow_InsertUnknownRelation(t *testing.T) {
 	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
 
-	insMsg := &pglogrepl.InsertMessage{
-		RelationID: 9999,
-		Tuple:      fakeTupleData([]fakeCol{textCol("1")}),
-	}
-	err := b.HandleRow(OpInsert, insMsg.RelationID, nil, insMsg.Tuple, cache)
+	err := b.HandleRow(OpInsert, 9999, nil, fakeTupleData([]fakeCol{textCol("1")}), cache)
 	if err == nil {
 		t.Error("expected error for unknown relation OID, got nil")
 	}
@@ -276,11 +255,7 @@ func TestHandleRow_InsertWithoutBegin(t *testing.T) {
 	cache, _ := fakeRelationCache()
 	b := &txBuilder{}
 
-	insMsg := &pglogrepl.InsertMessage{
-		RelationID: 42,
-		Tuple:      fakeTupleData([]fakeCol{textCol("1"), textCol("x")}),
-	}
-	if err := b.HandleRow(OpInsert, insMsg.RelationID, nil, insMsg.Tuple, cache); err != nil {
+	if err := b.HandleRow(OpInsert, 42, nil, fakeTupleData([]fakeCol{textCol("1"), textCol("x")}), cache); err != nil {
 		t.Errorf("an insert without Begin should return nil, got %v", err)
 	}
 }

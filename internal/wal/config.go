@@ -34,8 +34,7 @@ type Config struct {
 	Aliases Aliases
 }
 
-// Defaults are Walera's WAL settings. Only PublicationName, Tables and Aliases
-// are configurable; the DSNs come from WALERA_DATABASE_URL.
+// Defaults are Walera's WAL settings; the DSNs come from WALERA_DATABASE_URL.
 func Defaults() Config {
 	return Config{PublicationName: "walera_pub"}
 }

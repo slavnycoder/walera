@@ -35,6 +35,7 @@ lint:
 		exit 1; \
 	}
 	golangci-lint run ./...
+	golangci-lint run --build-tags=integration ./...
 
 # Build the production container image as `walera:dev`; the CI
 # pipeline retags with the release semver before pushing to a registry.
