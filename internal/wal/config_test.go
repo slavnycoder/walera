@@ -91,6 +91,36 @@ func TestDeriveDSNs(t *testing.T) {
 	})
 }
 
+func TestDeriveDSNs_PgxOnlyParameters(t *testing.T) {
+	admin, repl, err := wal.DeriveDSNs("postgres://u@h/db?default_query_exec_mode=exec&statement_cache_capacity=1&description_cache_capacity=2&application_name=x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"default_query_exec_mode", "statement_cache_capacity", "description_cache_capacity"} {
+		if !strings.Contains(admin, name) {
+			t.Errorf("the ordinary connection lost %s", name)
+		}
+		if strings.Contains(repl, name) {
+			t.Errorf("the replication connection has %s, which PostgreSQL refuses", name)
+		}
+	}
+	if !strings.Contains(repl, "application_name=x") {
+		t.Error("the replication connection lost application_name")
+	}
+}
+
+func TestDeriveDSNs_ParameterWithoutValue(t *testing.T) {
+	_, _, err := wal.DeriveDSNs("postgres://u@h/db?password=ab&s3cret")
+	if err == nil || !strings.Contains(err.Error(), "%26") || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("err = %v; want a hint about %%26 without the text itself", err)
+	}
+	for _, url := range []string{"postgres://u@h/db?", "postgres://u@h/db?sslmode=disable&", "postgres://u@h/db?&sslmode=disable", "postgres://u@h/db?application_name="} {
+		if _, _, err := wal.DeriveDSNs(url); err != nil {
+			t.Errorf("%s: %v", url, err)
+		}
+	}
+}
+
 func TestValidate_Rejects(t *testing.T) {
 	cases := []struct {
 		name   string

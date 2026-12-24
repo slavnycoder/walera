@@ -94,6 +94,12 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 	if err != nil {
 		return "", "", invalid
 	}
+	for _, param := range strings.Split(adminURL.RawQuery, "&") {
+		if param != "" && !strings.Contains(param, "=") {
+			return "", "", config.FormatError("WALERA_DATABASE_URL", "",
+				"has a parameter without a value", "write & in the password as %26")
+		}
+	}
 	adminQuery := adminURL.Query()
 	for key := range adminQuery {
 		if strings.EqualFold(key, "replication") {
@@ -111,6 +117,10 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 	}
 	u := *adminURL
 	q := u.Query()
+	// Only pgx knows these; PostgreSQL refuses a connection that sends them.
+	for _, name := range []string{"default_query_exec_mode", "statement_cache_capacity", "description_cache_capacity"} {
+		q.Del(name)
+	}
 	q.Set("replication", "database")
 	u.RawQuery = q.Encode()
 	return admin, u.String(), nil

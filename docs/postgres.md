@@ -20,6 +20,9 @@ PostgreSQL 19 works with its default `wal_level = replica`: it turns logical
 decoding on when Walera creates its slot and off again when no logical slot is
 left. `SHOW effective_wal_level` tells the current state.
 
+Commits made with `synchronous_commit = off` reach Walera up to about 200 ms later, when
+the WAL writer flushes them.
+
 Connect Walera to PostgreSQL directly. PgBouncer and other poolers do not
 support the replication protocol.
 

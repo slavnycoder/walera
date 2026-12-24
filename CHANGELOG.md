@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([docs/postgres.md](docs/postgres.md#replication-slot)).
 - After a failover to a server with a lower WAL position, a new stream could receive
   transactions of the old server that were still queued.
+- With `default_query_exec_mode`, `statement_cache_capacity` or
+  `description_cache_capacity` in `WALERA_DATABASE_URL`, PostgreSQL refused the
+  replication connection and Walera reconnected without end. They now apply to the
+  startup checks only.
+- An unescaped `&` in `?password=` of `WALERA_DATABASE_URL` ended in a misleading error,
+  and the rest of the password could get into the log. A parameter without `=` now stops
+  the start with a hint to write `&` as `%26`.
 
 ## [5.1.0] - 2026-12-23
 
