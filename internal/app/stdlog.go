@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -11,7 +10,7 @@ import (
 type StdLog struct{ Logger zerolog.Logger }
 
 func (l StdLog) Write(p []byte) (int, error) {
-	level, msg := zerolog.WarnLevel, string(bytes.TrimSpace(p))
+	level, msg := zerolog.WarnLevel, strings.TrimSpace(string(p))
 	// The rest quotes the bytes, which can be row data.
 	const unsolicited = "Unsolicited response received on idle HTTP channel"
 	if strings.HasPrefix(msg, unsolicited) {

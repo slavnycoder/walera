@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -163,12 +162,9 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		// url.Error quotes the backend URL and hides only a password in it.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		err = unquoted(err)
+		// Always a *url.Error, as net/http documents. It quotes the backend URL
+		// and hides only a password in it.
+		err = unquoted(errors.Unwrap(err))
 		// The backend timeout is http.Client.Timeout, which leaves ctx alone:
 		// a done context means the caller left, not an outage.
 		if ctx.Err() != nil {
