@@ -269,8 +269,8 @@ development, such as the quick start.
 
 The secret, tokens, cookies, forwarded header values and `initial_data` are never
 logged. After the opening Walera neither uses nor stores the client's credentials, but a
-dump of its memory can still show those of connected clients
-([why](architecture.md#security-decisions)), so give it short-lived ones.
+dump of its memory can still show those of clients that are connected or were a moment
+ago ([why](architecture.md#security-decisions)), so give it short-lived ones.
 
 ## Table streams
 
