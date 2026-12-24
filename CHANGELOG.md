@@ -16,7 +16,9 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 - A client that stops reading, a laptop gone to sleep for example, is dropped with
   `slow_consumer` when a write to it stays blocked for 5 s. Writes now block once about
   128 KiB wait in the kernel; it used to be up to 4 MB, and a few hundred such clients could
-  exhaust the memory. Linux only.
+  exhaust the memory. The price: on a busy stream a live client may pause for less long,
+  because its queue fills before the 5 s are over. With 1,000 frames of 300 bytes a second
+  on a table stream 1 s is still fine, 2 s no longer; it used to take 4 s. Linux only.
 - Clients about four times slower are kept: the write limit is 64 KiB in 5 s instead of
   256 KiB. On every system.
 - A transaction with too many changes for a stream no longer closes it with

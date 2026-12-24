@@ -211,6 +211,11 @@ groups:
         for: 5m
         annotations:
           summary: More than 5% of auth backend calls fail; streams are refused or dropped.
+      - alert: WaleraNearlyFull
+        expr: sum without (type) (walera_subscribers_active) > 45000 # 90 % of WALERA_MAX_CONNECTIONS
+        for: 5m
+        annotations:
+          summary: Near the limit of connections; beyond it new streams get 503, which no log line or metric shows.
       - alert: WaleraSlowConsumers
         expr: increase(walera_subscriber_disconnects_total{reason="slow_consumer"}[15m]) > 10
         annotations:
@@ -282,8 +287,9 @@ limit of its container or (cgroup v2 only) systemd unit at startup:
 
 - The Go runtime collects garbage harder from 90 % of it. `GOMEMLIMIT` overrides this.
 - `WALERA_MAX_CONNECTIONS`, unless you set it, is at most 90 % of the limit divided by 64 KB:
-  3,686 streams with 256 MB. Further clients get `503`. A number of your own that does not
-  fit only logs a warning.
+  3,686 streams with 256 MB. Further clients get `503`, without a log line or a metric:
+  [watch the number of streams](#metrics). A number of your own that does not fit only logs
+  a warning.
 
 Snapshots come on top, see above. So does a transaction, held in memory until it commits even
 if nobody watches its tables: about 1 KB per changed row of a few columns, several times that
@@ -299,6 +305,7 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 | Message | Level | Meaning |
 | --- | --- | --- |
 | `WALERA_MAX_CONNECTIONS does not fit the memory limit: Walera may run out of memory` | warn | You set more `connections` than `fit`, the number Walera would choose for `memory_bytes`, the [limit](#memory). Set fewer or give Walera more memory. |
+| `the memory limit allows fewer connections; set WALERA_MAX_CONNECTIONS to choose the number` | info | Walera now takes at most `connections`, the number that fits `memory_bytes`, the [limit](#memory); put it into the [alert](#metrics) `WaleraNearlyFull`. |
 | `connecting to PostgreSQL for the startup checks` | info | If nothing follows, PostgreSQL does not answer. Walera gives up after 30 s per address. |
 | `the connection to PostgreSQL does not verify the server; set sslmode=verify-full (docs/postgres.md#tls)` | warn | Somebody in the network could read or change what PostgreSQL sends. Harmless on a private network (see [docs/postgres.md](postgres.md#tls)). |
 | `creating the publication; waiting for locks on its tables` | info | If `publication created` does not follow, another transaction holds a lock on one of the tables. Walera gives up 30 s after the checks began. |
