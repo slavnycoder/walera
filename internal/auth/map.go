@@ -13,7 +13,7 @@ const maxExpiry = 366 * 24 * time.Hour
 type Whitelist struct {
 	UserID string
 
-	Grant *Grant // shared: the router compares the pointers
+	Grant *Grant // not embedded: the router must get this shared pointer, not a Whitelist of each stream
 
 	TTLSeconds int
 

@@ -23,13 +23,13 @@ type Grant struct {
 }
 
 // Key is equal for two grants if and only if they expose the same tables and
-// columns, so that a re-check can tell a changed one. It is the full list, not a
-// hash: a collision would show one user the columns of another.
+// columns, so that a re-check can tell a changed one.
 func (g *Grant) Key() string { return g.key }
 
 // KeyFor is equal for two grants if and only if they expose the same columns of
 // these tables, so that their streams can share a frame. The tables must come in
-// the same order.
+// the same order. It is the full list, not a hash: a collision would show one user
+// the columns of another.
 func (g *Grant) KeyFor(tables []string) string {
 	if len(tables) == 1 {
 		return g.columns[tables[0]] // empty if not granted; no columns are "{}"
@@ -115,7 +115,7 @@ func parseGrant(tables []byte) (*Grant, error) {
 
 // grantCache keeps one grant for equal answers while any stream uses it: a large
 // one takes far more memory than its text, and much longer to parse than to look
-// up. Answers are compared as text, not by hash, for the reason given at Key.
+// up. Answers are compared as text, not by hash, for the reason given at KeyFor.
 type grantCache struct {
 	mu     sync.Mutex
 	grants map[string]weak.Pointer[Grant]

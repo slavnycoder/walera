@@ -143,7 +143,7 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 			groups[key] = append(groups[key], sub)
 		}
 	}
-	// One grant at a time: its copy of a large transaction is garbage before
+	// One frame at a time: its copy of a large transaction is garbage before
 	// the next one is made.
 	for _, subs := range groups {
 		b.serveGrant(tx, subs)
