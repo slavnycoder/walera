@@ -32,6 +32,8 @@ func waleraSeries(t *testing.T, r *Registry) []string {
 
 func TestRegistry_Series(t *testing.T) {
 	r := New()
+	var connected bool
+	r.ReportPGConnection(func() bool { return connected })
 	initial := []string{
 		"walera_pg_connection_status 0",
 		`walera_subscriber_disconnects_total{reason="auth_revoked"} 0`,
@@ -52,7 +54,7 @@ func TestRegistry_Series(t *testing.T) {
 	r.EventsSent("wildcard").Add(3)
 	r.SubscriberDisconnects("shutdown").Inc()
 	r.AuthRequests("ok").Inc()
-	r.PGConnectionStatus().Set(1)
+	connected = true
 	got := waleraSeries(t, r)
 	for _, want := range []string{
 		`walera_subscribers_active{type="exact"} 2`,

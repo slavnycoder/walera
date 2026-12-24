@@ -73,6 +73,11 @@ func TestPublicationHasSchemas_RealPG(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	conn := connAs(t, ctx, dsnFor(host, port, "walera", "walera"))
+	if version, err := serverVersion(ctx, conn); err != nil {
+		t.Fatal(err)
+	} else if version < 150000 {
+		t.Skip("FOR TABLES IN SCHEMA needs PostgreSQL 15")
+	}
 	for _, ddl := range []string{
 		"CREATE TABLE public.t1 (id int primary key)",
 		"CREATE PUBLICATION pub_schema FOR TABLES IN SCHEMA public",
@@ -121,7 +126,7 @@ func TestPublicationTables_RealPG(t *testing.T) {
 	}
 }
 
-func TestVerifyReplicationRole_RealPG(t *testing.T) {
+func TestPrereqs_RealPG(t *testing.T) {
 	host, port := bootPGSuper(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -135,13 +140,26 @@ func TestVerifyReplicationRole_RealPG(t *testing.T) {
 		}
 	}
 
+	// The container runs with the default wal_level, replica.
+	version, err := serverVersion(ctx, super)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slots, err := verifyPGPrereqs(ctx, super, zerolog.Nop())
+	if version >= 190000 && (err != nil || slots != 10) {
+		t.Errorf("verifyPGPrereqs = %d, %v; want the default 10 slots", slots, err)
+	}
+	if version < 190000 && (err == nil || !strings.Contains(err.Error(), `"wal_level" does not meet Walera's prerequisites (actual="replica" required="logical")`)) {
+		t.Errorf("verifyPGPrereqs: err = %v; want wal_level refused", err)
+	}
+
 	if err := verifyReplicationRole(ctx, super, zerolog.Nop()); err != nil {
 		t.Errorf("superuser: %v", err)
 	}
 	if err := verifyReplicationRole(ctx, connAs(t, ctx, dsnFor(host, port, "repl_role", "pw")), zerolog.Nop()); err != nil {
 		t.Errorf("REPLICATION role: %v", err)
 	}
-	err := verifyReplicationRole(ctx, connAs(t, ctx, dsnFor(host, port, "login_role", "pw")), zerolog.Nop())
+	err = verifyReplicationRole(ctx, connAs(t, ctx, dsnFor(host, port, "login_role", "pw")), zerolog.Nop())
 	if err == nil || !strings.Contains(err.Error(), "ALTER ROLE login_role REPLICATION") {
 		t.Errorf("LOGIN-only role: err = %v; want the remedy for it", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 
+	"github.com/walera/walera/internal/config"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -21,59 +22,62 @@ type bootstrapDB interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// verifyPGPrereqs returns max_replication_slots.
-func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) (maxSlots int, err error) {
-	readPGSetting := func(name string) (string, error) {
-		var setting string
-		if err := conn.QueryRow(ctx,
-			"SELECT setting FROM pg_settings WHERE name = $1",
-			name,
-		).Scan(&setting); err != nil {
-			return "", fmt.Errorf("failed to query pg_settings for prereq verification (%s): %w", name, err)
-		}
-		return setting, nil
-	}
-	failPGSetting := func(name, setting, required string) error {
-		return fmt.Errorf(
-			"PostgreSQL setting %q does not meet Walera's prerequisites (actual=%q required=%q) — edit postgresql.conf and restart the server",
-			name, setting, required,
-		)
-	}
-	verifyAtLeastOne := func(name string) (int, error) {
-		setting, err := readPGSetting(name)
-		if err != nil {
-			return 0, err
-		}
-		n, err := strconv.Atoi(setting)
-		if err != nil || n < 1 {
-			return 0, failPGSetting(name, setting, ">= 1")
-		}
-		logger.Info().Str("setting", name).Str("value", setting).Msg("postgres prereq verified")
-		return n, nil
-	}
-	setting, err := readPGSetting("wal_level")
+// PrepareDatabase checks PostgreSQL and creates a missing publication, over a
+// connection of its own that nothing needs afterwards.
+func PrepareDatabase(ctx context.Context, cfg wal.Config, logger zerolog.Logger) error {
+	conn, err := pgx.Connect(ctx, cfg.PostgresDSN)
 	if err != nil {
-		return 0, err
+		return fmt.Errorf("connect to PostgreSQL: %w", config.ConnectError(err))
 	}
-	if setting != "logical" {
-		version, err := serverVersion(ctx, conn)
-		if err != nil {
-			return 0, err
-		}
-		// PostgreSQL 19 raises replica to logical by itself while a slot exists.
-		if version < 190000 {
-			return 0, failPGSetting("wal_level", setting, "logical")
-		}
-		if setting != "replica" {
-			return 0, failPGSetting("wal_level", setting, "replica or logical")
-		}
+	defer conn.Close(context.Background()) //nolint:errcheck
+	return prepareDatabase(ctx, cfg, logger, conn)
+}
+
+func prepareDatabase(ctx context.Context, cfg wal.Config, logger zerolog.Logger, conn bootstrapDB) error {
+	maxSlots, err := verifyPGPrereqs(ctx, conn, logger)
+	if err != nil {
+		return err
 	}
-	logger.Info().Str("setting", "wal_level").Str("value", setting).Msg("postgres prereq verified")
-	if maxSlots, err = verifyAtLeastOne("max_replication_slots"); err != nil {
-		return 0, err
+	if err := verifyReplicationRole(ctx, conn, logger); err != nil {
+		return err
 	}
-	if _, err := verifyAtLeastOne("max_wal_senders"); err != nil {
-		return 0, err
+	if err := bootstrapPublication(ctx, conn, cfg, logger); err != nil {
+		return err
+	}
+	checkSlotHeadroom(ctx, conn, maxSlots, cfg.SlotHeadroomMin, logger)
+	return nil
+}
+
+// verifyPGPrereqs returns max_replication_slots.
+func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) (int, error) {
+	var walLevel string
+	var maxSlots, maxSenders, version int
+	if err := conn.QueryRow(ctx,
+		"SELECT current_setting('wal_level'), current_setting('max_replication_slots')::int, "+
+			"current_setting('max_wal_senders')::int, current_setting('server_version_num')::int",
+	).Scan(&walLevel, &maxSlots, &maxSenders, &version); err != nil {
+		return 0, fmt.Errorf("failed to query pg_settings for prereq verification: %w", err)
+	}
+	wantLevel, levelOK := "logical", walLevel == "logical"
+	// PostgreSQL 19 raises replica to logical by itself while a slot exists.
+	if version >= 190000 {
+		wantLevel, levelOK = "replica or logical", levelOK || walLevel == "replica"
+	}
+	for _, s := range []struct {
+		name, value, required string
+		ok                    bool
+	}{
+		{"wal_level", walLevel, wantLevel, levelOK},
+		{"max_replication_slots", strconv.Itoa(maxSlots), ">= 1", maxSlots >= 1},
+		{"max_wal_senders", strconv.Itoa(maxSenders), ">= 1", maxSenders >= 1},
+	} {
+		if !s.ok {
+			return 0, fmt.Errorf(
+				"PostgreSQL setting %q does not meet Walera's prerequisites (actual=%q required=%q) — edit postgresql.conf and restart the server",
+				s.name, s.value, s.required,
+			)
+		}
+		logger.Info().Str("setting", s.name).Str("value", s.value).Msg("postgres prereq verified")
 	}
 	return maxSlots, nil
 }
@@ -132,14 +136,6 @@ func lookupPublication(ctx context.Context, conn bootstrapDB, name string) (exis
 	return true, allTables, nil
 }
 
-func errAllTablesPublication(name string) error {
-	return fmt.Errorf(
-		"publication %q is FOR ALL TABLES, which streams every table in the database — "+
-			"recreate it with an explicit table list: DROP PUBLICATION %s; CREATE PUBLICATION %s FOR TABLE <list>",
-		name, name, name,
-	)
-}
-
 // publicationHasSchemas reports whether the publication includes whole
 // schemas (FOR TABLES IN SCHEMA, PG 15+). PG 14 has no such publications.
 func publicationHasSchemas(ctx context.Context, conn bootstrapDB, name string) (bool, error) {
@@ -158,14 +154,6 @@ func publicationHasSchemas(ctx context.Context, conn bootstrapDB, name string) (
 		return false, fmt.Errorf("publication schema check failed (%s): %w", name, err)
 	}
 	return has, nil
-}
-
-func errSchemaPublication(name string) error {
-	return fmt.Errorf(
-		"publication %q includes FOR TABLES IN SCHEMA, which streams every table in the schema — "+
-			"recreate it with an explicit list: DROP PUBLICATION %s; CREATE PUBLICATION %s FOR TABLE <list>",
-		name, name, name,
-	)
 }
 
 // createdMeanwhile reports whether CREATE PUBLICATION failed because another
@@ -201,7 +189,14 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 		_, createErr := conn.Exec(ctx, ddl)
 		if createErr == nil {
 			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
-			return checkAliases(ctx, conn, cfg)
+			if len(cfg.Aliases) == 0 {
+				return nil
+			}
+			published, err := publicationTables(ctx, conn, cfg.PublicationName)
+			if err != nil {
+				return fmt.Errorf("aliases cannot be checked: %w", err)
+			}
+			return cfg.Aliases.CheckTables(published)
 		}
 		if createdMeanwhile(createErr) {
 			if exists, allTables, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
@@ -214,37 +209,31 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 		logger.Info().Str("publication", cfg.PublicationName).Msg("publication was just created by another instance; checking it")
 	}
 	if allTables {
-		return errAllTablesPublication(cfg.PublicationName)
+		return fmt.Errorf(
+			"publication %q is FOR ALL TABLES, which streams every table in the database — "+
+				"recreate it with an explicit table list: DROP PUBLICATION %s; CREATE PUBLICATION %s FOR TABLE <list>",
+			cfg.PublicationName, cfg.PublicationName, cfg.PublicationName,
+		)
 	}
 	if hasSchemas, err := publicationHasSchemas(ctx, conn, cfg.PublicationName); err != nil {
 		return err
 	} else if hasSchemas {
-		return errSchemaPublication(cfg.PublicationName)
-	}
-	var tableCount int
-	if err := conn.QueryRow(ctx,
-		"SELECT count(*) FROM pg_publication_tables WHERE pubname = $1",
-		cfg.PublicationName,
-	).Scan(&tableCount); err != nil {
-		return fmt.Errorf("publication table count failed (%s): %w", cfg.PublicationName, err)
-	}
-	if tableCount == 0 {
-		return fmt.Errorf("publication %q has no tables — add tables with ALTER PUBLICATION %s ADD TABLE <list>", cfg.PublicationName, cfg.PublicationName)
-	}
-	logger.Info().Str("publication", cfg.PublicationName).Int("table_count", tableCount).Msg("publication check passed")
-	if len(cfg.Tables) > 0 {
-		bootstrapVerifyTables(ctx, conn, cfg.PublicationName, cfg.Tables, logger)
-	}
-	return checkAliases(ctx, conn, cfg)
-}
-
-func checkAliases(ctx context.Context, conn bootstrapDB, cfg wal.Config) error {
-	if len(cfg.Aliases) == 0 {
-		return nil
+		return fmt.Errorf(
+			"publication %q includes FOR TABLES IN SCHEMA, which streams every table in the schema — "+
+				"recreate it with an explicit list: DROP PUBLICATION %s; CREATE PUBLICATION %s FOR TABLE <list>",
+			cfg.PublicationName, cfg.PublicationName, cfg.PublicationName,
+		)
 	}
 	published, err := publicationTables(ctx, conn, cfg.PublicationName)
 	if err != nil {
-		return fmt.Errorf("aliases cannot be checked: %w", err)
+		return err
+	}
+	if len(published) == 0 {
+		return fmt.Errorf("publication %q has no tables — add tables with ALTER PUBLICATION %s ADD TABLE <list>", cfg.PublicationName, cfg.PublicationName)
+	}
+	logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(published)).Msg("publication check passed")
+	if len(cfg.Tables) > 0 {
+		bootstrapVerifyTables(cfg.PublicationName, cfg.Tables, published, logger)
 	}
 	return cfg.Aliases.CheckTables(published)
 }
@@ -289,15 +278,9 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots, headroom
 		Msg("slot headroom check passed")
 }
 
-func bootstrapVerifyTables(ctx context.Context, conn bootstrapDB, publication string, want []string, logger zerolog.Logger) {
-	published, err := publicationTables(ctx, conn, publication)
-	if err != nil {
-		logger.Warn().Err(err).Str("publication", publication).
-			Msg("bootstrap: could not compare the publication with WALERA_TABLES")
-		return
-	}
+func bootstrapVerifyTables(publication string, want, published []string, logger zerolog.Logger) {
 	missing := slices.DeleteFunc(slices.Clone(want), func(t string) bool { return slices.Contains(published, t) })
-	extra := slices.DeleteFunc(published, func(t string) bool { return slices.Contains(want, t) })
+	extra := slices.DeleteFunc(slices.Clone(published), func(t string) bool { return slices.Contains(want, t) })
 	slices.Sort(missing)
 	slices.Sort(extra)
 	if len(missing) == 0 && len(extra) == 0 {

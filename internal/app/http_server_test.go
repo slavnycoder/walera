@@ -48,20 +48,31 @@ type connectedWAL struct{}
 func (connectedWAL) Connected() bool           { return true }
 func (connectedWAL) CurrentLSN() pglogrepl.LSN { return 0 }
 
-// streamServer is InitializeApp without PostgreSQL behind it.
-func streamServer(cfg AppConfig) (*http.Server, *limits.Limits) {
-	reg := metrics.New()
-	lim := limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()})
-	mux := http.NewServeMux()
-	sse.NewHandler(cfg.SSE, sse.Deps{
-		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
-		WAL:         connectedWAL{},
-		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
-		Limits:      lim,
-		Logger:      zerolog.Nop(),
-		Metrics:     reg,
-	}).Routes(mux)
-	return newHTTPServer(cfg, mux), lim
+func serve(t *testing.T, srv *http.Server) (addr string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String()
+}
+
+func TestHTTPServer_HeaderLimit(t *testing.T) {
+	addr := serve(t, newHTTPServer(AppConfig{}, http.NotFoundHandler()))
+	for size, want := range map[int]int{12 << 10: http.StatusNotFound, 32 << 10: http.StatusRequestHeaderFieldsTooLarge} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr, nil)
+		req.Header.Set("X-Large", strings.Repeat("x", size))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%d bytes of headers: status %d, want %d", size, resp.StatusCode, want)
+		}
+	}
 }
 
 func TestHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
@@ -87,15 +98,17 @@ func TestHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 			cfg.Auth.BackendURL = backend.URL
 			cfg.SSE.WriteTimeout = 300 * time.Millisecond
 			cfg.Limits.GlobalConcurrent = 1
-			srv, lim := streamServer(cfg)
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			go func() { _ = srv.Serve(ln) }()
-			defer srv.Close()
+			reg, lim, mux := metrics.New(), limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()}), http.NewServeMux()
+			sse.NewHandler(cfg.SSE, sse.Deps{
+				Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
+				WAL:         connectedWAL{},
+				Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
+				Limits:      lim,
+				Logger:      zerolog.Nop(),
+				Metrics:     reg,
+			}).Routes(mux)
 
-			conn, err := net.Dial("tcp", ln.Addr().String())
+			conn, err := net.Dial("tcp", serve(t, newHTTPServer(cfg, mux)))
 			if err != nil {
 				t.Fatal(err)
 			}

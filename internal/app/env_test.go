@@ -48,7 +48,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		"WALERA_MAX_CONNECTIONS=200",
 		"WALERA_MAX_STREAMS_PER_USER=7",
 		"WALERA_LOG_LEVEL=Debug",
-		"WALERA_CONFIG="+writeConfig(t, "[aliases]\n'public.a' = 'orders'"),
+		"WALERA_CONFIG="+writeConfig(t, "[aliases]\n'public.a' = 'orders'\n'public.Item' = 'items'\n'public.item' = 'old_items'"),
 	)
 	env[1] = "WALERA_AUTH_URL=http://auth:8000"
 	cfg, err := LoadFromEnv(env)
@@ -63,7 +63,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		t.Errorf("parsed wrong: %+v", cfg)
 	}
 	// InitializeApp passes this on as it is, so a field left out or wrong shows here.
-	aliases := wal.Aliases{"public.a": "orders"}
+	aliases := wal.Aliases{"public.a": "orders", "public.Item": "items", "public.item": "old_items"} // matched exactly, so not folded
 	if want := (sse.Config{
 		CORSOrigins:       []string{"https://app.example"},
 		HeartbeatInterval: 15 * time.Second,
@@ -155,23 +155,6 @@ func TestLoadFromEnv_DSNRequiresPostgresScheme(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_InvalidValues(t *testing.T) {
-	for _, kv := range []string{
-		"WALERA_AUTH_TTL=500ms",
-		"WALERA_MAX_CONNECTIONS=0",
-		"WALERA_MAX_STREAMS_PER_USER=-5",
-		"WALERA_ADDR=:0",
-		"WALERA_ADDR=:99999",
-	} {
-		t.Run(kv, func(t *testing.T) {
-			name, _, _ := strings.Cut(kv, "=")
-			if _, err := LoadFromEnv(append(baseEnv(), kv)); err == nil || !strings.Contains(err.Error(), name) {
-				t.Fatalf("%s: err = %v; want an error naming the variable", kv, err)
-			}
-		})
-	}
-}
-
 func TestLoadFromEnv_NamesInvalidListEntry(t *testing.T) {
 	_, err := LoadFromEnv(append(baseEnv(),
 		"WALERA_AUTH_FORWARD_COOKIES=session_id,bad name", "WALERA_AUTH_FORWARD_HEADERS=X-Trace,bad name"))
@@ -208,9 +191,14 @@ func TestLoadFromEnv_InvalidValuesNotEchoed(t *testing.T) {
 		"WALERA_MAX_CONNECTIONS=" + secret,
 		"WALERA_MAX_STREAMS_PER_USER=" + secret,
 		"WALERA_LOG_LEVEL=" + secret,
+		"WALERA_AUTH_TTL=500ms",
+		"WALERA_MAX_CONNECTIONS=0",
+		"WALERA_MAX_STREAMS_PER_USER=-5",
+		"WALERA_ADDR=:0",
+		"WALERA_ADDR=:99999",
 	} {
 		name, _, _ := strings.Cut(kv, "=")
-		t.Run(name, func(t *testing.T) {
+		t.Run(kv, func(t *testing.T) {
 			_, err := LoadFromEnv(append(baseEnv(), kv))
 			if err == nil || !strings.Contains(err.Error(), name) {
 				t.Fatalf("err = %v; want an error naming %s", err, name)
@@ -268,14 +256,6 @@ func TestLoadFromEnv_RejectsServiceLinkNearMisses(t *testing.T) {
 				t.Fatalf("err = %v; want %s rejected as unknown", err, name)
 			}
 		})
-	}
-}
-
-func TestServiceLinkRe_NeverMatchesRealNames(t *testing.T) {
-	for _, name := range envVars {
-		if k8sServiceLinkRe.MatchString(name) {
-			t.Errorf("%s matches the service-link exemption", name)
-		}
 	}
 }
 

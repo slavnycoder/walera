@@ -15,6 +15,7 @@ import (
 // Routes mounts the endpoints. connected reports whether Walera has a
 // replication slot; it is asked on every request.
 func Routes(mux *http.ServeMux, connected func() bool, m *metrics.Registry, corsOrigins []string) {
+	m.ReportPGConnection(connected)
 	metricsHandler := promhttp.HandlerFor(m.Gatherer(), promhttp.HandlerOpts{
 		EnableOpenMetrics: true,
 		ErrorHandling:     promhttp.ContinueOnError,
@@ -40,14 +41,7 @@ func Routes(mux *http.ServeMux, connected func() bool, m *metrics.Registry, cors
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = fmt.Fprintf(w, `{"reason":"pg disconnected","checked_at":%q}`, time.Now().UTC().Format(time.RFC3339Nano))
 	})
-	handle("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		status := 0.0
-		if connected() {
-			status = 1
-		}
-		m.PGConnectionStatus().Set(status)
-		metricsHandler.ServeHTTP(w, r)
-	})
+	handle("GET /metrics", metricsHandler.ServeHTTP)
 }
 
 func withCORS(origins []string, h http.HandlerFunc) http.HandlerFunc {

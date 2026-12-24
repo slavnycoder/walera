@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -46,17 +47,12 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	var unknown []string
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
-		if !strings.HasPrefix(k, "WALERA_") {
-			continue
-		}
-		if !slices.Contains(envVars, k) {
-			if k8sServiceLinkRe.MatchString(k) {
-				continue
-			}
+		switch {
+		case slices.Contains(envVars, k):
+			env[k] = v
+		case strings.HasPrefix(k, "WALERA_") && !k8sServiceLinkRe.MatchString(k):
 			unknown = append(unknown, k)
-			continue
 		}
-		env[k] = v
 	}
 	var errs []error
 	if len(unknown) > 0 {
@@ -86,20 +82,14 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	}
 
 	// DeriveDSNs reports a missing WALERA_DATABASE_URL itself.
-	admin, repl, err := wal.DeriveDSNs(env["WALERA_DATABASE_URL"]) // never echoes the DSN
-	if err != nil {
-		errs = append(errs, err)
-	}
-	cfg.WAL.PostgresDSN, cfg.WAL.ReplicationDSN = admin, repl
+	var err error
+	cfg.WAL.PostgresDSN, cfg.WAL.ReplicationDSN, err = wal.DeriveDSNs(env["WALERA_DATABASE_URL"]) // never echoes the DSN
+	errs = append(errs, err)
 	cfg.Auth.BackendURL = env["WALERA_AUTH_URL"] // auth.Validate reports it missing
-	if v := env["WALERA_ADDR"]; v != "" {
-		cfg.Addr = v
-	}
+	cfg.Addr = cmp.Or(env["WALERA_ADDR"], cfg.Addr)
 	// Unquoted identifiers: PostgreSQL folds them to lower case, so fold here
 	// too or catalog lookups by the configured name miss what CREATE made.
-	if v := env["WALERA_PUBLICATION"]; v != "" {
-		cfg.WAL.PublicationName = strings.ToLower(v)
-	}
+	cfg.WAL.PublicationName = strings.ToLower(cmp.Or(env["WALERA_PUBLICATION"], cfg.WAL.PublicationName))
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
 	cfg.WAL.Aliases = aliases
 	cfg.SSE.Aliases = aliases
@@ -144,16 +134,9 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		}
 	}
 
-	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth} {
-		if err := v.Validate(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if err := validateHTTP(cfg); err != nil {
-		errs = append(errs, err)
-	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("config: %w", errors.Join(errs...))
+	errs = append(errs, cfg.WAL.Validate(), cfg.Auth.Validate(), validateHTTP(cfg))
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil
 }

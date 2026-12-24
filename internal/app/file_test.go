@@ -1,14 +1,11 @@
 package app
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/walera/walera/internal/wal"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -85,23 +82,6 @@ func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
 		if want := name != "WALERA_DATABASE_URL" && name != "WALERA_CONFIG"; keys[name] != want {
 			t.Errorf("%s has a key in the file: %v; want %v", name, keys[name], want)
 		}
-	}
-}
-
-// Aliases are matched exactly; WALERA_TABLES is folded and replaced on its own.
-func TestConfigFile_Aliases(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_TABLES=public.x", "WALERA_CONFIG="+writeConfig(t, `
-tables = ["public.shop_order"]
-[aliases]
-"public.shop_order" = "orders"
-"public.Item" = "items"
-"public.item" = "old_items"
-`)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (wal.Aliases{"public.shop_order": "orders", "public.Item": "items", "public.item": "old_items"}); !maps.Equal(cfg.WAL.Aliases, want) {
-		t.Errorf("aliases = %v; want %v", cfg.WAL.Aliases, want)
 	}
 }
 
