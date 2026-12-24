@@ -1,6 +1,12 @@
 package router
 
-import "testing"
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/walera/walera/internal/wal"
+)
 
 func TestBroadcaster_Shutdown(t *testing.T) {
 	t.Parallel()
@@ -39,5 +45,45 @@ func TestBroadcaster_DropAll_KeepsAcceptingNew(t *testing.T) {
 	b.Register(late.Subscriber)
 	if got := late.Reason(); got != "" {
 		t.Errorf("new subscriber dropped with %q; want alive", got)
+	}
+}
+
+// Streams open and end while transactions are routed and the service stops. A
+// stream that registers during Shutdown must learn of it, or it holds up the exit.
+func TestBroadcaster_ShutdownRace(t *testing.T) {
+	t.Parallel()
+	for range 200 {
+		b, _ := mkBroadcaster(10000)
+		ctx, cancel := context.WithCancel(t.Context())
+		txCh := make(chan wal.Tx)
+		go func() {
+			for i := range 1000 {
+				select {
+				case txCh <- mkTx(100, uint32(i), mkChange(wal.OpUpdate, "public", "users", "42")):
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		ingested, _ := runIngest(b, ctx, txCh)
+		var wg sync.WaitGroup
+		subs := make([]*Subscriber, 8)
+		for i := range subs {
+			subs[i] = NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42", Send: func([]byte) bool { return true }})
+			wg.Go(func() {
+				b.Register(subs[i])
+				subs[i].Activate(testGrant{"all", allowAll})
+			})
+		}
+		wg.Go(b.Shutdown)
+		wg.Wait()
+		for _, sub := range subs {
+			if got := sub.Reason(); got != "shutdown" {
+				t.Fatalf("Reason = %q; want shutdown", got)
+			}
+			b.Deregister(sub)
+		}
+		cancel()
+		<-ingested
 	}
 }

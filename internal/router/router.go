@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -107,22 +106,39 @@ func (b *Broadcaster) Ingest(ctx context.Context, txCh <-chan wal.Tx) error {
 func (b *Broadcaster) routeTx(tx wal.Tx) {
 	// A set: many changes may match one subscriber.
 	eligible := make(map[*Subscriber]struct{}, 8)
-	tables := make(map[string]struct{}, 1) // each looked up once: it may have many subscribers
-	for _, ch := range tx.Changes {
-		for _, sub := range b.exact.Lookup(ch.Key()) {
+	add := func(subs []*Subscriber) {
+		for _, sub := range subs {
 			eligible[sub] = struct{}{}
 		}
-		tables[ch.WildcardKey()] = struct{}{}
 	}
-	for table := range tables {
-		for _, sub := range b.wildcard.Lookup(table) {
-			eligible[sub] = struct{}{}
+	// A row or a table with subscribers is looked up once: they may be many.
+	watched := make(map[string]struct{}, 1)
+	roots := make(map[tableName]*tableRoots, 1)
+	for _, ch := range tx.Changes {
+		key := ch.Key()
+		if _, done := watched[key]; !done {
+			if subs := b.exact.Lookup(key); len(subs) > 0 {
+				watched[key] = struct{}{}
+				add(subs)
+			}
+		}
+		table := tableName{ch.Schema, ch.Table}
+		if r := roots[table]; r == nil {
+			roots[table] = &tableRoots{first: ch.PK}
+			add(b.wildcard.Lookup(ch.WildcardKey()))
+		} else if r.first != ch.PK {
+			r.several = true
 		}
 	}
 
 	groups := make(map[frameKey][]*Subscriber, 1)
 	for sub := range eligible {
-		if b.accepts(tx, sub) {
+		several := false
+		if sub.Kind == KindExact {
+			r := roots[tableName{sub.Schema, sub.Table}]
+			several = r != nil && r.several
+		}
+		if b.accepts(tx, sub, several) {
 			key := frameKey{sub.Schema, sub.grantKey}
 			groups[key] = append(groups[key], sub)
 		}
@@ -142,16 +158,33 @@ func subChannelKey(sub *Subscriber) string {
 	return key
 }
 
-func matchesAnchor(sub *Subscriber, ch wal.Change) bool {
-	return ch.Schema == sub.Schema && ch.Table == sub.Table && (sub.Kind == KindWildcard || ch.PK == sub.PK)
+type tableName struct{ schema, table string }
+
+// tableRoots tells whether a transaction changed more than one row of a table.
+type tableRoots struct {
+	first   string
+	several bool
+}
+
+// anchor is what a subscriber of one schema watches: a row, or a whole table.
+type anchor struct {
+	table, pk string
+	all       bool
+}
+
+func anchorOf(sub *Subscriber) anchor {
+	if sub.Kind == KindWildcard {
+		return anchor{table: sub.Table, all: true}
+	}
+	return anchor{table: sub.Table, pk: sub.PK}
 }
 
 // frameKey groups subscribers for whom a transaction is filtered alike.
 type frameKey struct{ schema, grant string }
 
 // accepts makes the checks that need no filtering, and drops the subscriber on
-// a multi_root transaction.
-func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
+// a multi_root transaction. severalRoots is about an exact subscriber's own table.
+func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber, severalRoots bool) bool {
 	if tx.CommitLSN <= sub.StartLSN {
 		return false
 	}
@@ -167,9 +200,7 @@ func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
 	// Wildcard subscribers may see every row; the guard only stops an exact
 	// subscriber from receiving another root's rows and children. Its own row is
 	// in the transaction, so any other key is a second root.
-	if sub.Kind == KindExact && slices.ContainsFunc(tx.Changes, func(ch wal.Change) bool {
-		return ch.Schema == sub.Schema && ch.Table == sub.Table && ch.PK != sub.PK
-	}) {
+	if severalRoots {
 		b.drop(sub, tx, "multi_root").Msg("subscriber dropped: multi_root (writer-side discipline violation)")
 		return false
 	}
@@ -189,36 +220,67 @@ func (b *Broadcaster) drop(sub *Subscriber, tx wal.Tx, reason string) *zerolog.E
 // serveGrant sends the transaction to subscribers with the same frameKey: they
 // share one frame, read-only, but each is checked and dropped on its own.
 func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
+	visible := make(map[anchor]bool, 1) // did a change of the subscriber's own row or table survive the filter?
+	var last anchor                     // most often all subscribers have the same one
+	for _, sub := range subs {
+		if a := anchorOf(sub); a != last {
+			visible[a], last = false, a
+		}
+	}
+	unseen := len(visible)
+
 	var changes []wal.Change
+	var tooMany, undecoded bool
 	for _, raw := range tx.Changes {
 		if raw.Schema != subs[0].Schema {
 			continue
 		}
-		if ch, drop := subs[0].filter(raw); !drop {
-			changes = append(changes, ch)
+		// Everyone's reason is known, unless a change that could not be decoded follows.
+		if tooMany && unseen == 0 && !raw.Undecoded {
+			continue
 		}
+		ch, drop := subs[0].filter(raw)
+		if drop {
+			continue
+		}
+		for _, a := range [2]anchor{{table: ch.Table, pk: ch.PK}, {table: ch.Table, all: true}} {
+			if seen, watched := visible[a]; watched && !seen {
+				visible[a] = true
+				unseen--
+			}
+		}
+		undecoded = undecoded || ch.Undecoded
+		// The cap counts what is left after the filter: a narrow grant may well
+		// fit a large transaction. Over it there is no frame, so nothing is
+		// kept; the rest only tells who was to get one.
+		if tooMany = tooMany || len(changes) == b.cfg.MaxChangesPerTx; !tooMany {
+			changes = append(changes, ch)
+			continue
+		}
+		changes = nil
 	}
 	tx.Changes = changes
 
 	// Only for a frame that somebody receives.
 	encode := sync.OnceValues(func() (frame []byte, tooLarge bool) { return b.enc.Encode(tx) })
+	due := visible[last]
 	for _, sub := range subs {
 		// It may have been dropped since accepts.
 		if sub.Context().Err() != nil {
 			continue
 		}
-		if !slices.ContainsFunc(changes, func(ch wal.Change) bool { return matchesAnchor(sub, ch) }) {
+		if a := anchorOf(sub); a != last {
+			due, last = visible[a], a
+		}
+		if !due {
 			continue // silent drop — no Drop()
 		}
-		if slices.ContainsFunc(changes, func(ch wal.Change) bool { return ch.Undecoded }) {
+		if undecoded {
 			b.drop(sub, tx, "replication_gap").Msg("subscriber dropped: replication_gap (a change could not be decoded)")
 			continue
 		}
-		// Cap is post-filter, not pre-filter: pre-filter would falsely drop
-		// narrow-whitelist subscribers on large txs.
-		if len(changes) > b.cfg.MaxChangesPerTx {
+		if tooMany {
 			b.drop(sub, tx, "tx_too_large").
-				Int("filtered_count", len(changes)).
 				Int("limit", b.cfg.MaxChangesPerTx).
 				Msg("subscriber dropped: tx_too_large")
 			continue

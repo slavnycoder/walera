@@ -882,16 +882,51 @@ func TestRouteTx_UndecodedChange(t *testing.T) {
 		{"a child", allowAll, []wal.Change{own, undecoded("items", "9")}, "replication_gap", 0},
 		{"a hidden table", hideItems, []wal.Change{own, undecoded("items", "9")}, "", 1},
 		{"another row", allowAll, []wal.Change{undecoded("orders", "2")}, "", 0},
+		{"past the cap", allowAll, []wal.Change{own, item, item, item, undecoded("items", "9")}, "replication_gap", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b, _ := mkBroadcaster(10000)
+			b, _ := mkBroadcaster(3)
 			sub := mkExactSub("orders", "1")
 			sub.Activate(testGrant{tc.name, tc.filter})
 			b.Register(sub.Subscriber)
 			b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, tc.changes...))
 			if got := sub.Reason(); got != tc.reason || len(sub.frames) != tc.frames {
 				t.Errorf("reason %q, %d frames; want %q, %d", got, len(sub.frames), tc.reason, tc.frames)
+			}
+		})
+	}
+}
+
+// Filtering the rest of a transaction that no stream can take would hold up all others.
+func TestRouteTx_TooLargeStopsFiltering(t *testing.T) {
+	t.Parallel()
+	changes := []wal.Change{mkChange(wal.OpUpdate, "public", "orders", "1")}
+	for range 100 {
+		changes = append(changes, mkChange(wal.OpInsert, "public", "items", "9"))
+	}
+	for _, tc := range []struct {
+		name      string
+		sub       *testSub
+		wantCalls int
+		reason    string
+	}{
+		{"its row came first", mkExactSub("orders", "1"), 4, "tx_too_large"},
+		// Hidden orders: no frame was due, so the stream stays, however large the rest is.
+		{"its row is hidden", mkExactSub("orders", "1"), len(changes), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b, _ := mkBroadcaster(3)
+			calls := 0
+			tc.sub.Activate(testGrant{"a", func(c wal.Change) (wal.Change, bool) {
+				calls++
+				return c, tc.reason == "" && c.Table == "orders"
+			}})
+			b.Register(tc.sub.Subscriber)
+			b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, changes...))
+			if got := tc.sub.Reason(); got != tc.reason || calls != tc.wantCalls || len(tc.sub.frames) != 0 {
+				t.Errorf("reason %q after %d filter calls, %d frames; want %q after %d, none", got, calls, len(tc.sub.frames), tc.reason, tc.wantCalls)
 			}
 		})
 	}
