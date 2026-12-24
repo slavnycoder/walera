@@ -54,7 +54,7 @@ func (e *Encoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
 	frame = make([]byte, 0, len(payload)+48)
 	frame = fmt.Appendf(frame, "event: tx\nid: %d\ndata: ", tx.ID)
 	frame = append(append(frame, payload...), "\n\n"...)
-	if e.maxPayloadBytes > 0 && len(frame) > e.maxPayloadBytes {
+	if len(frame) > e.maxPayloadBytes {
 		return nil, true
 	}
 	return frame, false
