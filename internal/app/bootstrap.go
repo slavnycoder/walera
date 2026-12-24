@@ -68,7 +68,8 @@ func verifiesServer(cfg *pgx.ConnConfig) bool {
 		if strings.HasPrefix(host, "/") || host == "localhost" || net.ParseIP(host).IsLoopback() {
 			return true
 		}
-		return t != nil && (!t.InsecureSkipVerify || t.VerifyPeerCertificate != nil || t.VerifyConnection != nil)
+		// verify-ca checks no name: without a CA of its own any public certificate passes.
+		return t != nil && (!t.InsecureSkipVerify || t.VerifyPeerCertificate != nil && t.RootCAs != nil)
 	}
 	for _, f := range cfg.Fallbacks {
 		if !safe(f.Host, f.TLSConfig) {

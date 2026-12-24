@@ -3,8 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"net"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -428,19 +431,28 @@ func TestPrepareDatabase_CheckTimeout(t *testing.T) {
 }
 
 func TestVerifiesServer(t *testing.T) {
+	srv := httptest.NewTLSServer(nil)
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for dsn, want := range map[string]bool{
-		"postgres://u@db.example/x":                                  false, // prefer
-		"postgres://u@db.example/x?sslmode=allow":                    false,
-		"postgres://u@db.example/x?sslmode=disable":                  false,
-		"postgres://u@db.example/x?sslmode=require":                  false,
-		"postgres://u@db.example/x?sslmode=verify-ca":                true,
-		"postgres://u@db.example/x?sslmode=verify-full":              true,
-		"postgres://u@db1.example,db2.example/x?sslmode=verify-full": true,
-		"postgres://u@localhost/x?sslmode=disable":                   true, // does not leave the host
-		"postgres://u@127.0.0.1/x?sslmode=disable":                   true,
-		"postgres://u@[::1]/x?sslmode=disable":                       true,
-		"postgres://u@localhost,db.example/x?sslmode=disable":        false,
-		"postgres://u@/x?host=/var/run/postgresql":                   true,
+		"postgres://u@db.example/x":                                     false, // prefer
+		"postgres://u@db.example/x?sslmode=allow":                       false,
+		"postgres://u@db.example/x?sslmode=disable":                     false,
+		"postgres://u@db.example/x?sslmode=require":                     false,
+		"postgres://u@db.example/x?sslmode=verify-ca":                   false, // any public certificate will do
+		"postgres://u@db.example/x?sslmode=verify-ca&sslrootcert=" + ca: true,
+		"postgres://u@db.example/x?sslmode=require&sslrootcert=" + ca:   true, // the same as verify-ca
+		"postgres://u@db.example/x?sslmode=prefer&sslrootcert=" + ca:    false,
+		"postgres://u@db.example/x?sslmode=verify-full":                 true,
+		"postgres://u@db1.example,db2.example/x?sslmode=verify-full":    true,
+		"postgres://u@localhost/x?sslmode=disable":                      true, // does not leave the host
+		"postgres://u@127.0.0.1/x?sslmode=disable":                      true,
+		"postgres://u@[::1]/x?sslmode=disable":                          true,
+		"postgres://u@localhost,db.example/x?sslmode=disable":           false,
+		"postgres://u@/x?host=/var/run/postgresql":                      true,
 	} {
 		cfg, err := pgx.ParseConfig(dsn)
 		if err != nil {

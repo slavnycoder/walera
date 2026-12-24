@@ -45,8 +45,9 @@ Every change of the published tables travels over the connection to PostgreSQL. 
 both sides share a host or a private network, add `sslmode=verify-full` to
 `WALERA_DATABASE_URL`, with `sslrootcert` if the certificate is not from a public
 authority. Without `sslmode` the connection may fall back to plain text, and `require`
-does not check who answers. Walera logs a warning at startup when the server is not
-verified; it is harmless on a private network.
+does not check who answers; `verify-ca` needs `sslrootcert`, or any public certificate
+will do. Walera logs a warning at startup when the server is not verified; it is harmless
+on a private network.
 
 ## Tables
 
@@ -125,13 +126,13 @@ In order; any failure stops startup with a message that says how to fix it:
 
 Connecting may take 30 s per address, or a shorter `connect_timeout` in
 `WALERA_DATABASE_URL`, and after that all checks together 30 s. Then Walera exits and names
-the step it waited for. Creating the publication can wait
-that long for locks on its tables: look for a migration, `CREATE INDEX` or `VACUUM` in
-`pg_stat_activity`. Ordinary writes do not block it.
+the step it waited for. Creating the publication can wait that long for locks on its
+tables: look for a migration, `CREATE INDEX` or `VACUUM` in `pg_stat_activity`. Ordinary
+writes do not block it.
 
-If `WALERA_TABLES` is set and the publication lists different
-tables, Walera logs a warning naming the missing and extra tables and keeps
-running with the publication as it is.
+If `WALERA_TABLES` is set and the publication lists different tables, Walera logs a
+warning naming the missing and extra tables and keeps running with the publication as it
+is.
 
 ## Replication slot
 
