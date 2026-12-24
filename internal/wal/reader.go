@@ -130,16 +130,7 @@ func (r *Reader) Run(ctx context.Context) error {
 }
 
 func computeBackoff(attempt int) time.Duration {
-	curve := []time.Duration{
-		1 * time.Second,
-		2 * time.Second,
-		4 * time.Second,
-		8 * time.Second,
-		16 * time.Second,
-		30 * time.Second,
-	}
-	base := curve[min(attempt, len(curve)-1)]
-
+	base := min(time.Second<<min(attempt, 5), 30*time.Second)
 	factor := 0.75 + mathrand.Float64()*0.5 //nolint:gosec // jitter, not secret
 	return time.Duration(float64(base) * factor)
 }
@@ -199,7 +190,7 @@ const maxSilentIntervals = 12
 // concurrent use, and a receive deadline firing breaks any in-flight write.
 func (r *Reader) runLoop(ctx context.Context) error {
 
-	txBld := newTxBuilder()
+	txBld := &txBuilder{}
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
 	relCache := newRelationCache(r.cfg.Aliases)
 	nextStandby := time.Now().Add(standbyInterval)
@@ -223,7 +214,6 @@ func (r *Reader) runLoop(ctx context.Context) error {
 				continue
 			}
 
-			txBld.Reset()
 			return fmt.Errorf("wal: ReceiveMessage: %w", err)
 		}
 		silent = 0
@@ -240,11 +230,7 @@ func (r *Reader) runLoop(ctx context.Context) error {
 		}
 
 		cd, ok := rawMsg.(*pgproto3.CopyData)
-		if !ok {
-			continue
-		}
-
-		if len(cd.Data) == 0 {
+		if !ok || len(cd.Data) == 0 {
 			continue
 		}
 
@@ -258,9 +244,10 @@ func (r *Reader) runLoop(ctx context.Context) error {
 			// ServerWALEnd is what the walsender has sent; with no tx open
 			// everything up to it has been fully seen.
 			if !txBld.InTx() {
-				r.advanceAck(pkm.ServerWALEnd)
+				r.ackLSN = max(r.ackLSN, pkm.ServerWALEnd)
 			}
-			if handleKeepaliveMsg(pkm, r.sendStandby) {
+			if pkm.ReplyRequested {
+				r.sendStandby(ctx)
 				nextStandby = time.Now().Add(standbyInterval)
 			}
 
@@ -271,7 +258,6 @@ func (r *Reader) runLoop(ctx context.Context) error {
 				continue
 			}
 			if err := r.processWALMessage(ctx, xld.WALData, txBld, relCache); err != nil {
-				txBld.Reset()
 				return fmt.Errorf("wal: processWALMessage: %w", err)
 			}
 		}
@@ -284,12 +270,6 @@ func receiveTimedOut(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && (pgconn.Timeout(err) || errors.Is(err, context.DeadlineExceeded))
 }
 
-func (r *Reader) advanceAck(lsn pglogrepl.LSN) {
-	if lsn > r.ackLSN {
-		r.ackLSN = lsn
-	}
-}
-
 func (r *Reader) sendStandby(ctx context.Context) {
 	err := r.replConn.SendACK(ctx, pglogrepl.StandbyStatusUpdate{
 		WALWritePosition: r.ackLSN,
@@ -298,14 +278,9 @@ func (r *Reader) sendStandby(ctx context.Context) {
 		ClientTime:       time.Now(),
 		ReplyRequested:   true,
 	})
-	if err == nil {
-		return
+	if err != nil {
+		r.log.Warn().Err(err).Msg("standby status update failed")
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		r.log.Debug().Err(err).Msg("standby status update cancelled (shutdown/reconnect)")
-		return
-	}
-	r.log.Warn().Err(err).Msg("standby status update failed")
 }
 
 // deliver hands a committed tx to the router. While the router is busy the
@@ -337,14 +312,6 @@ func (r *Reader) dropQueued() {
 			return
 		}
 	}
-}
-
-func handleKeepaliveMsg(pkm pglogrepl.PrimaryKeepaliveMessage, sendStandby func(context.Context)) bool {
-	if pkm.ReplyRequested {
-		sendStandby(context.Background())
-		return true
-	}
-	return false
 }
 
 func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *txBuilder, relCache *relationCache) error {
@@ -390,23 +357,11 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 		tx := txBld.HandleCommit(m)
 		if tx != nil {
 			r.lsn.Store(uint64(m.CommitLSN))
-			r.advanceAck(m.CommitLSN)
+			r.ackLSN = max(r.ackLSN, m.CommitLSN)
 			if err := r.deliver(ctx, *tx); err != nil {
 				return err
 			}
 		}
-
-	case *pglogrepl.TypeMessage:
-
-		r.log.Debug().Msg("TypeMessage received; ignored")
-
-	case *pglogrepl.OriginMessage:
-
-		r.log.Debug().Msg("OriginMessage received; ignored")
-
-	case *pglogrepl.TruncateMessage:
-
-		r.log.Debug().Int("relation_count", len(m.RelationIDs)).Msg("TruncateMessage received; ignored")
 
 	default:
 		r.log.Debug().Str("type", fmt.Sprintf("%T", msg)).Msg("unhandled WAL message type")

@@ -277,5 +277,4 @@ header values or `initial_data`. Messages worth watching:
 `info` (default) logs `sse subscriber connected` and
 `sse subscriber disconnected` (with its `reason`). `WALERA_LOG_LEVEL=debug`
 adds `subscriber registered` and `subscriber deregistered` (refused streams
-too), ignored WAL messages (type, origin, truncate) and cancelled standby
-updates.
+too) and ignored WAL messages (type, origin, truncate).

@@ -55,14 +55,9 @@ func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
 		}
 	}
 
-	if len(pkCols) > 1 {
-		return fmt.Errorf("%w: table %q has %d PK columns",
+	if len(pkCols) != 1 {
+		return fmt.Errorf("%w: table %q has %d PK columns (check REPLICA IDENTITY)",
 			errCompositePK, msg.Namespace+"."+msg.RelationName, len(pkCols))
-	}
-
-	if len(pkCols) == 0 {
-		return fmt.Errorf("%w: table %q has no PK column flagged (check REPLICA IDENTITY)",
-			errCompositePK, msg.Namespace+"."+msg.RelationName)
 	}
 
 	pk := pkCols[0]

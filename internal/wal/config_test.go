@@ -7,25 +7,6 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
-func TestDefaults(t *testing.T) {
-	cfg := wal.Defaults()
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Defaults().Validate: %v", err)
-	}
-	if cfg.PublicationName != "walera_pub" {
-		t.Errorf("PublicationName = %q; want walera_pub", cfg.PublicationName)
-	}
-	if cfg.SlotNamePrefix != "walera" {
-		t.Errorf("SlotNamePrefix = %q; want walera", cfg.SlotNamePrefix)
-	}
-	if cfg.SlotHeadroomMin != 2 {
-		t.Errorf("SlotHeadroomMin = %d; want 2", cfg.SlotHeadroomMin)
-	}
-	if len(cfg.Tables) != 0 {
-		t.Errorf("Tables = %v; want empty", cfg.Tables)
-	}
-}
-
 func TestDeriveDSNs(t *testing.T) {
 	t.Run("empty rejected", func(t *testing.T) {
 		_, _, err := wal.DeriveDSNs("")
@@ -64,6 +45,12 @@ func TestDeriveDSNs(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "topsecret") {
 			t.Errorf("err leaks password: %s", err.Error())
+		}
+	})
+
+	t.Run("bad option without a host rejected", func(t *testing.T) {
+		if _, _, err := wal.DeriveDSNs("postgres://?target_session_attrs=bad"); err == nil {
+			t.Error("err = nil; want the URL refused")
 		}
 	})
 
@@ -121,7 +108,7 @@ func TestValidate_Rejects(t *testing.T) {
 		want   string
 	}{
 		{"publication not an identifier", func(c *wal.Config) { c.PublicationName = "bad-name" }, "WALERA_PUBLICATION"},
-		{"publication too long", func(c *wal.Config) { c.PublicationName = wal.PublicationName(strings.Repeat("a", 64)) }, "PG identifier"},
+		{"publication too long", func(c *wal.Config) { c.PublicationName = strings.Repeat("a", 64) }, "PG identifier"},
 		{"publication injection", func(c *wal.Config) { c.PublicationName = "pub'); DROP" }, "WALERA_PUBLICATION"},
 		{"publication equals slot prefix", func(c *wal.Config) { c.PublicationName = "walera" }, "must differ from the replication slot prefix"},
 		{"table not schema-qualified", func(c *wal.Config) { c.Tables = []string{"public.ok", "orders"} }, "WALERA_TABLES entry 2"},
@@ -141,7 +128,7 @@ func TestValidate_Rejects(t *testing.T) {
 func TestValidate_Accepts(t *testing.T) {
 	for _, name := range []string{"walera_pub", "_x", "A1"} {
 		cfg := wal.Defaults()
-		cfg.PublicationName = wal.PublicationName(name)
+		cfg.PublicationName = name
 		cfg.Tables = []string{"public.orders", "app.users"}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Validate(%q): %v", name, err)

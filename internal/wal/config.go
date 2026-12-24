@@ -16,16 +16,17 @@ import (
 
 var pgIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
 
-type PublicationName string
-
 var pgQualifiedTableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}\.[A-Za-z_][A-Za-z0-9_]{0,62}$`)
+
+// What PostgreSQL does not accept in a slot name.
+var notSlotNameRe = regexp.MustCompile(`[^a-z0-9_]`)
 
 type Config struct {
 	PostgresDSN string
 
 	ReplicationDSN string
 
-	PublicationName PublicationName
+	PublicationName string
 
 	// Tables (WALERA_TABLES) is the FOR TABLE list used to create a missing
 	// publication and to cross-check an existing one.
@@ -51,19 +52,7 @@ func Defaults() Config {
 // NewSlotName differs on every call: instances may share a hostname, and after
 // a lost connection PostgreSQL may keep the old slot for a while.
 func (w Config) NewSlotName(hostname string) string {
-	var b strings.Builder
-	b.Grow(len(hostname))
-	for _, r := range hostname {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_':
-			b.WriteRune(r)
-		case r >= 'A' && r <= 'Z':
-			b.WriteRune(r + ('a' - 'A'))
-		default:
-			b.WriteByte('_')
-		}
-	}
-	host := b.String()                                // ASCII only by now
+	host := notSlotNameRe.ReplaceAllString(strings.ToLower(hostname), "_")
 	suffix := fmt.Sprintf("_%08x", mathrand.Uint32()) //nolint:gosec // unique, not secret
 	// PostgreSQL cuts names at 63 bytes, which would lose the suffix.
 	room := 63 - len(w.SlotNamePrefix) - len("_") - len(suffix)
@@ -82,45 +71,45 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 	}
 	invalid := config.FormatError("WALERA_DATABASE_URL", "",
 		"is not a valid PostgreSQL URL (bad host/port/option)", "see README.md#configuration")
-	adminURL, err := url.Parse(base)
+	u, err := url.Parse(base)
 	if err != nil {
 		return "", "", invalid
 	}
-	for _, param := range strings.Split(adminURL.RawQuery, "&") {
+	for _, param := range strings.Split(u.RawQuery, "&") {
 		if param != "" && !strings.Contains(param, "=") {
 			return "", "", config.FormatError("WALERA_DATABASE_URL", "",
 				"has a parameter without a value", "write & in the password as %26")
 		}
 	}
-	adminQuery := adminURL.Query()
-	for key := range adminQuery {
+	query := u.Query()
+	for key := range query {
 		if strings.EqualFold(key, "replication") {
-			delete(adminQuery, key)
+			query.Del(key)
 		}
 	}
-	adminURL.RawQuery = adminQuery.Encode()
-	admin = adminURL.String()
+	u.RawQuery = query.Encode()
+	admin = u.String()
 
+	// Not covered by the next check: without a host and a path, u.String drops the
+	// slashes of postgres://?..., and pgx no longer reads the result as a URL.
 	if _, err := pgconn.ParseConfig(base); err != nil {
 		return "", "", invalid
 	}
 	if _, err := pgx.ParseConfig(admin); err != nil { // stricter than pgconn, and what pgx.Connect uses
 		return "", "", invalid
 	}
-	u := *adminURL
-	q := u.Query()
 	// Only pgx knows these; PostgreSQL refuses a connection that sends them.
 	for _, name := range []string{"default_query_exec_mode", "statement_cache_capacity", "description_cache_capacity"} {
-		q.Del(name)
+		query.Del(name)
 	}
-	q.Set("replication", "database")
-	u.RawQuery = q.Encode()
+	query.Set("replication", "database")
+	u.RawQuery = query.Encode()
 	return admin, u.String(), nil
 }
 
 func (c Config) Validate() error {
 	var errs []error
-	if !pgIdentRe.MatchString(string(c.PublicationName)) {
+	if !pgIdentRe.MatchString(c.PublicationName) {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",
 			"",
@@ -139,7 +128,7 @@ func (c Config) Validate() error {
 		}
 	}
 	errs = append(errs, c.Aliases.validate()...)
-	if c.SlotNamePrefix == string(c.PublicationName) {
+	if c.SlotNamePrefix == c.PublicationName {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",
 			"",

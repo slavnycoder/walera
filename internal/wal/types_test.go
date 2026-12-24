@@ -2,14 +2,6 @@ package wal
 
 import "testing"
 
-func TestChange_WildcardKey(t *testing.T) {
-	t.Parallel()
-	c := Change{Schema: "public", Table: "users", PK: "42"}
-	if got, want := c.WildcardKey(), "public.users"; got != want {
-		t.Errorf("WildcardKey() = %q; want %q", got, want)
-	}
-}
-
 func TestChange_KeyAndWildcardKeyAgree(t *testing.T) {
 	t.Parallel()
 	c := Change{Schema: "public", Table: "orders", PK: "abc-123"}

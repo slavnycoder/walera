@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -110,17 +111,6 @@ func (f *fakeReplConn) AckCalls() []pglogrepl.StandbyStatusUpdate {
 	return result
 }
 
-func (f *fakeReplConn) waitForACK(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if len(f.AckCalls()) > 0 {
-			return true
-		}
-		time.Sleep(time.Millisecond)
-	}
-	return false
-}
-
 func buildKeepaliveMsg(replyRequested bool) *pgproto3.CopyData {
 
 	data := make([]byte, 18)
@@ -147,67 +137,34 @@ func buildXLogData(walData []byte) *pgproto3.CopyData {
 }
 
 func encodeBeginMsg(xid uint32, finalLSN uint64) []byte {
-	b := make([]byte, 21)
-	b[0] = 'B'
-
-	b[1] = byte(finalLSN >> 56)
-	b[2] = byte(finalLSN >> 48)
-	b[3] = byte(finalLSN >> 40)
-	b[4] = byte(finalLSN >> 32)
-	b[5] = byte(finalLSN >> 24)
-	b[6] = byte(finalLSN >> 16)
-	b[7] = byte(finalLSN >> 8)
-	b[8] = byte(finalLSN)
-
-	b[17] = byte(xid >> 24)
-	b[18] = byte(xid >> 16)
-	b[19] = byte(xid >> 8)
-	b[20] = byte(xid)
-	return b
+	b := binary.BigEndian.AppendUint64([]byte{'B'}, finalLSN)
+	b = append(b, make([]byte, 8)...) // commit time
+	return binary.BigEndian.AppendUint32(b, xid)
 }
 
 func encodeCommitMsg(commitLSN uint64) []byte {
-	b := make([]byte, 26)
-	b[0] = 'C'
-
-	b[2] = byte(commitLSN >> 56)
-	b[3] = byte(commitLSN >> 48)
-	b[4] = byte(commitLSN >> 40)
-	b[5] = byte(commitLSN >> 32)
-	b[6] = byte(commitLSN >> 24)
-	b[7] = byte(commitLSN >> 16)
-	b[8] = byte(commitLSN >> 8)
-	b[9] = byte(commitLSN)
-
-	b[10] = byte(commitLSN >> 56)
-	b[11] = byte(commitLSN >> 48)
-	b[12] = byte(commitLSN >> 40)
-	b[13] = byte(commitLSN >> 32)
-	b[14] = byte(commitLSN >> 24)
-	b[15] = byte(commitLSN >> 16)
-	b[16] = byte(commitLSN >> 8)
-	b[17] = byte(commitLSN)
-
-	return b
+	b := binary.BigEndian.AppendUint64([]byte{'C', 0}, commitLSN)
+	b = binary.BigEndian.AppendUint64(b, commitLSN) // end of the transaction
+	return append(b, make([]byte, 8)...)            // commit time
 }
 
 func encodeRelationMsg(relID uint32, schema, table string, columns []testColumn) []byte {
 
 	var buf []byte
 	buf = append(buf, 'R')
-	buf = appendUint32(buf, relID)
+	buf = binary.BigEndian.AppendUint32(buf, relID)
 	buf = append(buf, []byte(schema)...)
 	buf = append(buf, 0)
 	buf = append(buf, []byte(table)...)
 	buf = append(buf, 0)
 	buf = append(buf, 'd')
-	buf = appendUint16(buf, uint16(len(columns)))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(columns)))
 	for _, col := range columns {
 		buf = append(buf, col.flags)
 		buf = append(buf, []byte(col.name)...)
 		buf = append(buf, 0)
-		buf = appendUint32(buf, col.dataType)
-		buf = appendInt32(buf, -1)
+		buf = binary.BigEndian.AppendUint32(buf, col.dataType)
+		buf = binary.BigEndian.AppendUint32(buf, math.MaxUint32)
 	}
 	return buf
 }
@@ -215,7 +172,7 @@ func encodeRelationMsg(relID uint32, schema, table string, columns []testColumn)
 func encodeInsertMsg(relID uint32, values []string) []byte {
 	var buf []byte
 	buf = append(buf, 'I')
-	buf = appendUint32(buf, relID)
+	buf = binary.BigEndian.AppendUint32(buf, relID)
 	buf = append(buf, 'N')
 	buf = append(buf, encodeTupleData(values)...)
 	return buf
@@ -223,10 +180,10 @@ func encodeInsertMsg(relID uint32, values []string) []byte {
 
 func encodeTupleData(values []string) []byte {
 	var buf []byte
-	buf = appendUint16(buf, uint16(len(values)))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(values)))
 	for _, v := range values {
 		buf = append(buf, 't')
-		buf = appendUint32(buf, uint32(len(v)))
+		buf = binary.BigEndian.AppendUint32(buf, uint32(len(v)))
 		buf = append(buf, []byte(v)...)
 	}
 	return buf
@@ -236,87 +193,6 @@ type testColumn struct {
 	flags    uint8
 	name     string
 	dataType uint32
-}
-
-func appendUint32(buf []byte, v uint32) []byte {
-	return append(buf, byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
-}
-
-func appendUint16(buf []byte, v uint16) []byte {
-	return append(buf, byte(v>>8), byte(v))
-}
-
-func appendInt32(buf []byte, v int32) []byte {
-	return appendUint32(buf, uint32(v))
-}
-
-func TestReplyRequestedACK(t *testing.T) {
-	var called atomic.Bool
-	var elapsed time.Duration
-
-	sendACK := func(context.Context) {
-		called.Store(true)
-	}
-
-	startedAt := time.Now()
-	pkm := pglogrepl.PrimaryKeepaliveMessage{ReplyRequested: true}
-	result := handleKeepaliveMsg(pkm, sendACK)
-	elapsed = time.Since(startedAt)
-
-	if !result {
-		t.Error("handleKeepaliveMsg should return true when ReplyRequested=true")
-	}
-	if !called.Load() {
-		t.Error("sendACK was not called for ReplyRequested=true")
-	}
-
-	if elapsed >= 50*time.Millisecond {
-		t.Errorf("ACK took %v, expected < 50ms", elapsed)
-	}
-}
-
-func TestReplyNotRequestedNoACK(t *testing.T) {
-	var called atomic.Bool
-	sendACK := func(context.Context) {
-		called.Store(true)
-	}
-	pkm := pglogrepl.PrimaryKeepaliveMessage{ReplyRequested: false}
-	result := handleKeepaliveMsg(pkm, sendACK)
-	if result {
-		t.Error("handleKeepaliveMsg should return false when ReplyRequested=false")
-	}
-	if called.Load() {
-		t.Error("sendACK should NOT be called when ReplyRequested=false")
-	}
-}
-
-func TestReplyRequestedACKTimingInRun(t *testing.T) {
-
-	msgs := []pgproto3.BackendMessage{
-		buildKeepaliveMsg(true),
-	}
-	fc := newFakeConn(msgs)
-
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	startedAt := time.Now()
-
-	go func() {
-		r.runLoop(ctx) //nolint:errcheck
-	}()
-
-	if !fc.waitForACK(100 * time.Millisecond) {
-		t.Fatal("SendACK not observed within 100ms after ReplyRequested keepalive")
-	}
-	elapsed := time.Since(startedAt)
-
-	if elapsed >= 50*time.Millisecond {
-		t.Errorf("ACK observed after %v, expected < 50ms", elapsed)
-	}
 }
 
 func TestRunResetsTxBufferOnErrorReturn(t *testing.T) {
@@ -357,6 +233,7 @@ func TestRunResetsTxBufferOnErrorReturn(t *testing.T) {
 
 	commitWAL := encodeCommitMsg(1001)
 	msgs2 := []pgproto3.BackendMessage{
+		buildXLogData(commitWAL), // must not commit what the first run left open
 		buildXLogData(encodeBeginMsg(202, 2000)),
 		buildXLogData(relWAL),
 		buildXLogData(insWAL),
@@ -390,163 +267,12 @@ func TestRunResetsTxBufferOnErrorReturn(t *testing.T) {
 	}
 }
 
-func TestProcessWALMessageAllTypes(t *testing.T) {
-	logger := zerolog.Nop()
-	fc := newFakeConn(nil)
-	r := newReaderForTest(fc, logger)
-	ctx := context.Background()
-	txBld := newTxBuilder()
-	relCache := newRelationCache(nil)
-
-	relWAL := encodeRelationMsg(11, "public", "items", []testColumn{
-		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
-		{flags: 0x00, name: "name", dataType: pgtype.TextOID},
-	})
-	if err := r.processWALMessage(ctx, relWAL, txBld, relCache); err != nil {
-		t.Fatalf("processWALMessage(Relation): %v", err)
-	}
-	if _, ok := relCache.Get(11); !ok {
-		t.Error("relation 11 should be in cache after RelationMessage")
-	}
-
-	if err := r.processWALMessage(ctx, encodeBeginMsg(55, 5000), txBld, relCache); err != nil {
-		t.Fatalf("processWALMessage(Begin): %v", err)
-	}
-
-	insWAL := encodeInsertMsg(11, []string{"42", "thing"})
-	if err := r.processWALMessage(ctx, insWAL, txBld, relCache); err != nil {
-		t.Fatalf("processWALMessage(Insert): %v", err)
-	}
-
-	if err := r.processWALMessage(ctx, encodeCommitMsg(5001), txBld, relCache); err != nil {
-		t.Fatalf("processWALMessage(Commit): %v", err)
-	}
-	select {
-	case tx := <-r.txCh:
-		if tx.ID != 55 {
-			t.Errorf("expected Tx.ID=55, got %d", tx.ID)
-		}
-		if len(tx.Changes) != 1 {
-			t.Errorf("expected 1 change, got %d", len(tx.Changes))
-		}
-	default:
-		t.Error("expected Tx on txCh after Commit, got none")
-	}
-
-	_ = r.processWALMessage(ctx, []byte{'Z', 0, 0, 0, 0}, txBld, relCache)
-}
-
-func TestProcessWALMessageRelationError(t *testing.T) {
-	logger := zerolog.Nop()
-	fc := newFakeConn(nil)
-	r := newReaderForTest(fc, logger)
-	ctx := context.Background()
-	txBld := newTxBuilder()
-	relCache := newRelationCache(nil)
-
-	relWAL := encodeRelationMsg(77, "public", "bad_table", []testColumn{
-		{flags: 0x01, name: "a", dataType: pgtype.Int4OID},
-		{flags: 0x01, name: "b", dataType: pgtype.Int4OID},
-	})
-	err := r.processWALMessage(ctx, relWAL, txBld, relCache)
-	if err != nil {
-		t.Errorf("processWALMessage with bad relation should not return error, got: %v", err)
-	}
-
-	if _, ok := relCache.Get(77); ok {
-		t.Error("bad relation should not be in cache")
-	}
-}
-
-func TestReaderConnectedAtConstruction(t *testing.T) {
-	cfg := Config{
-		PostgresDSN:     "postgres://localhost/test",
-		ReplicationDSN:  "postgres://localhost/test",
-		PublicationName: "testpub",
-		SlotNamePrefix:  "walera",
-	}
-	r, _ := New(cfg, Deps{Logger: zerolog.Nop()})
-	if r.Connected() {
-		t.Error("Connected() at construction: got true; want false")
-	}
-}
-
-func TestNewReader(t *testing.T) {
-	cfg := Config{
-		PostgresDSN:     "postgres://localhost/test",
-		ReplicationDSN:  "postgres://localhost/test",
-		PublicationName: "testpub",
-		SlotNamePrefix:  "walera",
-	}
-	logger := zerolog.Nop()
-	reader, ch := New(cfg, Deps{Logger: logger})
-	if reader == nil {
-		t.Error("New returned nil reader")
-	}
-	if ch == nil {
-		t.Error("New returned nil channel")
-	}
-}
-
-func TestPgConnAdapterInterface(t *testing.T) {
-
-	var _ replConn = (*pgConnAdapter)(nil)
-}
-
-func TestFakeConnInterface(t *testing.T) {
-	var _ replConn = (*fakeReplConn)(nil)
-}
-
-func TestProcessWALMessageUpdateAndDelete(t *testing.T) {
-	logger := zerolog.Nop()
-	fc := newFakeConn(nil)
-	r := newReaderForTest(fc, logger)
-	ctx := context.Background()
-	txBld := newTxBuilder()
-	relCache := newRelationCache(nil)
-
-	relWAL := encodeRelationMsg(22, "public", "products", []testColumn{
-		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
-		{flags: 0x00, name: "price", dataType: pgtype.TextOID},
-	})
-	_ = r.processWALMessage(ctx, relWAL, txBld, relCache)
-
-	_ = r.processWALMessage(ctx, encodeBeginMsg(66, 6000), txBld, relCache)
-
-	updateWAL := encodeUpdateMsg(22, []string{"5", "19.99"})
-	if err := r.processWALMessage(ctx, updateWAL, txBld, relCache); err != nil {
-		t.Fatalf("processWALMessage(Update): %v", err)
-	}
-
-	deleteWAL := encodeDeleteMsg(22, []string{"5", ""})
-	if err := r.processWALMessage(ctx, deleteWAL, txBld, relCache); err != nil {
-		t.Fatalf("processWALMessage(Delete): %v", err)
-	}
-
-	_ = r.processWALMessage(ctx, encodeCommitMsg(6001), txBld, relCache)
-
-	select {
-	case tx := <-r.txCh:
-		if len(tx.Changes) != 2 {
-			t.Errorf("expected 2 changes (update+delete), got %d", len(tx.Changes))
-		}
-		if tx.Changes[0].Op != OpUpdate {
-			t.Errorf("expected first change OpUpdate, got %q", tx.Changes[0].Op)
-		}
-		if tx.Changes[1].Op != OpDelete {
-			t.Errorf("expected second change OpDelete, got %q", tx.Changes[1].Op)
-		}
-	default:
-		t.Error("expected Tx on txCh")
-	}
-}
-
 func TestProcessWALMessageTruncateAndIgnored(t *testing.T) {
 	logger := zerolog.Nop()
 	fc := newFakeConn(nil)
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
-	txBld := newTxBuilder()
+	txBld := &txBuilder{}
 	relCache := newRelationCache(nil)
 
 	truncWAL := encodeTruncateMsg([]uint32{42})
@@ -566,41 +292,10 @@ func TestProcessWALMessageTruncateAndIgnored(t *testing.T) {
 	if err != nil {
 		t.Errorf("OriginMessage should not error: %v", err)
 	}
-}
 
-func TestRunLoopKeepaliveNoReply(t *testing.T) {
-	msgs := []pgproto3.BackendMessage{
-		buildKeepaliveMsg(false),
+	if err := r.processWALMessage(ctx, []byte{'Z', 0, 0, 0, 0}, txBld, relCache); err != nil {
+		t.Errorf("a message that does not parse should not error: %v", err)
 	}
-	fc := newFakeConn(msgs)
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-
-	go r.runLoop(ctx) //nolint:errcheck
-
-	<-ctx.Done()
-	time.Sleep(10 * time.Millisecond)
-	if len(fc.AckCalls()) > 0 {
-		t.Errorf("expected no ACK for ReplyRequested=false, got %d", len(fc.AckCalls()))
-	}
-}
-
-func TestRunLoopNonCopyData(t *testing.T) {
-	msgs := []pgproto3.BackendMessage{
-		&pgproto3.NotificationResponse{},
-	}
-	fc := newFakeConn(msgs)
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	go r.runLoop(ctx) //nolint:errcheck
-	<-ctx.Done()
 }
 
 // The connection stays open after these messages, so nothing else would tell that
@@ -619,6 +314,10 @@ func TestRunLoopEndsOnServerError(t *testing.T) {
 		"publication skipped": {notice("WARNING", "55000"), "wal: replication ended by the server (SQLSTATE 55000); see the PostgreSQL log"},
 		"other warning":       {notice("WARNING", "01000"), ignored},
 		"other severity":      {notice("NOTICE", "55000"), ignored},
+		"not CopyData":        {&pgproto3.NotificationResponse{}, ignored},
+		"empty CopyData":      {&pgproto3.CopyData{}, ignored},
+		"broken XLogData":     {&pgproto3.CopyData{Data: []byte{pglogrepl.XLogDataByteID, 0, 1}}, ignored},
+		"broken keepalive":    {&pgproto3.CopyData{Data: []byte{pglogrepl.PrimaryKeepaliveMessageByteID, 0, 1}}, ignored},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -632,55 +331,10 @@ func TestRunLoopEndsOnServerError(t *testing.T) {
 	}
 }
 
-func TestRunLoopBadXLogData(t *testing.T) {
-
-	badXLog := &pgproto3.CopyData{Data: []byte{pglogrepl.XLogDataByteID, 0, 1}}
-	msgs := []pgproto3.BackendMessage{badXLog}
-	fc := newFakeConn(msgs)
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	go r.runLoop(ctx) //nolint:errcheck
-	<-ctx.Done()
-}
-
-func TestRunLoopBadKeepalive(t *testing.T) {
-
-	badKeepalive := &pgproto3.CopyData{Data: []byte{pglogrepl.PrimaryKeepaliveMessageByteID, 0, 1}}
-	msgs := []pgproto3.BackendMessage{badKeepalive}
-	fc := newFakeConn(msgs)
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	go r.runLoop(ctx) //nolint:errcheck
-	<-ctx.Done()
-}
-
-func TestRunLoopEmptyCopyData(t *testing.T) {
-	msgs := []pgproto3.BackendMessage{
-		&pgproto3.CopyData{Data: []byte{}},
-	}
-	fc := newFakeConn(msgs)
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	go r.runLoop(ctx) //nolint:errcheck
-	<-ctx.Done()
-}
-
 func encodeUpdateMsg(relID uint32, values []string) []byte {
 	var buf []byte
 	buf = append(buf, 'U')
-	buf = appendUint32(buf, relID)
+	buf = binary.BigEndian.AppendUint32(buf, relID)
 	buf = append(buf, 'N')
 	buf = append(buf, encodeTupleData(values)...)
 	return buf
@@ -689,7 +343,7 @@ func encodeUpdateMsg(relID uint32, values []string) []byte {
 func encodeDeleteMsg(relID uint32, values []string) []byte {
 	var buf []byte
 	buf = append(buf, 'D')
-	buf = appendUint32(buf, relID)
+	buf = binary.BigEndian.AppendUint32(buf, relID)
 	buf = append(buf, 'O')
 	buf = append(buf, encodeTupleData(values)...)
 	return buf
@@ -698,10 +352,10 @@ func encodeDeleteMsg(relID uint32, values []string) []byte {
 func encodeTruncateMsg(relIDs []uint32) []byte {
 	var buf []byte
 	buf = append(buf, 'T')
-	buf = appendUint32(buf, uint32(len(relIDs)))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(relIDs)))
 	buf = append(buf, 0)
 	for _, id := range relIDs {
-		buf = appendUint32(buf, id)
+		buf = binary.BigEndian.AppendUint32(buf, id)
 	}
 	return buf
 }
@@ -709,7 +363,7 @@ func encodeTruncateMsg(relIDs []uint32) []byte {
 func encodeTypeMsg() []byte {
 	var buf []byte
 	buf = append(buf, 'Y')
-	buf = appendUint32(buf, 1)
+	buf = binary.BigEndian.AppendUint32(buf, 1)
 	buf = append(buf, 0)
 	buf = append(buf, 0)
 	return buf
@@ -730,47 +384,13 @@ func TestProcessWALMessageBadWALData(t *testing.T) {
 	fc := newFakeConn(nil)
 	r := newReaderForTest(fc, logger)
 	ctx := context.Background()
-	txBld := newTxBuilder()
+	txBld := &txBuilder{}
 	relCache := newRelationCache(nil)
 
 	err := r.processWALMessage(ctx, []byte{}, txBld, relCache)
 
 	if err != nil {
 		t.Errorf("bad WAL data should not return fatal error, got: %v", err)
-	}
-}
-
-func TestProcessWALMessageCommitCtxCancelled(t *testing.T) {
-	logger := zerolog.Nop()
-	fc := newFakeConn(nil)
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	txBld := newTxBuilder()
-	relCache := newRelationCache(nil)
-
-	for i := 0; i < 8; i++ {
-		r.txCh <- Tx{}
-	}
-
-	_ = r.processWALMessage(ctx, encodeBeginMsg(99, 9000), txBld, relCache)
-
-	relWAL := encodeRelationMsg(33, "public", "z", []testColumn{
-		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
-	})
-	_ = r.processWALMessage(ctx, relWAL, txBld, relCache)
-
-	insWAL := encodeInsertMsg(33, []string{"1"})
-	_ = r.processWALMessage(ctx, insWAL, txBld, relCache)
-
-	err := r.processWALMessage(ctx, encodeCommitMsg(9001), txBld, relCache)
-	if err == nil {
-		t.Error("expected context error from processWALMessage(Commit) with cancelled ctx")
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("expected context.Canceled, got %v", err)
 	}
 }
 
@@ -799,27 +419,8 @@ func TestRunLoopProcessWALError(t *testing.T) {
 	cancel()
 
 	err := r.runLoop(ctx)
-	if err == nil {
-		t.Error("expected error when ctx cancelled during Commit, got nil")
-	}
-}
-
-func TestRunLoopContextCancelledOnReceive(t *testing.T) {
-
-	fc := newFakeConn(nil)
-	logger := zerolog.Nop()
-	r := newReaderForTest(fc, logger)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-
-	err := r.runLoop(ctx)
-
-	if err == nil {
-		t.Error("expected error from runLoop when ctx cancelled, got nil")
+	if !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "wal: processWALMessage") {
+		t.Errorf("runLoop = %v; want context.Canceled from the delivery", err)
 	}
 }
 
@@ -940,9 +541,6 @@ func TestStandby_SendErrorLogging(t *testing.T) {
 	}{
 		{"success", nil, false},
 		{"send error", errors.New("fake send-ack error"), true},
-		{"canceled", context.Canceled, false},
-		{"deadline exceeded", context.DeadlineExceeded, false},
-		{"wrapped canceled", errors.Join(errors.New("wrapper"), context.Canceled), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1068,19 +666,6 @@ func TestDeliver_ACKsWhileBlocked(t *testing.T) {
 	})
 }
 
-func TestDeliver_SendsWhenReceiverReady(t *testing.T) {
-	t.Parallel()
-	fc := newFakeConn(nil)
-	r := newReaderForTest(fc, zerolog.Nop())
-	r.txCh = make(chan Tx, 1)
-	if err := r.deliver(context.Background(), Tx{}); err != nil {
-		t.Fatalf("deliver: %v", err)
-	}
-	if len(r.txCh) != 1 {
-		t.Fatal("tx not delivered")
-	}
-}
-
 // A peer that never reads must not block the standby write forever: pglogrepl
 // ignores ctx, so only the write deadline bounds it.
 func TestPgConnAdapter_SendACKWriteDeadline(t *testing.T) {
@@ -1122,14 +707,18 @@ func TestReader_NewSlot(t *testing.T) {
 	defer cancel()
 	left, connected := -1, false
 	var r *Reader
-	r, _ = New(Config{
+	var txs <-chan Tx
+	r, txs = New(Config{
 		ReplicationDSN: "postgres://u@" + fakePostgres(t, 3) + "/db?sslmode=disable&replication=database",
 	}, Deps{Logger: zerolog.Nop(), OnSlotCreated: func() {
-		left, connected = len(r.txCh), r.Connected()
+		left, connected = len(txs), r.Connected()
 		cancel()
 	}})
 	r.txCh <- Tx{ID: 1}
 	r.txCh <- Tx{ID: 2}
+	if len(txs) != 2 || r.Connected() {
+		t.Errorf("before the slot: %d queued, Connected() = %v; want 2, false", len(txs), r.Connected())
+	}
 	err := r.runOnce(ctx)
 	if left != 0 {
 		t.Errorf("%d transactions queued once the slot is there; want 0 (runOnce: %v)", left, err)

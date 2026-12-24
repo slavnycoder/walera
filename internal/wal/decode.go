@@ -7,22 +7,8 @@ import (
 	"github.com/jackc/pglogrepl"
 )
 
-type inFlightTx struct {
-	xid      uint32
-	finalLSN pglogrepl.LSN
-	changes  []Change
-}
-
 type txBuilder struct {
-	inFlight *inFlightTx
-}
-
-func newTxBuilder() *txBuilder {
-	return &txBuilder{}
-}
-
-func (b *txBuilder) Reset() {
-	b.inFlight = nil
+	inFlight *Tx
 }
 
 // InTx reports whether a BEGIN has been seen without its COMMIT.
@@ -31,10 +17,7 @@ func (b *txBuilder) InTx() bool {
 }
 
 func (b *txBuilder) HandleBegin(msg *pglogrepl.BeginMessage) {
-	b.inFlight = &inFlightTx{
-		xid:      msg.Xid,
-		finalLSN: msg.FinalLSN,
-	}
+	b.inFlight = &Tx{ID: msg.Xid}
 }
 
 func (b *txBuilder) HandleInsert(msg *pglogrepl.InsertMessage, cache *relationCache) error {
@@ -61,7 +44,7 @@ func (b *txBuilder) addRow(caller string, op Op, relID uint32, oldTuple, newTupl
 	if err != nil {
 		return fmt.Errorf("wal: %s %s.%s: %w", caller, rel.Schema, rel.Table, err)
 	}
-	b.inFlight.changes = append(b.inFlight.changes, Change{
+	b.inFlight.Changes = append(b.inFlight.Changes, Change{
 		Schema: rel.Schema,
 		Table:  rel.Name,
 		Op:     op,
@@ -73,15 +56,11 @@ func (b *txBuilder) addRow(caller string, op Op, relID uint32, oldTuple, newTupl
 }
 
 func (b *txBuilder) HandleCommit(msg *pglogrepl.CommitMessage) *Tx {
-	if b.inFlight == nil {
+	tx := b.inFlight
+	if tx == nil {
 		return nil
 	}
-	tx := &Tx{
-		ID:        b.inFlight.xid,
-		CommitLSN: msg.CommitLSN,
-		CommitTS:  msg.CommitTime,
-		Changes:   b.inFlight.changes,
-	}
+	tx.CommitLSN, tx.CommitTS = msg.CommitLSN, msg.CommitTime
 	b.inFlight = nil
 	return tx
 }

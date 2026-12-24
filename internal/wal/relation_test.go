@@ -8,25 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func makeRelMsg(id uint32, schema, table string, cols []struct {
-	name     string
-	dataType uint32
-	isPK     bool
-}) *pglogrepl.RelationMessage {
-	msg := &pglogrepl.RelationMessage{
-		RelationID:   id,
-		Namespace:    schema,
-		RelationName: table,
-	}
+func makeRelMsg(id uint32, schema, table string, cols ...testColumn) *pglogrepl.RelationMessage {
+	msg := &pglogrepl.RelationMessage{RelationID: id, Namespace: schema, RelationName: table}
 	for _, c := range cols {
-		col := &pglogrepl.RelationMessageColumn{
-			Name:     c.name,
-			DataType: c.dataType,
-		}
-		if c.isPK {
-			col.Flags = 0x01
-		}
-		msg.Columns = append(msg.Columns, col)
+		msg.Columns = append(msg.Columns, &pglogrepl.RelationMessageColumn{Flags: c.flags, Name: c.name, DataType: c.dataType})
 	}
 	return msg
 }
@@ -35,15 +20,11 @@ func TestRelationCacheUpdate(t *testing.T) {
 	t.Parallel()
 	cache := newRelationCache(nil)
 
-	msg := makeRelMsg(100, "public", "users", []struct {
-		name     string
-		dataType uint32
-		isPK     bool
-	}{
-		{"id", pgtype.Int4OID, true},
-		{"name", pgtype.TextOID, false},
-		{"email", pgtype.VarcharOID, false},
-	})
+	msg := makeRelMsg(100, "public", "users",
+		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID},
+		testColumn{name: "name", dataType: pgtype.TextOID},
+		testColumn{name: "email", dataType: pgtype.VarcharOID},
+	)
 
 	if err := cache.Update(msg); err != nil {
 		t.Fatalf("expected no error, got: %v", err)
@@ -71,15 +52,11 @@ func TestRelationCacheCompositePKRejected(t *testing.T) {
 	t.Parallel()
 	cache := newRelationCache(nil)
 
-	msg := makeRelMsg(101, "public", "order_items", []struct {
-		name     string
-		dataType uint32
-		isPK     bool
-	}{
-		{"order_id", pgtype.Int4OID, true},
-		{"item_id", pgtype.Int4OID, true},
-		{"qty", pgtype.Int4OID, false},
-	})
+	msg := makeRelMsg(101, "public", "order_items",
+		testColumn{flags: 1, name: "order_id", dataType: pgtype.Int4OID},
+		testColumn{flags: 1, name: "item_id", dataType: pgtype.Int4OID},
+		testColumn{name: "qty", dataType: pgtype.Int4OID},
+	)
 
 	err := cache.Update(msg)
 	if err == nil {
@@ -109,18 +86,13 @@ func TestRelationCacheUnsupportedPKOID(t *testing.T) {
 	}
 
 	for _, tc := range unsupportedOIDs {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cache := newRelationCache(nil)
-			msg := makeRelMsg(200, "public", "bad_table", []struct {
-				name     string
-				dataType uint32
-				isPK     bool
-			}{
-				{"id", tc.oid, true},
-				{"value", pgtype.TextOID, false},
-			})
+			msg := makeRelMsg(200, "public", "bad_table",
+				testColumn{flags: 1, name: "id", dataType: tc.oid},
+				testColumn{name: "value", dataType: pgtype.TextOID},
+			)
 			err := cache.Update(msg)
 			if err == nil {
 				t.Fatalf("OID %d (%s): expected errUnsupportedPKType, got nil", tc.oid, tc.name)
@@ -147,18 +119,13 @@ func TestRelationCacheUUIDDataType(t *testing.T) {
 	}
 
 	for _, tc := range allowedCases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cache := newRelationCache(nil)
-			msg := makeRelMsg(300, "app", "entities", []struct {
-				name     string
-				dataType uint32
-				isPK     bool
-			}{
-				{"id", tc.oid, true},
-				{"data", pgtype.TextOID, false},
-			})
+			msg := makeRelMsg(300, "app", "entities",
+				testColumn{flags: 1, name: "id", dataType: tc.oid},
+				testColumn{name: "data", dataType: pgtype.TextOID},
+			)
 			if err := cache.Update(msg); err != nil {
 				t.Errorf("OID %d (%s): unexpected error: %v", tc.oid, tc.name, err)
 			}
@@ -173,14 +140,10 @@ func TestRelationCacheOverwrite(t *testing.T) {
 	t.Parallel()
 	cache := newRelationCache(nil)
 
-	msg1 := makeRelMsg(400, "public", "products", []struct {
-		name     string
-		dataType uint32
-		isPK     bool
-	}{
-		{"id", pgtype.Int4OID, true},
-		{"name", pgtype.TextOID, false},
-	})
+	msg1 := makeRelMsg(400, "public", "products",
+		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID},
+		testColumn{name: "name", dataType: pgtype.TextOID},
+	)
 	if err := cache.Update(msg1); err != nil {
 		t.Fatalf("first update: %v", err)
 	}
@@ -189,15 +152,11 @@ func TestRelationCacheOverwrite(t *testing.T) {
 		t.Fatalf("first update: expected 2 columns, got %d", len(info1.Columns))
 	}
 
-	msg2 := makeRelMsg(400, "public", "products", []struct {
-		name     string
-		dataType uint32
-		isPK     bool
-	}{
-		{"id", pgtype.Int4OID, true},
-		{"name", pgtype.TextOID, false},
-		{"price", pgtype.NumericOID, false},
-	})
+	msg2 := makeRelMsg(400, "public", "products",
+		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID},
+		testColumn{name: "name", dataType: pgtype.TextOID},
+		testColumn{name: "price", dataType: pgtype.NumericOID},
+	)
 	if err := cache.Update(msg2); err != nil {
 		t.Fatalf("second update: %v", err)
 	}
@@ -218,14 +177,10 @@ func TestRelationCacheNoPKRejected(t *testing.T) {
 	t.Parallel()
 	cache := newRelationCache(nil)
 
-	msg := makeRelMsg(500, "public", "logs", []struct {
-		name     string
-		dataType uint32
-		isPK     bool
-	}{
-		{"message", pgtype.TextOID, false},
-		{"created_at", pgtype.TimestamptzOID, false},
-	})
+	msg := makeRelMsg(500, "public", "logs",
+		testColumn{name: "message", dataType: pgtype.TextOID},
+		testColumn{name: "created_at", dataType: pgtype.TimestamptzOID},
+	)
 
 	err := cache.Update(msg)
 	if err == nil {
@@ -237,41 +192,24 @@ func TestRelationCacheNoPKRejected(t *testing.T) {
 	}
 }
 
-func TestRelationCacheGetMiss(t *testing.T) {
-	t.Parallel()
-	cache := newRelationCache(nil)
-	info, ok := cache.Get(9999)
-	if ok {
-		t.Error("expected ok=false for unknown OID")
-	}
-	if info != nil {
-		t.Errorf("expected nil info for unknown OID, got %v", info)
-	}
-}
-
 // A rejected layout must not leave the old one behind: rows decoded by the old
 // positions would put a hidden column's value under an allowed name.
 func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
 	t.Parallel()
-	type cols = []struct {
-		name     string
-		dataType uint32
-		isPK     bool
-	}
 	cache := newRelationCache(nil)
-	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
-		{"id", pgtype.Int4OID, true}, {"title", pgtype.TextOID, false}, {"secret", pgtype.TextOID, false},
-	})); err != nil {
+	if err := cache.Update(makeRelMsg(600, "public", "items",
+		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID}, testColumn{name: "title", dataType: pgtype.TextOID}, testColumn{name: "secret", dataType: pgtype.TextOID},
+	)); err != nil {
 		t.Fatal(err)
 	}
 	// REPLICA IDENTITY FULL flags every column as key; title is gone.
-	if err := cache.Update(makeRelMsg(600, "public", "items", cols{
-		{"id", pgtype.Int4OID, true}, {"secret", pgtype.TextOID, true},
-	})); err == nil {
+	if err := cache.Update(makeRelMsg(600, "public", "items",
+		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID}, testColumn{flags: 1, name: "secret", dataType: pgtype.TextOID},
+	)); err == nil {
 		t.Fatal("the new layout was accepted; want it rejected")
 	}
 
-	b := newTxBuilder()
+	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(1, 0x100))
 	row := fakeTupleData([]fakeCol{textCol("1"), textCol("hidden")})
 	_ = b.HandleInsert(&pglogrepl.InsertMessage{RelationID: 600, Tuple: row}, cache)

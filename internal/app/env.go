@@ -95,7 +95,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	// Unquoted identifiers: PostgreSQL folds them to lower case, so fold here
 	// too or catalog lookups by the configured name miss what CREATE made.
 	if v := env["WALERA_PUBLICATION"]; v != "" {
-		cfg.WAL.PublicationName = wal.PublicationName(strings.ToLower(v))
+		cfg.WAL.PublicationName = strings.ToLower(v)
 	}
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
 	cfg.WAL.Aliases = aliases

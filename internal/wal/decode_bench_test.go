@@ -22,7 +22,7 @@ func BenchmarkDecodeTx(b *testing.B) {
 		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
 			ctx := context.Background()
 			r := newReaderForTest(nil, zerolog.Nop())
-			txBld, relCache := newTxBuilder(), newRelationCache(nil)
+			txBld, relCache := &txBuilder{}, newRelationCache(nil)
 			process := func(msg []byte) {
 				if err := r.processWALMessage(ctx, msg, txBld, relCache); err != nil {
 					b.Fatal(err)

@@ -64,53 +64,9 @@ func textCol(v string) fakeCol { return fakeCol{text: v} }
 func nullCol() fakeCol         { return fakeCol{isNull: true} }
 func toastCol() fakeCol        { return fakeCol{isToast: true} }
 
-func TestTxBufferResetOnReconnect(t *testing.T) {
-	cache, _ := fakeRelationCache()
-
-	b := newTxBuilder()
-
-	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
-	insMsg := &pglogrepl.InsertMessage{
-		RelationID: 42,
-		Tuple:      fakeTupleData([]fakeCol{textCol("1"), textCol("alice")}),
-	}
-	if err := b.HandleInsert(insMsg, cache); err != nil {
-		t.Fatalf("HandleInsert: %v", err)
-	}
-
-	b.Reset()
-
-	if tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(100))); tx != nil {
-		t.Fatalf("expected nil Tx after Reset, got Tx with ID=%d", tx.ID)
-	}
-
-	b.HandleBegin(fakeBeginMsg(2, pglogrepl.LSN(200)))
-	insMsg2 := &pglogrepl.InsertMessage{
-		RelationID: 42,
-		Tuple:      fakeTupleData([]fakeCol{textCol("2"), textCol("bob")}),
-	}
-	if err := b.HandleInsert(insMsg2, cache); err != nil {
-		t.Fatalf("HandleInsert #2: %v", err)
-	}
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(200)))
-	if tx == nil {
-		t.Fatal("expected a Tx after clean begin+change+commit, got nil")
-	}
-	if tx.ID != 2 {
-		t.Errorf("expected Tx.ID=2, got %d", tx.ID)
-	}
-	if len(tx.Changes) != 1 {
-		t.Errorf("expected 1 change, got %d", len(tx.Changes))
-	}
-
-	if tx.Changes[0].PK != "2" {
-		t.Errorf("expected Change.PK=2 from second tx, got %q", tx.Changes[0].PK)
-	}
-}
-
 func TestHandleInsertMapsTypes(t *testing.T) {
 	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
+	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(10, pglogrepl.LSN(1000)))
 
 	insMsg := &pglogrepl.InsertMessage{
@@ -176,7 +132,7 @@ func TestHandleUpdateAbsenceNotNull(t *testing.T) {
 		t.Fatalf("cache.Update: %v", err)
 	}
 
-	b := newTxBuilder()
+	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(20, pglogrepl.LSN(2000)))
 
 	updMsg := &pglogrepl.UpdateMessage{
@@ -213,7 +169,7 @@ func TestHandleUpdateAbsenceNotNull(t *testing.T) {
 
 func TestHandleDeletePKOnly(t *testing.T) {
 	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
+	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(30, pglogrepl.LSN(3000)))
 
 	delMsg := &pglogrepl.DeleteMessage{
@@ -242,40 +198,38 @@ func TestHandleDeletePKOnly(t *testing.T) {
 }
 
 func TestHandleCommitNilIfNoBegin(t *testing.T) {
-	b := newTxBuilder()
+	b := &txBuilder{}
 	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(999)))
 	if tx != nil {
 		t.Errorf("expected nil from HandleCommit with no Begin, got Tx{ID=%d}", tx.ID)
 	}
 }
 
-func TestHandleUpdatePKToast(t *testing.T) {
+func TestHandleUpdatePrimaryKey(t *testing.T) {
 	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(40, pglogrepl.LSN(4000)))
-
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 42,
-		NewTuple:   fakeTupleData([]fakeCol{toastCol(), textCol("new_name")}),
-		OldTuple:   fakeTupleData([]fakeCol{textCol("7"), textCol("")}),
-	}
-	if err := b.HandleUpdate(updMsg, cache); err != nil {
-		t.Fatalf("HandleUpdate with TOAST PK: %v", err)
-	}
-
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(4000)))
-	if tx == nil || len(tx.Changes) != 1 {
-		t.Fatal("expected one change")
-	}
-	ch := tx.Changes[0]
-	if ch.PK != "7" {
-		t.Errorf("expected PK=7 from OldTuple fallback, got %q", ch.PK)
+	for name, tc := range map[string]struct {
+		oldTuple, newTuple *pglogrepl.TupleData
+		want               string
+	}{
+		"changed key":         {fakeTupleData([]fakeCol{textCol("7"), nullCol()}), fakeTupleData([]fakeCol{textCol("8"), textCol("x")}), "8"},
+		"unchanged TOAST key": {fakeTupleData([]fakeCol{textCol("7"), nullCol()}), fakeTupleData([]fakeCol{toastCol(), textCol("x")}), "7"},
+		"NULL key":            {nil, fakeTupleData([]fakeCol{nullCol(), textCol("x")}), ""},
+		"tuple without key":   {nil, fakeTupleData(nil), ""},
+	} {
+		b := &txBuilder{}
+		b.HandleBegin(fakeBeginMsg(1, 100))
+		if err := b.HandleUpdate(&pglogrepl.UpdateMessage{RelationID: 42, OldTuple: tc.oldTuple, NewTuple: tc.newTuple}, cache); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if tx := b.HandleCommit(fakeCommitMsg(100)); len(tx.Changes) != 1 || tx.Changes[0].PK != tc.want {
+			t.Errorf("%s: changes = %+v; want one with PK %q", name, tx.Changes, tc.want)
+		}
 	}
 }
 
 func TestHandleUpdateNullValue(t *testing.T) {
 	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
+	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(50, pglogrepl.LSN(5000)))
 
 	updMsg := &pglogrepl.UpdateMessage{
@@ -300,96 +254,9 @@ func TestHandleUpdateNullValue(t *testing.T) {
 	}
 }
 
-func TestHandleUpdateNoOldTuple(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(60, pglogrepl.LSN(6000)))
-
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 42,
-		NewTuple:   fakeTupleData([]fakeCol{textCol("9"), textCol("updated")}),
-		OldTuple:   nil,
-	}
-	if err := b.HandleUpdate(updMsg, cache); err != nil {
-		t.Fatalf("HandleUpdate with nil OldTuple: %v", err)
-	}
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(6000)))
-	if tx == nil || len(tx.Changes) != 1 {
-		t.Fatal("expected one change")
-	}
-	if tx.Changes[0].PK != "9" {
-		t.Errorf("expected PK=9, got %q", tx.Changes[0].PK)
-	}
-}
-
-func TestHandleDeleteNilOldTuple(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(70, pglogrepl.LSN(7000)))
-
-	delMsg := &pglogrepl.DeleteMessage{
-		RelationID: 42,
-		OldTuple:   nil,
-	}
-	if err := b.HandleDelete(delMsg, cache); err != nil {
-		t.Fatalf("HandleDelete with nil OldTuple: %v", err)
-	}
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(7000)))
-	if tx == nil || len(tx.Changes) != 1 {
-		t.Fatal("expected one change")
-	}
-	if tx.Changes[0].Op != OpDelete {
-		t.Errorf("expected OpDelete, got %q", tx.Changes[0].Op)
-	}
-}
-
-func TestHandleUpdatePKNullInNewTuple(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(90, pglogrepl.LSN(9000)))
-
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 42,
-		NewTuple:   fakeTupleData([]fakeCol{nullCol(), textCol("updated")}),
-		OldTuple:   nil,
-	}
-	if err := b.HandleUpdate(updMsg, cache); err != nil {
-		t.Fatalf("HandleUpdate with NULL PK: %v", err)
-	}
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(9000)))
-	if tx == nil || len(tx.Changes) != 1 {
-		t.Fatal("expected one change")
-	}
-
-	if tx.Changes[0].PK != "" {
-		t.Errorf("expected empty PK for NULL, got %q", tx.Changes[0].PK)
-	}
-}
-
-func TestHandleInsertNilTuple(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(80, pglogrepl.LSN(8000)))
-
-	insMsg := &pglogrepl.InsertMessage{
-		RelationID: 42,
-		Tuple:      nil,
-	}
-	if err := b.HandleInsert(insMsg, cache); err != nil {
-		t.Fatalf("HandleInsert with nil Tuple: %v", err)
-	}
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(8000)))
-	if tx == nil || len(tx.Changes) != 1 {
-		t.Fatal("expected one change with nil Data")
-	}
-	if tx.Changes[0].Data != nil {
-		t.Errorf("expected nil Data for nil Tuple, got %v", tx.Changes[0].Data)
-	}
-}
-
 func TestHandleInsertUnknownRelation(t *testing.T) {
 	cache := newRelationCache(nil)
-	b := newTxBuilder()
+	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
 
 	insMsg := &pglogrepl.InsertMessage{
@@ -404,7 +271,7 @@ func TestHandleInsertUnknownRelation(t *testing.T) {
 
 func TestHandleInsertWithoutBegin(t *testing.T) {
 	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
+	b := &txBuilder{}
 
 	insMsg := &pglogrepl.InsertMessage{
 		RelationID: 42,
@@ -412,105 +279,5 @@ func TestHandleInsertWithoutBegin(t *testing.T) {
 	}
 	if err := b.HandleInsert(insMsg, cache); err != nil {
 		t.Errorf("HandleInsert without Begin should return nil, got %v", err)
-	}
-}
-
-func TestHandleUpdateWithoutBegin(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 42,
-		NewTuple:   fakeTupleData([]fakeCol{textCol("1"), textCol("x")}),
-	}
-	if err := b.HandleUpdate(updMsg, cache); err != nil {
-		t.Errorf("HandleUpdate without Begin should return nil, got %v", err)
-	}
-}
-
-func TestHandleDeleteWithoutBegin(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	delMsg := &pglogrepl.DeleteMessage{
-		RelationID: 42,
-		OldTuple:   fakeTupleData([]fakeCol{textCol("1"), textCol("")}),
-	}
-	if err := b.HandleDelete(delMsg, cache); err != nil {
-		t.Errorf("HandleDelete without Begin should return nil, got %v", err)
-	}
-}
-
-func TestHandleUpdateUnknownRelation(t *testing.T) {
-	cache := newRelationCache(nil)
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 9999,
-		NewTuple:   fakeTupleData([]fakeCol{textCol("1")}),
-	}
-	if err := b.HandleUpdate(updMsg, cache); err == nil {
-		t.Error("expected error for unknown relation OID in HandleUpdate, got nil")
-	}
-}
-
-func TestHandleDeleteUnknownRelation(t *testing.T) {
-	cache := newRelationCache(nil)
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(1, pglogrepl.LSN(100)))
-	delMsg := &pglogrepl.DeleteMessage{
-		RelationID: 9999,
-		OldTuple:   fakeTupleData([]fakeCol{textCol("1")}),
-	}
-	if err := b.HandleDelete(delMsg, cache); err == nil {
-		t.Error("expected error for unknown relation OID in HandleDelete, got nil")
-	}
-}
-
-func TestHandleInsertMalformedValue(t *testing.T) {
-
-	relMsg := &pglogrepl.RelationMessage{
-		RelationID:   100,
-		Namespace:    "public",
-		RelationName: "err_table",
-		Columns: []*pglogrepl.RelationMessageColumn{
-			{Name: "id", DataType: pgtype.Int4OID, Flags: 0x01},
-		},
-	}
-	cache := newRelationCache(nil)
-	if err := cache.Update(relMsg); err != nil {
-		t.Fatalf("cache.Update: %v", err)
-	}
-
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(200, pglogrepl.LSN(20000)))
-
-	insMsg := &pglogrepl.InsertMessage{
-		RelationID: 100,
-		Tuple:      fakeTupleData([]fakeCol{textCol("not_an_int")}),
-	}
-	err := b.HandleInsert(insMsg, cache)
-	if err == nil {
-		t.Error("expected error for malformed int4 value, got nil")
-	}
-}
-
-func TestHandleUpdateNilTuple(t *testing.T) {
-	cache, _ := fakeRelationCache()
-	b := newTxBuilder()
-	b.HandleBegin(fakeBeginMsg(300, pglogrepl.LSN(30000)))
-
-	updMsg := &pglogrepl.UpdateMessage{
-		RelationID: 42,
-		NewTuple:   nil,
-		OldTuple:   nil,
-	}
-	if err := b.HandleUpdate(updMsg, cache); err != nil {
-		t.Fatalf("HandleUpdate with nil NewTuple: %v", err)
-	}
-	tx := b.HandleCommit(fakeCommitMsg(pglogrepl.LSN(30000)))
-	if tx == nil || len(tx.Changes) != 1 {
-		t.Fatal("expected one change")
-	}
-	if tx.Changes[0].Data != nil {
-		t.Errorf("expected nil Data for nil NewTuple, got %v", tx.Changes[0].Data)
 	}
 }

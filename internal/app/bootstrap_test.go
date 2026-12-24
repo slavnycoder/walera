@@ -239,7 +239,7 @@ func TestBootstrapPublication_MixedCaseNameAcrossRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv: %v", err)
 	}
-	bc := bootstrapConfig{PublicationName: string(cfg.WAL.PublicationName), Tables: cfg.WAL.Tables}
+	bc := bootstrapConfig{PublicationName: cfg.WAL.PublicationName, Tables: cfg.WAL.Tables}
 
 	first := &fakeBootstrapDB{rowResults: []fakeRow{{err: pgx.ErrNoRows}}}
 	if err := bootstrapPublication(context.Background(), first, bc, zerolog.Nop()); err != nil {

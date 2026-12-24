@@ -83,9 +83,6 @@ func TestMapFilter_AllChangedColumnsHiddenIsSilentDrop(t *testing.T) {
 	if !drop {
 		t.Fatal("drop=false; want true (hidden-update-only with PK absent → silent drop)")
 	}
-	if out.Data != nil {
-		t.Errorf("out.Data=%v; want nil (must not leak on drop=true)", out.Data)
-	}
 	assertDroppedChangeSanitized(t, t.Name(), out)
 }
 
@@ -102,9 +99,6 @@ func TestMapFilter_PKAloneInChangedIsSilentDrop(t *testing.T) {
 	if !drop {
 		t.Fatal("drop=false; want true (only PK survives after filter → silent drop)")
 	}
-	if out.Data != nil {
-		t.Errorf("out.Data=%v; want nil (must not leak on drop=true)", out.Data)
-	}
 	assertDroppedChangeSanitized(t, t.Name(), out)
 }
 
@@ -120,9 +114,6 @@ func TestMapFilter_PGEmitsAllColumnsHiddenUpdateIsSilentDrop(t *testing.T) {
 	out, drop := m.Filter(c)
 	if !drop {
 		t.Fatal("drop=false; want true (PG-emits-all-cols update with PK-only whitelist must drop)")
-	}
-	if out.Data != nil {
-		t.Errorf("out.Data=%v; want nil (must not leak on drop=true)", out.Data)
 	}
 	assertDroppedChangeSanitized(t, t.Name(), out)
 }
@@ -301,10 +292,6 @@ func TestMapFilter_DeleteNonWhitelistedTableDropped(t *testing.T) {
 			out, drop := m.Filter(tc.c)
 			if !drop {
 				t.Fatalf("%s: drop=false; want true (tasks not in whitelist — must not leak)", tc.name)
-			}
-			// Even if a caller ignored drop, no row content must leak.
-			if out.Data != nil {
-				t.Errorf("%s: out.Data=%v; want nil (no row-content leakage when drop=true)", tc.name, out.Data)
 			}
 			assertDroppedChangeSanitized(t, tc.name, out)
 		})

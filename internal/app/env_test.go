@@ -19,10 +19,11 @@ func TestLoadFromEnv_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv: %v", err)
 	}
-	if cfg.HTTP.Addr != ":8080" || string(cfg.WAL.PublicationName) != "walera_pub" ||
+	if cfg.HTTP.Addr != ":8080" || cfg.WAL.PublicationName != "walera_pub" ||
 		cfg.Auth.DefaultTTLSeconds != 60 || cfg.Limits.GlobalConcurrent != 50000 ||
 		cfg.Limits.PerUserConcurrentMax != 100 ||
-		cfg.Log.Level != "info" || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 {
+		cfg.Log.Level != "info" || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 ||
+		cfg.WAL.SlotHeadroomMin != 2 {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
 }
@@ -46,7 +47,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv: %v", err)
 	}
-	if cfg.HTTP.Addr != "127.0.0.1:9000" || string(cfg.WAL.PublicationName) != "pub_x" ||
+	if cfg.HTTP.Addr != "127.0.0.1:9000" || cfg.WAL.PublicationName != "pub_x" ||
 		strings.Join(cfg.WAL.Tables, ",") != "public.a,public.b" ||
 		strings.Join(cfg.HTTP.CORSOrigins, ",") != "https://app.example" ||
 		cfg.Auth.DefaultTTLSeconds != 90 || cfg.Auth.ForwardedCookies[0] != "session" ||

@@ -75,9 +75,9 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 
 	case pgtype.BoolOID:
 		switch s {
-		case "t", "true":
+		case "t":
 			return true, nil
-		case "f", "false":
+		case "f":
 			return false, nil
 		default:
 			return nil, errors.New("wal: OID 16 (bool): unexpected value")
