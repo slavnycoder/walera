@@ -131,20 +131,23 @@ func TestScenarios(t *testing.T) {
 
 // Streams share a frame if their grants agree on the changed table, orders.
 func TestDistinctGrants(t *testing.T) {
-	for name, shared := range map[string]bool{"distinct-grants": false, "distinct-elsewhere": true} {
+	for name, want := range map[string]int{"distinct-grants": 1000, "distinct-elsewhere": 1} {
 		chosen, err := choose(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tables := chosen[0].plan(1).auth.tables
-		a, errA := auth.ParseWhitelist([]byte(`{"user_id":"u1","tables":` + tables("u1") + `}`))
-		b, errB := auth.ParseWhitelist([]byte(`{"user_id":"u2","tables":` + tables("u2") + `}`))
-		if errA != nil || errB != nil {
-			t.Fatal(name, errA, errB)
+		p := chosen[0].plan(1)
+		grants, orders := map[string]bool{}, map[string]bool{}
+		for _, s := range p.streams {
+			w, err := auth.ParseWhitelist([]byte(`{"user_id":"u","tables":` + p.auth.tables(s.user) + `}`))
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			grants[w.Grant.Key()] = true
+			orders[w.Grant.KeyFor([]string{"orders"})] = true
 		}
-		orders := []string{"orders"}
-		if a.Grant.Key() == b.Grant.Key() || (a.Grant.KeyFor(orders) == b.Grant.KeyFor(orders)) != shared {
-			t.Errorf("%s: grants %s and %s", name, a.Grant.Key(), b.Grant.Key())
+		if len(grants) != 1000 || len(orders) != want {
+			t.Errorf("%s: %d grants, %d of them different in orders; want 1000 and %d", name, len(grants), len(orders), want)
 		}
 	}
 }
