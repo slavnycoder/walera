@@ -24,6 +24,12 @@ linters:
           - errcheck
           - gosec
           - bodyclose
+      # The load stand runs Docker and pprof, and only on the developer's machine.
+      - path: '^test/bench/'
+        linters:
+          - bodyclose
+          - errcheck
+          - gosec
 
 formatters:
   enable:
