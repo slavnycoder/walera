@@ -35,7 +35,7 @@ func Test29ConfigFlag(t *testing.T) {
 			cmd.Dir = t.TempDir()
 			cmd.Env = []string{
 				"WALERA_DATABASE_URL=postgres://u:p@127.0.0.1:1/db", "WALERA_AUTH_URL=https://auth.example",
-				"WALERA_LOG_LEVEL=error",
+				"WALERA_LOG_LEVEL=error", "WALERA_AUTH_SECRET=" + authSecret,
 			}
 			if tc.inDir {
 				if err := os.WriteFile(filepath.Join(cmd.Dir, "walera.toml"), []byte("auth_ttl = '2m'"), 0o600); err != nil {

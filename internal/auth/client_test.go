@@ -66,7 +66,7 @@ func TestNew_PanicsOnNilDeps(t *testing.T) {
 func TestClient_Request(t *testing.T) {
 	t.Parallel()
 	var r *http.Request
-	c := newFakeClient(Config{}, func(req *http.Request) (*http.Response, error) {
+	c := newFakeClient(Config{Secret: "the-secret"}, func(req *http.Request) (*http.Response, error) {
 		r = req
 		return answer(200, validBody), nil
 	})
@@ -89,6 +89,7 @@ func TestClient_Request(t *testing.T) {
 			for name, want := range map[string]string{
 				"Authorization": "Bearer the-token", "Content-Type": "application/json",
 				"Accept": "application/json", "X-Request-ID": "id.1_A-b",
+				"X-Walera-Secret": "the-secret",
 			} {
 				if got := r.Header.Get(name); got != want {
 					t.Errorf("%s = %q; want %q", name, got, want)

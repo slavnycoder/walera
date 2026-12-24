@@ -18,6 +18,7 @@ func baseEnv() []string {
 		"WALERA_DATABASE_URL=postgres://walera:s3cret@db:5432/app",
 		"WALERA_AUTH_URL=https://auth.example",
 		"PATH=/usr/bin", // non-WALERA vars are ignored
+		"WALERA_AUTH_SECRET=0123456789abcdef0123456789abcdef",
 	}
 }
 
@@ -56,6 +57,7 @@ func TestLoadConfig_AllVars(t *testing.T) {
 	}
 	if cfg.Addr != "127.0.0.1:9000" || cfg.WAL.PublicationName != "pub_x" ||
 		strings.Join(cfg.WAL.Tables, ",") != "public.a,public.b" ||
+		cfg.Auth.Secret != "0123456789abcdef0123456789abcdef" ||
 		cfg.Auth.ForwardedCookies[0] != "session" ||
 		cfg.Auth.ForwardedHeaders[0] != "X-Api-Key" || !cfg.Auth.AllowPlaintext ||
 		cfg.Limits.GlobalConcurrent != 200 || cfg.Limits.PerUserConcurrentMax != 7 || cfg.LogLevel != zerolog.DebugLevel {
@@ -84,8 +86,10 @@ func TestLoadConfig_AllVars(t *testing.T) {
 
 func TestLoadConfig_RequiredVars(t *testing.T) {
 	_, err := LoadConfig([]string{"PATH=/usr/bin"}, "")
-	if err == nil || !strings.Contains(err.Error(), "WALERA_DATABASE_URL") || !strings.Contains(err.Error(), "WALERA_AUTH_URL is required") {
-		t.Fatalf("err = %v; want both required vars named", err)
+	for _, want := range []string{"WALERA_DATABASE_URL", "WALERA_AUTH_URL is required", "WALERA_AUTH_SECRET is required"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v; want %q", err, want)
+		}
 	}
 }
 
@@ -179,6 +183,7 @@ func TestLoadConfig_InvalidValuesNotEchoed(t *testing.T) {
 	const secret = "hunter2secret"
 	for _, kv := range []string{
 		"WALERA_AUTH_URL=ftp://u:" + secret + "@auth",
+		"WALERA_AUTH_SECRET=" + secret,
 		"WALERA_ADDR=" + secret,
 		"WALERA_PUBLICATION=" + secret + "-x",
 		"WALERA_TABLES=" + secret,

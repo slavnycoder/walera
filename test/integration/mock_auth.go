@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const authSecret = "integration-secret-0123456789abcdef"
+
 type permissionResponse struct {
 	UserID     string              `json:"user_id"`
 	Tables     map[string][]string `json:"tables"`
@@ -197,6 +199,10 @@ func (m *MockAuth) snapshotFor(r *http.Request) json.RawMessage {
 
 func (m *MockAuth) serveOpenSession(w http.ResponseWriter, r *http.Request) {
 	m.requests.Add(1)
+	if r.Header.Get("X-Walera-Secret") != authSecret {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)

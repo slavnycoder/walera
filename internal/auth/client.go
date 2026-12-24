@@ -33,7 +33,7 @@ func (f ForwardedAuth) Empty() bool {
 }
 
 type Client struct {
-	base          string
+	base, secret  string
 	open, refresh *http.Client
 	log           zerolog.Logger
 	mc            *metrics.Registry
@@ -65,6 +65,7 @@ func New(cfg Config, deps Deps) *Client {
 	}
 	c := &Client{
 		base:       cfg.BackendURL,
+		secret:     cfg.Secret,
 		open:       newHTTPClient(t, cfg.OpenTimeout),
 		refresh:    newHTTPClient(t, cfg.RequestTimeout),
 		log:        deps.Logger,
@@ -142,6 +143,7 @@ func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, be
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Request-ID", requestID)
+	req.Header.Set(secretHeader, c.secret)
 
 	fail := func(ev *zerolog.Event, msg string, cause error) (*Whitelist, error) {
 		c.mc.AuthRequests("unavailable").Inc()

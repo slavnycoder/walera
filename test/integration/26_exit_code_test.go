@@ -30,6 +30,7 @@ func Test26ExitCode(t *testing.T) {
 	busy.Env = []string{
 		"WALERA_DATABASE_URL=" + pg.DSN, "WALERA_AUTH_URL=" + auth.URL(), "WALERA_AUTH_ALLOW_PLAINTEXT=1",
 		"WALERA_PUBLICATION=cdc_sse_streamer", "WALERA_ADDR=" + ln.Addr().String(),
+		"WALERA_AUTH_SECRET=" + authSecret,
 	}
 	out, _ := busy.CombinedOutput()
 	if code := busy.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "address already in use") {
@@ -77,6 +78,7 @@ func Test26SignalDuringStartupChecks(t *testing.T) {
 	cmd.Env = []string{
 		"WALERA_DATABASE_URL=postgres://u@" + silent.Addr().String() + "/db?sslmode=disable",
 		"WALERA_AUTH_URL=https://auth.example",
+		"WALERA_AUTH_SECRET=" + authSecret,
 	}
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

@@ -17,7 +17,10 @@ func writeConfig(t *testing.T, content string) string {
 	return path
 }
 
-const databaseURL = "WALERA_DATABASE_URL=postgres://walera:s3cret@db:5432/app"
+const (
+	databaseURL = "WALERA_DATABASE_URL=postgres://walera:s3cret@db:5432/app"
+	secretVar   = "WALERA_AUTH_SECRET=0123456789abcdef0123456789abcdef"
+)
 
 // The file and the variables must give the same configuration, key by key.
 func TestConfigFile_AllKeysMatchVariables(t *testing.T) {
@@ -45,12 +48,13 @@ log_level = "debug"
 			t.Errorf("the test does not set %s", field.Name)
 		}
 	}
-	fromFile, err := LoadConfig([]string{databaseURL}, path)
+	fromFile, err := LoadConfig([]string{databaseURL, secretVar}, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fromEnv, err := LoadConfig([]string{
 		databaseURL,
+		secretVar,
 		"WALERA_AUTH_URL=http://auth:8000",
 		"WALERA_ADDR=127.0.0.1:9000",
 		"WALERA_PUBLICATION=Pub_X",
@@ -73,14 +77,14 @@ log_level = "debug"
 	}
 }
 
-// Every variable but one has a key, so a new one cannot be forgotten.
+// Every variable without a secret has a key, so a new one cannot be forgotten.
 func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
 	keys := map[string]bool{}
 	for f := range reflect.TypeFor[fileConfig]().Fields() {
 		keys["WALERA_"+strings.ToUpper(f.Tag.Get("toml"))] = true
 	}
 	for _, name := range envVars {
-		if want := name != "WALERA_DATABASE_URL"; keys[name] != want {
+		if want := name != "WALERA_DATABASE_URL" && name != "WALERA_AUTH_SECRET"; keys[name] != want {
 			t.Errorf("%s has a key in the file: %v; want %v", name, keys[name], want)
 		}
 	}
@@ -95,6 +99,7 @@ auth_allow_plaintext = true
 `)
 	cfg, err := LoadConfig([]string{
 		databaseURL,
+		secretVar,
 		"WALERA_AUTH_URL=", // empty counts as not set, as docker compose passes it
 		"WALERA_TABLES=public.c",
 		"WALERA_MAX_CONNECTIONS=9",
@@ -116,6 +121,7 @@ func TestConfigFile_Errors(t *testing.T) {
 		"unknown key":       {"auth_url = 'https://a'\nauth_urll = '" + secret + "'", `line 2, key "auth_urll": unknown key`},
 		"unknown section":   {"[auth]\nurl = '" + secret + "'", `key "auth`},
 		"database url":      {"database_url = 'postgres://u:" + secret + "@db/app'", `line 1, key "database_url": holds a password`},
+		"auth secret":       {"auth_secret = '" + secret + "'", `line 1, key "auth_secret": is read only from WALERA_AUTH_SECRET`},
 		"repeated key":      {"auth_ttl = '1m'\nauth_ttl = '" + secret + "'", `line 2, key "auth_ttl"`},
 		"text for a number": {"max_connections = '" + secret + "'", `line 1, key "max_connections": must be a whole number`},
 		"huge number":       {"max_connections = 1e98765", `line 1, key "max_connections": unable to parse float`},

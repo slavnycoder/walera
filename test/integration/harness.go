@@ -183,6 +183,7 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 	env := []string{
 		"WALERA_DATABASE_URL=" + pgDSN,
 		"WALERA_AUTH_URL=" + mockAuthURL,
+		"WALERA_AUTH_SECRET=" + authSecret,
 		"WALERA_ADDR=" + addr,
 		"WALERA_PUBLICATION=cdc_sse_streamer",
 		"WALERA_AUTH_TTL=1s",

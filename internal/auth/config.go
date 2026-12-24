@@ -15,16 +15,24 @@ import (
 // fieldNameRe matches a token: a cookie name (RFC 6265) or an HTTP header name.
 var fieldNameRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~`-]+$")
 
+// secretHeader proves to the backend that Walera is asking.
+const secretHeader = "X-Walera-Secret" //nolint:gosec // G101: a header name, not a credential
+
+// secretRe keeps out what a header cannot carry, such as the newline at the end of a file.
+var secretRe = regexp.MustCompile(`^[!-~]{32,}$`)
+
 // reservedHeaders are the canonical names Walera sets on its own requests.
 // Origin is here because forwarded headers are removed from the client's
 // request, and CORS still needs it.
 var reservedHeaders = []string{
 	"Authorization", "Host", "Content-Length", "Content-Type", "Accept",
 	"Connection", "Transfer-Encoding", "Cookie", "X-Request-Id", "Origin",
+	secretHeader,
 }
 
 type Config struct {
 	BackendURL string
+	Secret     string // sent with every request, never logged
 
 	// OpenTimeout covers opening a stream, when the backend also reads the
 	// snapshot; RequestTimeout covers permission refreshes.
@@ -71,6 +79,13 @@ func (c Config) Validate() error {
 		case u.Scheme != "https" && !c.AllowPlaintext:
 			errs = append(errs, errors.New("WALERA_AUTH_URL must use https:// (set WALERA_AUTH_ALLOW_PLAINTEXT=1 for dev)"))
 		}
+	}
+
+	const secretHint = "generate one with: openssl rand -hex 32"
+	if c.Secret == "" {
+		errs = append(errs, errors.New("WALERA_AUTH_SECRET is required; "+secretHint))
+	} else if !secretRe.MatchString(c.Secret) {
+		errs = append(errs, config.FormatError("WALERA_AUTH_SECRET", "must be at least 32 visible ASCII characters without spaces", secretHint))
 	}
 
 	// Forwarded-credential allowlists. Cookie names follow RFC 6265 tokens;

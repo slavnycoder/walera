@@ -39,6 +39,12 @@ type fileConfig struct {
 	Aliases wal.Aliases `toml:"aliases"` // has no variable
 }
 
+// envOnly are the keys that hold secrets and so may not be in the file.
+var envOnly = map[string]string{ //nolint:gosec // G101: key names, not credentials
+	"database_url": "holds a password, so it is read only from WALERA_DATABASE_URL",
+	"auth_secret":  "is read only from WALERA_AUTH_SECRET",
+}
+
 // tomlNoiseRe is what the errors of go-toml must lose: its prefix, numbers from
 // the file, the names of Go types and single characters of a value.
 var tomlNoiseRe = regexp.MustCompile(`^toml: | value -?[0-9]+|: strconv\..*| into struct field .*|(:| but got)? U\+[0-9A-F]+( '.')?`)
@@ -63,8 +69,8 @@ func readFile(path string) (f fileConfig, used string, err error) {
 		var errs []error
 		for i := range unknown.Errors {
 			problem := "unknown key"
-			if key := unknown.Errors[i].Key(); len(key) == 1 && strings.EqualFold(key[0], "database_url") {
-				problem = "holds a password, so it is read only from WALERA_DATABASE_URL"
+			if key := unknown.Errors[i].Key(); len(key) == 1 {
+				problem = cmp.Or(envOnly[strings.ToLower(key[0])], problem)
 			}
 			errs = append(errs, fileError(used, &unknown.Errors[i], problem))
 		}

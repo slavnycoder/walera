@@ -10,13 +10,14 @@ import (
 func validCfg() auth.Config {
 	cfg := auth.Defaults()
 	cfg.BackendURL = "https://auth.example/test"
+	cfg.Secret = strings.Repeat("s", 32)
 	return cfg
 }
 
 func TestValidate_ForwardedHeaders_RejectsReserved(t *testing.T) {
 	for _, name := range []string{
 		"Authorization", "Host", "Content-Length", "Content-Type", "Accept",
-		"Connection", "Transfer-Encoding", "Cookie", "X-Request-ID", "Origin",
+		"Connection", "Transfer-Encoding", "Cookie", "X-Request-ID", "Origin", "X-Walera-Secret",
 		"authorization", "x-request-id", // any case
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -51,6 +52,29 @@ func TestValidate_BackendURLRules(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "hunter2") {
 				t.Fatalf("err = %q; leaked URL credentials", err)
+			}
+		})
+	}
+}
+
+func TestValidate_Secret(t *testing.T) {
+	for name, tc := range map[string]struct{ secret, want string }{
+		"missing":  {"", "WALERA_AUTH_SECRET is required"},
+		"short":    {"hunter2" + strings.Repeat("s", 24), "at least 32"},
+		"space":    {"hunter2 " + strings.Repeat("s", 32), "at least 32"},
+		"newline":  {"hunter2" + strings.Repeat("s", 32) + "\n", "at least 32"},
+		"no ASCII": {"hunter2" + strings.Repeat("я", 32), "at least 32"},
+		"fits":     {"hunter2" + strings.Repeat("s", 25), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validCfg()
+			cfg.Secret = tc.secret
+			err := cfg.Validate()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("Validate: err = %v; want %q", err, tc.want)
+			}
+			if err != nil && strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("the secret is in the error: %v", err)
 			}
 		})
 	}
