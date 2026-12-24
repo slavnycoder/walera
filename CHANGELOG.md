@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   columns, not once for every stream, so many streams with the same rights cost
   far less CPU ([docs/architecture.md](docs/architecture.md#filtering)).
 - `GOMAXPROCS` now comes from the Go runtime, which follows the container's CPU limit: a
-  fractional limit is rounded up instead of down, and it is at least 2 where the machine has them.
+  fractional limit is rounded up instead of down, and it is at least 2 where the machine
+  has them.
 
 ### Fixed
 
