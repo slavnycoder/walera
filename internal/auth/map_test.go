@@ -3,6 +3,7 @@ package auth
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +81,17 @@ func TestParseWhitelist_ExpiresAt(t *testing.T) {
 	} {
 		if got, err := ParseWhitelist([]byte(`{"user_id":"u1","expires_at":` + value + `}`)); err == nil {
 			t.Errorf("%s: ExpiresAt = %d; want an error", value, got.ExpiresAt)
+		}
+	}
+}
+
+// The error goes to the log: it must say what to look at, and quote nothing.
+func TestParseWhitelist_WrongTables(t *testing.T) {
+	t.Parallel()
+	for _, tables := range []string{`"secret"`, `["secret"]`, `{"users":"secret"}`, `{"users":[{"secret":1}]}`} {
+		_, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":` + tables + `}`))
+		if err == nil || !strings.Contains(err.Error(), "tables") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v; want an error that names tables and hides the value", tables, err)
 		}
 	}
 }

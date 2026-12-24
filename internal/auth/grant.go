@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"weak"
@@ -72,7 +73,7 @@ func parseGrant(tables []byte) (*Grant, error) {
 	var lists map[string][]string
 	if len(tables) > 0 { // the backend may leave them out
 		if err := json.Unmarshal(tables, &lists); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("tables: %w", err) // parsed apart from the answer, it lost the name
 		}
 	}
 	g := &Grant{Tables: make(map[string]map[string]struct{}, len(lists))}
