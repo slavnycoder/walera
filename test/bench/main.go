@@ -98,6 +98,15 @@ func run(ctx context.Context, opt options, names string, smoke bool, runs int) (
 	if opt.sutBinary, err = filepath.Abs(opt.sutBinary); err != nil {
 		return err
 	}
+	// Of the whole machine: the stands of all checkouts share the label and the ports.
+	lock, err := os.Create(filepath.Join(os.TempDir(), "walera-bench.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("another stand is running: %w", err)
+	}
 	if err := removeLeftovers(ctx); err != nil {
 		return err
 	}
