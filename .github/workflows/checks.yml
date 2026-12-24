@@ -9,7 +9,7 @@
 #   - vet               go vet, golangci-lint
 #   - vulncheck         govulncheck ./... (gate on confirmed-affected only)
 #   - test-race         go test -race -timeout 5m ./... (unit tests; no integration)
-#   - integration       make test-integration on PostgreSQL 18 and 19
+#   - integration       make test-integration on PostgreSQL 15, 18 and 19
 #   - deps-check        make deps-check
 #   - js                types, tests and build of clients/js
 #

@@ -34,12 +34,12 @@ func rawHandshake(ctx context.Context, baseURL, channel, token string) (int, str
 }
 
 // assertAbsentInLogs fails the test if any of the given canary strings (secrets,
-// PII, bearer tokens) appears in the binary's captured stderr. Enforces the
-// "never log row data, tokens, or secrets" constraint.
+// PII, bearer tokens) or the auth secret appears in the binary's captured stderr.
+// Enforces the "never log row data, tokens, or secrets" constraint.
 func assertAbsentInLogs(t *testing.T, h *Harness, needles ...string) {
 	t.Helper()
 	logs := h.Binary.Stderr()
-	for _, s := range needles {
+	for _, s := range append(needles, authSecret) {
 		if s == "" {
 			continue
 		}
