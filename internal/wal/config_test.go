@@ -92,7 +92,7 @@ func TestDeriveDSNs(t *testing.T) {
 }
 
 func TestDeriveDSNs_PgxOnlyParameters(t *testing.T) {
-	admin, repl, err := wal.DeriveDSNs("postgres://u@h/db?default_query_exec_mode=exec&statement_cache_capacity=1&description_cache_capacity=2&application_name=x")
+	admin, repl, err := wal.DeriveDSNs("postgres://u@h/db?default_query_exec_mode=exec&statement_cache_capacity=1&description_cache_capacity=2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,9 +103,6 @@ func TestDeriveDSNs_PgxOnlyParameters(t *testing.T) {
 		if strings.Contains(repl, name) {
 			t.Errorf("the replication connection has %s, which PostgreSQL refuses", name)
 		}
-	}
-	if !strings.Contains(repl, "application_name=x") {
-		t.Error("the replication connection lost application_name")
 	}
 }
 

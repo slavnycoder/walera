@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   startup checks only.
 - An unescaped `&` in `?password=` of `WALERA_DATABASE_URL` ended in a misleading error,
   and the rest of the password could get into the log. A parameter without `=` now stops
-  the start with a hint to write `&` as `%26`.
+  the start with a hint to write `&` as `%26`. A rest that contains `=` still cannot be
+  told from a parameter.
 - `SIGTERM` or `SIGINT` during the startup checks of PostgreSQL gave exit status 1 and a
   `fatal` log line. The status is now 0.
 

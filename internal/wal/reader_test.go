@@ -1148,18 +1148,6 @@ func TestPgConnAdapter_SendACKWriteDeadline(t *testing.T) {
 	}
 }
 
-func TestReader_DropQueued(t *testing.T) {
-	r := newReaderForTest(newFakeConn(nil), zerolog.Nop())
-	for id := range uint32(3) {
-		r.txCh <- Tx{ID: id}
-	}
-	r.dropQueued()
-	if n := len(r.txCh); n != 0 {
-		t.Errorf("%d transactions left in the queue; want none", n)
-	}
-	r.dropQueued() // must not wait on the empty queue
-}
-
 func TestReader_NewSlotDropsQueued(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1172,6 +1160,7 @@ func TestReader_NewSlotDropsQueued(t *testing.T) {
 		cancel()
 	}})
 	r.txCh <- Tx{ID: 1}
+	r.txCh <- Tx{ID: 2}
 	if err := r.runOnce(ctx); left != 0 {
 		t.Errorf("%d transactions queued once the slot is there; want 0 (runOnce: %v)", left, err)
 	}
