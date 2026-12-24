@@ -68,8 +68,8 @@ transaction can fall between the two:
    whether a transaction was missed. If one was and the answer had a snapshot,
    call the backend again: delivery is on now, so the second snapshot cannot
    be older than the stream.
-5. Send the headers and the snapshot, release it, and start the stream loop
-   and the refresh.
+5. Start the refresh, free the opening slot, send the headers and the snapshot,
+   release it, and enter the stream loop.
 
 If the subscriber is dropped before step 5, the backend call is cancelled and
 the client gets `503`, so shutdown does not wait for a slow backend.
@@ -164,12 +164,12 @@ forces exit if anything hangs, and so does a second signal.
 | Package | Role |
 | --- | --- |
 | `cmd/cdc-sse` | Entry point, `--healthcheck`, `--dev-log`. |
-| `internal/app` | Configuration from the environment and a file, PostgreSQL startup checks, wiring, shutdown. |
+| `internal/app` | Configuration from the environment and a file, PostgreSQL startup checks, wiring, HTTP server, shutdown. |
 | `internal/wal` | Replication reader, `pgoutput` decoding, value mapping. |
 | `internal/router` | Subscriber index, per-transaction routing and filtering. |
 | `internal/sse` | HTTP handlers, handshake, stream loop, frame encoding, CORS. |
 | `internal/auth` | Auth backend client, whitelist, refresh loop. |
-| `internal/limits` | Global and per-user connection limits. |
+| `internal/limits` | Limits of connections, of streams per user and of streams being opened. |
 | `internal/health` | `/healthz`, `/readyz`, `/metrics`. |
 | `internal/metrics` | Prometheus registry. |
 | `internal/config` | Error formatting, connection errors without the database URL. |

@@ -22,9 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GOMAXPROCS` now comes from the Go runtime, which follows the container's CPU limit: a
   fractional limit is rounded up instead of down, and it is at least 2 where the machine
   has them.
+- An `X-Request-ID` that Walera makes itself is now 26 letters and digits instead of 32
+  hexadecimal digits, and so is `subscriber_id` in the logs.
+
+### Security
+
+- A very large `ttl_seconds` from the auth backend silently turned the re-checks of a
+  live stream off. It is now capped.
 
 ### Fixed
 
+- A stream of one row could receive another row of its table when a transaction changed
+  both and one of them had an empty text primary key. It is now closed with
+  `multi_root`, as for any two rows.
 - When the network to PostgreSQL was lost without an error, Walera kept reporting ready
   and opened streams that never received a change, for up to 15 minutes, and behind a TCP
   proxy without end. It now reconnects after 60 s without an answer from PostgreSQL, and
@@ -44,8 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   told from a parameter.
 - With the host only in a parameter and no database in the path, as in
   `postgres://?host=db&user=walera`, Walera ignored all of `WALERA_DATABASE_URL` and
-  tried the local socket. A URL without a host, a user and a path, like
-  `postgres://?sslmode=disable`, is now refused.
+  tried the local socket. A URL with nothing before its parameters and no `host` among
+  them, like `postgres://?sslmode=disable`, is now refused.
 - `SIGTERM` or `SIGINT` during the startup checks of PostgreSQL gave exit status 1 and a
   `fatal` log line. The status is now 0.
 
