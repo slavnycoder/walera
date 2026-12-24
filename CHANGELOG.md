@@ -14,9 +14,10 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 ### Fixed
 
 - A client that stops reading, a laptop gone to sleep for example, is dropped with
-  `slow_consumer` within seconds. The kernel used to buffer up to 4 MB for each before Walera
-  noticed, and a few hundred of them could exhaust the memory. The write limit is now 64 KiB
-  in 5 s instead of 256 KiB. Linux only; elsewhere the kernel still buffers.
+  `slow_consumer` once about 128 KiB wait for it in the kernel. It used to be up to 4 MB, and
+  a few hundred such clients could exhaust the memory. Linux only; elsewhere the kernel still
+  buffers as before.
+- The write limit is 64 KiB in 5 s instead of 256 KiB, on every system.
 
 ## [0.3.0] - 2026-12-24
 
