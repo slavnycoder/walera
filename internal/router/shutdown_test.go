@@ -72,7 +72,7 @@ func TestBroadcaster_ShutdownRace(t *testing.T) {
 			subs[i] = NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42", Send: func([]byte) bool { return true }})
 			wg.Go(func() {
 				b.Register(subs[i])
-				subs[i].Activate(testGrant{"all", allowAll})
+				subs[i].Activate(&testGrant{"all", allowAll})
 			})
 		}
 		wg.Go(b.Shutdown)

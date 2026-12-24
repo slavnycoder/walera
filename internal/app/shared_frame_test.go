@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func (s *frameStream) open(t *testing.T, bc *router.Broadcaster) {
 	cfg := s.cfg
 	cfg.Send = func(f []byte) bool { s.frames = append(s.frames, string(f)); return true }
 	s.sub = router.NewSubscriber(cfg)
-	s.sub.Activate(grant)
+	s.sub.Activate(grant.Grant)
 	bc.Register(s.sub)
 }
 
@@ -158,5 +159,55 @@ func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
 	}
 	if sharing < 100 || delivered < 500 || dropped < 100 {
 		t.Fatalf("the test lost its coverage: %d frames, %d shared, %d dropped streams", delivered, sharing, dropped)
+	}
+}
+
+// Grants that differ only in tables a transaction did not touch cost one frame.
+func TestFanOut_GrantsEqualForTheTransactionShareFrame(t *testing.T) {
+	t.Parallel()
+	encoded := 0
+	bc := router.New(router.Defaults(), router.Deps{Logger: zerolog.Nop(), Metrics: metrics.New(), Encode: func(tx wal.Tx) ([]byte, bool) {
+		encoded++
+		return encodeTx(tx)
+	}})
+	stream := func(tables string) *frameStream {
+		s := &frameStream{
+			cfg:   router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "orders"},
+			grant: `{"user_id":"u","tables":` + tables + `}`,
+		}
+		s.open(t, bc)
+		return s
+	}
+	same := []*frameStream{
+		stream(`{"orders":["status"]}`),
+		stream(`{"orders":["status"],"audits":["actor"]}`),
+		stream(`{"orders":["status"],"audits":[]}`),
+	}
+	send := func(changes ...wal.Change) {
+		t.Helper()
+		txCh := make(chan wal.Tx, 1)
+		txCh <- wal.Tx{ID: 1, CommitLSN: 1, Changes: changes}
+		close(txCh)
+		if err := bc.Ingest(t.Context(), txCh); err != nil {
+			t.Fatal(err)
+		}
+	}
+	order := wal.Change{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "1", PKCol: "id", Data: map[string]any{"id": "1", "status": "paid", "total": "5"}}
+	audit := wal.Change{Schema: "public", Table: "audits", Op: wal.OpInsert, PK: "9", PKCol: "id", Data: map[string]any{"id": "9", "actor": "bob"}}
+
+	send(order)
+	if encoded != 1 {
+		t.Errorf("a change of orders alone was encoded %d times, want once", encoded)
+	}
+	encoded = 0
+	send(order, audit)
+	if encoded != 3 {
+		t.Errorf("a change of both tables was encoded %d times, want 3: the grants differ in audits", encoded)
+	}
+	for i, want := range []string{"", `"actor":"bob"`, `"audits"`} {
+		frame := same[i].frames[1]
+		if i == 0 && strings.Contains(frame, "audits") || !strings.Contains(frame, want) || i != 1 && strings.Contains(frame, "bob") {
+			t.Errorf("stream %d got %s", i, frame)
+		}
 	}
 }

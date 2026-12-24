@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"weak"
 
@@ -16,17 +18,31 @@ import (
 type Grant struct {
 	Tables map[string]map[string]struct{}
 
-	key string
+	key     string
+	columns map[string]string // the part of key for each table, a JSON object
 }
 
 // Key is equal for two grants if and only if they expose the same tables and
-// columns, so that their streams can share frames and a re-check can tell a
-// changed grant. It is the full list, not a hash: a collision would show one
-// user the columns of another.
+// columns, so that a re-check can tell a changed one. It is the full list, not a
+// hash: a collision would show one user the columns of another.
 func (g *Grant) Key() string { return g.key }
 
-// Filter may read nothing of the grant that Key leaves out, or users with
-// different rights would share frames.
+// KeyFor is equal for two grants if and only if they expose the same columns of
+// these tables, so that their streams can share a frame. The tables must come in
+// the same order.
+func (g *Grant) KeyFor(tables []string) string {
+	if len(tables) == 1 {
+		return g.columns[tables[0]] // empty if not granted; no columns are "{}"
+	}
+	var b strings.Builder
+	for _, t := range tables {
+		b.WriteString(cmp.Or(g.columns[t], "-"))
+	}
+	return b.String()
+}
+
+// Filter may read nothing of the grant that KeyFor the table leaves out, or users
+// with different rights would share frames.
 func (g *Grant) Filter(c wal.Change) (wal.Change, bool) {
 	cols, ok := g.Tables[c.Table]
 	if !ok {
@@ -76,7 +92,10 @@ func parseGrant(tables []byte) (*Grant, error) {
 			return nil, fmt.Errorf("tables: %w", err) // parsed apart from the answer, it lost the name
 		}
 	}
-	g := &Grant{Tables: make(map[string]map[string]struct{}, len(lists))}
+	g := &Grant{
+		Tables:  make(map[string]map[string]struct{}, len(lists)),
+		columns: make(map[string]string, len(lists)),
+	}
 	for table, columns := range lists {
 		if columns == nil {
 			return nil, errors.New("auth: ParseWhitelist: the columns of a table are null; send [] for the primary key alone, or leave the table out")
@@ -86,8 +105,10 @@ func parseGrant(tables []byte) (*Grant, error) {
 			set[c] = struct{}{}
 		}
 		g.Tables[table] = set
+		key, _ := json.Marshal(set) // sorts the names; strings cannot fail
+		g.columns[table] = string(key)
 	}
-	key, _ := json.Marshal(g.Tables) // sorts the keys at every level; strings cannot fail
+	key, _ := json.Marshal(g.Tables)
 	g.key = string(key)
 	return g, nil
 }

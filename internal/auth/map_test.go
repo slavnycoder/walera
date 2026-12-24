@@ -12,10 +12,11 @@ import (
 
 func TestWhitelist_Filter(t *testing.T) {
 	t.Parallel()
-	grant, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id","name"],"keys":[]}}`))
+	parsed, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id","name"],"keys":[]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	grant := parsed.Grant
 	type row = map[string]any
 	for _, tc := range []struct {
 		name     string
@@ -52,8 +53,12 @@ func TestParseWhitelist(t *testing.T) {
 	t.Parallel()
 	got, err := ParseWhitelist([]byte(`{"user_id":"u1","roots":["legacy"],"tables":{"users":["id","name"]},"ttl_seconds":60,"expires_at":0,"initial_data":{"foo":1}}`))
 	want := &Whitelist{
-		UserID:      "u1",
-		Grant:       &Grant{Tables: map[string]map[string]struct{}{"users": {"id": {}, "name": {}}}, key: `{"users":{"id":{},"name":{}}}`},
+		UserID: "u1",
+		Grant: &Grant{
+			Tables:  map[string]map[string]struct{}{"users": {"id": {}, "name": {}}},
+			key:     `{"users":{"id":{},"name":{}}}`,
+			columns: map[string]string{"users": `{"id":{},"name":{}}`},
+		},
 		TTLSeconds:  60,
 		InitialData: []byte(`{"foo":1}`),
 	}
@@ -115,7 +120,7 @@ func TestWhitelist_Key(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return m.Key()
+		return m.Grant.Key()
 	}
 	if a, b := key(`{"a":["1","2","3","4","5","6"],"b":["z"]}`), key(`{"b":["z"],"a":["6","5","4","3","2","1","2"]}`); a != b {
 		t.Errorf("the backend's order changes the key: %s, %s", a, b)
@@ -156,7 +161,7 @@ func TestParseWhitelist_NullColumns(t *testing.T) {
 		t.Errorf("ParseWhitelist = %+v; want an error", got)
 	}
 	got, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"items":[]}}`))
-	if err != nil || got.Tables["items"] == nil {
+	if err != nil || got.Grant.Tables["items"] == nil {
 		t.Errorf("[]: %+v, %v; want the table without columns", got, err)
 	}
 }

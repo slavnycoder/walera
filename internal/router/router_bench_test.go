@@ -30,7 +30,7 @@ func newRowSubscriber(row int) *Subscriber {
 		Kind: KindExact, Schema: "public", Table: "orders", PK: strconv.Itoa(row),
 		Send: func([]byte) bool { return true },
 	})
-	sub.Activate(testGrant{key: "all", filter: allowAll})
+	sub.Activate(&testGrant{key: "all", filter: allowAll})
 	return sub
 }
 

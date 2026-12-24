@@ -26,6 +26,8 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
   re-check with an unchanged answer no longer parses them. With 50 tables of 30 columns
   reading such an answer takes about a tenth of the CPU time it did, and each further stream
   about 140 KB less memory.
+- Streams share the work on a transaction when their grants agree on the tables it touched.
+  They used to share it only when the whole grants were equal.
 
 ## [0.3.0] - 2026-12-24
 

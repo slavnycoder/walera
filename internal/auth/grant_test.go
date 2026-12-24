@@ -44,3 +44,29 @@ func (c *grantCache) size() int {
 	defer c.mu.Unlock()
 	return len(c.grants)
 }
+
+func TestGrant_KeyFor(t *testing.T) {
+	t.Parallel()
+	grants := []string{`{}`, `{"a":[]}`, `{"a":["x"]}`, `{"b":["x"]}`, `{"a":["x"],"b":[]}`, `{"a":["x"],"b":["x"]}`, `{"a":["x","y"],"c":["z"]}`}
+	for _, tc := range []struct {
+		tables []string
+		want   int // different keys
+	}{
+		{[]string{"a"}, 4},      // not granted, no columns, x, x and y
+		{[]string{"b"}, 3},      // not granted, no columns, x
+		{[]string{"a", "b"}, 7}, // all of them
+		{[]string{"z"}, 1},
+	} {
+		keys := map[string]bool{}
+		for _, tables := range grants {
+			g, err := parseGrant([]byte(tables))
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys[g.KeyFor(tc.tables)] = true
+		}
+		if len(keys) != tc.want {
+			t.Errorf("%v: %d different keys, want %d: %v", tc.tables, len(keys), tc.want, keys)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -118,6 +119,13 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 		}
 	}
 
+	tables := make([]string, 0, 1)
+	for t := range roots {
+		tables = append(tables, t.table)
+	}
+	slices.Sort(tables)
+	keys := make(map[Grant]string, 1) // most often many subscribers have the same one
+
 	groups := make(map[frameKey][]*Subscriber, 1)
 	for sub := range eligible {
 		several := false
@@ -126,7 +134,12 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 			several = r != nil && r.several
 		}
 		if b.accepts(tx, sub, several) {
-			key := frameKey{sub.Schema, sub.grantKey}
+			grant, ok := keys[sub.grant]
+			if !ok {
+				grant = sub.grant.KeyFor(tables)
+				keys[sub.grant] = grant
+			}
+			key := frameKey{sub.Schema, grant}
 			groups[key] = append(groups[key], sub)
 		}
 	}
@@ -159,7 +172,8 @@ type anchor struct {
 	table, pk string
 }
 
-// frameKey groups subscribers for whom a transaction is filtered alike.
+// frameKey groups subscribers for whom a transaction is filtered alike; grant is
+// the key for its tables.
 type frameKey struct{ schema, grant string }
 
 // accepts makes the checks that need no filtering, and drops the subscriber on
@@ -215,7 +229,7 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if raw.Schema != subs[0].Schema {
 			continue
 		}
-		ch, drop := subs[0].filter(raw)
+		ch, drop := subs[0].grant.Filter(raw)
 		if drop {
 			continue
 		}

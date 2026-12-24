@@ -91,7 +91,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}
 	defer h.deps.Limits.ReleasePerUser(grant.UserID)
 	var hidden []string
-	for table := range grant.Tables {
+	for table := range grant.Grant.Tables {
 		if h.cfg.Aliases.Hides(table) {
 			hidden = append(hidden, table)
 		}
@@ -105,7 +105,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 			Msg("auth backend granted tables by names that aliases hide; it must use the aliases")
 	}
 	// No change carries a hidden name: the stream would open and stay silent.
-	if _, ok := grant.Tables[sc.Table]; !ok || h.cfg.Aliases.Hides(sc.Table) {
+	if _, ok := grant.Grant.Tables[sc.Table]; !ok || h.cfg.Aliases.Hides(sc.Table) {
 		h.writeJSON(w, r, http.StatusForbidden, "reason", "not_allowed")
 		return
 	}

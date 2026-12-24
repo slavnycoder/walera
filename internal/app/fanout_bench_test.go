@@ -15,9 +15,8 @@ import (
 )
 
 const benchGrant = `{"user_id":"u","tables":{
-	"orders":["id","customer_name","total_cents","status","created_at","updated_at"],
-	"line_items":["id","orders_id","sku","qty","unit_price_cents","updated_at"],
-	"grant_%d":["id"]}}`
+	"orders":["id","customer_name","total_cents","status","created_at","updated_at","extra_%d"],
+	"line_items":["id","orders_id","sku","qty","unit_price_cents","updated_at"]}}`
 
 // BenchmarkFanOut routes one transaction to table streams through the real
 // filter and encoder; only the network is left out. Streams with equal grants
@@ -51,7 +50,7 @@ func BenchmarkFanOut(b *testing.B) {
 						Kind: router.KindWildcard, Schema: "public", Table: "orders",
 						Send: func([]byte) bool { frames++; return true },
 					})
-					sub.Activate(grant)
+					sub.Activate(grant.Grant)
 					bc.Register(sub)
 				}
 				b.ReportAllocs()
@@ -105,14 +104,14 @@ func BenchmarkLargeTx(b *testing.B) {
 					Logger: zerolog.Nop(), Metrics: metrics.New(), Encode: encodeTx,
 				})
 				for i := range tc.subs {
-					grant, err := auth.ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u","tables":{%q:["a"],"grant_%d":[]}}`, tc.table, i%tc.grants))
+					grant, err := auth.ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u","tables":{%q:["a","extra_%d"]}}`, tc.table, i%tc.grants))
 					if err != nil {
 						b.Fatal(err)
 					}
 					sub := router.NewSubscriber(router.SubscriberConfig{
 						Kind: tc.kind, Schema: "public", Table: tc.table, PK: tc.pk, Send: func([]byte) bool { return true },
 					})
-					sub.Activate(grant)
+					sub.Activate(grant.Grant)
 					bc.Register(sub)
 				}
 				txCh := make(chan wal.Tx, 1)

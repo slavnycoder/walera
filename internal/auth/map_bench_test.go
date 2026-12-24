@@ -27,7 +27,7 @@ func BenchmarkParseWhitelist(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				_ = grant.Key()
+				_ = grant.Grant.Key()
 			}
 		})
 	}
