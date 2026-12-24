@@ -35,7 +35,7 @@ jobs:
       - name: Find versions without a tag
         id: new
         run: |
-          heading=$(grep '^## \[' CHANGELOG.md | grep -vxm1 '## \[Unreleased\]')
+          heading=$(grep -E '^##? ?[[0-9]' CHANGELOG.md | grep -vxm1 '## \[Unreleased\]')
           server=$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$/\1/p' <<< "$heading")
           [ -n "$server" ] || { echo "::error::no version and date in the heading: $heading"; exit 1; }
           js=$(jq -r .version clients/js/client/package.json)
@@ -60,9 +60,9 @@ jobs:
 
       # An older run may still wait for its approval. It would move `latest` back, and
       # cannot tag its commit once a workflow file has changed.
-      - name: Only the tip of master
+      - name: Only the tip of master, and only once
         run: |
-          [ "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA" ] || { echo "::error::master moved on, approve the newest run"; exit 1; }
+          [ "$(git ls-remote origin refs/heads/master "refs/tags/$TAG" | cut -f1)" = "$GITHUB_SHA" ] || { echo "::error::master moved on, or $TAG is out"; exit 1; }
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
