@@ -27,8 +27,8 @@ and send a snapshot, but no change ever arrives.
 
 Request options:
 
-- `Authorization: Bearer <token>` — passed to your auth backend. It may be
-  omitted when a forwarded cookie or header carries the credentials
+- `Authorization: Bearer <token>` — passed to your auth backend when the stream
+  opens. It may be omitted when a forwarded cookie or header carries the credentials
   ([auth.md](auth.md#forwarding-cookies-and-headers)).
 - `X-Request-ID` — optional, up to 128 characters of `[A-Za-z0-9._-]`;
   forwarded to the auth backend. Walera generates one when absent.
@@ -97,6 +97,8 @@ A `tx` frame:
 - `delete` removes the row; an absent row is not an error.
 - If reopening the stream returns `401`, `403` or `404`, clear what the
   client shows.
+- Close the stream when the user logs out:
+  [Walera does not learn of it](auth.md#which-credentials-to-give).
 - With `EventSource`, `event: error` frames and connection errors reach the
   same `error` listener; only the frames have `data`.
 
@@ -114,7 +116,7 @@ itself, **every time a stream opens, automatic reconnects included**:
 
 | Reason | Cause |
 | --- | --- |
-| `auth_revoked` | A permission refresh denied the stream (401/403/404, table gone from the grant, or a different `user_id`). |
+| `auth_revoked` | A permission refresh denied the stream (401/403/404, table gone from the grant, or a different `user_id`), or the [`expires_at`](auth.md#response) of your backend has come. Reconnect with the user's current credentials. |
 | `auth_unavailable` | A permission refresh kept failing after retries. |
 | `slow_consumer` | The client did not keep up (its queue filled up). |
 | `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |

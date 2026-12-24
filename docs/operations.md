@@ -8,10 +8,12 @@ Walera ships as a distroless, non-root image that listens on port 8080:
 docker run --rm -p 8080:8080 \
   -e WALERA_DATABASE_URL='postgres://walera:secret@db.internal:5432/app' \
   -e WALERA_AUTH_URL='https://api.example.com/internal' \
+  -e WALERA_AUTH_SECRET="$WALERA_AUTH_SECRET" \
   ghcr.io/slavnycoder/walera:latest
 ```
 
-The configuration is in environment variables and an optional file (see the
+[The secret](auth.md#the-secret) is the one your auth backend knows. The configuration is
+in environment variables and an optional file (see the
 [README](../README.md#configuration)). Walera ignores the service-link
 variables Kubernetes injects for a Service named `walera` or `walera-…`
 (for example `walera-postgresql`): names ending in `_SERVICE_HOST`,
@@ -50,7 +52,7 @@ Three flags exist besides the environment:
 ## Configuration file
 
 Mount the file read-only as `/walera/walera.toml`, where the image looks for it. The
-database URL stays in the environment:
+database URL and the auth secret stay in the environment:
 
 ```yaml
 services:
@@ -59,6 +61,7 @@ services:
     command: ["--config", "/walera/walera.toml"]
     environment:
       WALERA_DATABASE_URL: ${WALERA_DATABASE_URL}
+      WALERA_AUTH_SECRET: ${WALERA_AUTH_SECRET}
     volumes:
       - ./walera.toml:/walera/walera.toml:ro
 ```
@@ -68,8 +71,8 @@ it a missing file is only logged (`no walera.toml in the working directory`), an
 runs on the environment alone, without your [aliases](../README.md#table-aliases).
 
 In Kubernetes put the file into a `ConfigMap` under the key `walera.toml`, mount it as a
-volume at `/walera`, set `args` like `command` above, and take `WALERA_DATABASE_URL` from
-a `Secret`.
+volume at `/walera`, set `args` like `command` above, and take `WALERA_DATABASE_URL` and
+`WALERA_AUTH_SECRET` from a `Secret`.
 
 - The image runs as UID 65532, so the file must be readable by others (`chmod 644`).
 - `configuration file: read …: is a directory` usually means that the file did not exist on
@@ -255,7 +258,7 @@ out for minutes; nothing of it stays after that. So one user can hold up to
 
 JSON lines on stderr. Logs carry identifiers — user ID, primary key, channel,
 subscriber ID, client IP — but never row data, tokens, cookies, forwarded
-header values or `initial_data`. Messages worth watching:
+header values, the auth secret or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
@@ -272,11 +275,11 @@ header values or `initial_data`. Messages worth watching:
 | `subscriber dropped: multi_root (writer-side discipline violation)` | warn | A transaction changed two rows of a subscribed table; the row stream was closed (see the [README](../README.md#writer-side-discipline)). |
 | `auth backend granted tables by names that aliases hide; it must use the aliases` | warn | The names in `tables` grant nothing; `channel` and `auth_request_id` tell which handshake it was. Expected while you [add an alias](auth.md#adding-an-alias). |
 | `auth permission refresh failed` | warn | A refresh attempt failed; `result` says how. |
-| `auth: unexpected backend status` | warn | The auth backend answered something other than 200/401/403/404. |
+| `auth: unexpected backend status` | warn | The auth backend answered something other than 200/401/403/404. With `503` check that both sides have the same [secret](auth.md#the-secret). |
 | `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out. |
 | `auth: response body read failed` | warn | The connection broke or the timeout passed in the middle of the answer, for example a large snapshot. |
 | `auth: response too large` | warn | A response body was over 10 MiB. |
-| `auth: response parse failed` | warn | A `200` body was not valid JSON or had no `user_id`. |
+| `auth: response parse failed` | warn | A `200` body was not valid JSON, had no `user_id` or had [an unusable `expires_at`](auth.md#response). |
 | `bootstrap: publication membership differs from WALERA_TABLES; reconcile manually via ALTER PUBLICATION` | warn | The publication and `WALERA_TABLES` disagree. |
 | `WARNING: low replication slot headroom — risk of slot exhaustion` | warn | Fewer than 2 free replication slots at startup. |
 | `walera failed; shutting down` | error | A part of Walera stopped with `error`, for example a busy `WALERA_ADDR`. The exit status is 1. |

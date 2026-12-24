@@ -132,6 +132,9 @@ function Items({ store }: { store: Store<Tables> }) {
 
 After `close()` the store keeps its rows and last status.
 
+On logout call `close()` on every store and drop it. Walera 6 does not learn of a logout:
+an open stream [goes on](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#which-credentials-to-give).
+
 After a login call `refresh()` once to leave `stopped`. Do not call it on every
 `stopped`: while the server keeps refusing, that loops without a pause.
 

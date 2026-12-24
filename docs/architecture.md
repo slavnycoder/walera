@@ -28,7 +28,7 @@ PostgreSQL
 │ queue → SSE │  │ queue → SSE │   (the HTTP handler goroutine)
 └─────────────┘  └─────────────┘
        ▲
-       │ handshake and refresh: POST /auth/sessions   internal/auth
+       │ handshake and refresh: POST /auth/permissions   internal/auth
 ```
 
 1. **WAL reader.** A single goroutine connects with `replication=database`,
@@ -62,14 +62,14 @@ transaction can fall between the two:
    a failover): the stream would skip changes.
    Without a grant the router keeps nothing for the subscriber; it only notes
    that a matching transaction passed.
-3. Call the auth backend with `snapshot: true`. Check the per-user limit and
+3. Call the auth backend with the client's credentials. Check the per-user limit and
    that the grant contains the table, by its alias if it has one.
 4. `Activate` installs the grant, starts delivery into the queue and tells
    whether a transaction was missed. If one was and the answer had a snapshot,
    call the backend again: delivery is on now, so the second snapshot cannot
    be older than the stream.
-5. Start the refresh, free the opening slot, send the headers and the snapshot,
-   release it, and enter the stream loop.
+5. Forget the credentials, start the refresh, free the opening slot, send the headers
+   and the snapshot, release it, and enter the stream loop.
 
 If the subscriber is dropped before step 5, the backend call is cancelled and
 the client gets `503`, so shutdown does not wait for a slow backend.
@@ -112,12 +112,16 @@ different whitelists: give users of one role the same tables and columns.
 
 ## Refresh
 
-Every TTL, each stream asks the auth backend again with the client's stored
-credentials and `snapshot: false`. The whitelist never changes during a
+Every TTL, each stream asks the auth backend again, with the `user_id` of the
+handshake answer and the shared secret. The whitelist never changes during a
 stream, because a client cannot patch its state to a different grant: a
 changed or denied grant ends the stream (reasons and retries:
 [docs/auth.md](auth.md#status-codes)). Frames still queued when a stream ends
 are discarded, so nothing sent under an old grant leaks after a revocation.
+
+`expires_at` has a timer of its own, which also fires while a refresh waits for its next
+attempt. Timers stand still while the host is suspended, so every refresh compares the
+clock as well: such a stream ends at the first refresh after the host is back.
 
 ## Slow consumers
 
@@ -144,11 +148,15 @@ forces exit if anything hangs, and so does a second signal.
 - **Fail closed.** No credentials, no grant, an unreachable or confused
   auth backend, an unknown table: the stream is refused or ended. There is
   no cached or default grant and no circuit breaker that opens access.
-- **Credentials do not linger.** After the handshake, `Authorization`,
-  `Cookie` and forwarded headers are removed from the request; only the
-  copy needed for refresh is kept. Redirects from the auth backend are not
-  followed, so credentials never travel to another host. Plain `http://`
-  to the backend needs an explicit opt-in.
+- **Credentials do not linger.** They are needed to open a stream and never again.
+  `Authorization`, `Cookie` and forwarded headers are removed from the request, which
+  lives as long as the stream, and the last reference to them goes when the stream is
+  open. Two limits: the bytes stay in the memory of the process until it is reused, and
+  on an HTTP/2 connection, usually the one from your proxy, the header compression table
+  keeps recent headers while the connection lives.
+- **Nothing sent to a stranger.** Redirects from the auth backend are not followed, so
+  neither credentials nor the secret travel to another host. Plain `http://` to the
+  backend needs an explicit opt-in.
 - **Nothing sensitive in logs or errors.** Row data, tokens, cookies and
   secrets are never logged; primary keys and user IDs are. Configuration
   errors name the variable, not its value; that includes the database URL.

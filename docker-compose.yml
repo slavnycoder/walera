@@ -41,6 +41,8 @@ services:
       # Walera creates the publication (walera_pub) FOR TABLE from this list.
       WALERA_TABLES: "${WALERA_TABLES:-public.items}"
       WALERA_AUTH_URL: "${WALERA_AUTH_URL:-http://host.docker.internal:9000}"
+      # The secret of the example backend. Generate your own: openssl rand -hex 32
+      WALERA_AUTH_SECRET: "${WALERA_AUTH_SECRET:-local-development-secret-only-000}"
       # Plain http:// auth URL: local evaluation only.
       WALERA_AUTH_ALLOW_PLAINTEXT: "1"
       WALERA_CORS_ORIGINS: "${WALERA_CORS_ORIGINS:-}"

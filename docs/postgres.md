@@ -1,7 +1,7 @@
 # PostgreSQL setup
 
 Walera reads changes through logical replication with the built-in
-`pgoutput` plugin. No extension is needed. Supported: PostgreSQL 14 or newer.
+`pgoutput` plugin. No extension is needed. Supported: PostgreSQL 15 or newer.
 
 ## Server settings
 
@@ -101,13 +101,13 @@ publication of the partitions and then refuses to start: run
 
 In order; any failure stops startup with a message that says how to fix it:
 
-1. `wal_level` is `logical`, or `replica` on PostgreSQL 19 and newer;
-   `max_replication_slots` and `max_wal_senders` are at least 1.
+1. The server is PostgreSQL 15 or newer. `wal_level` is `logical`, or `replica` on
+   PostgreSQL 19 and newer; `max_replication_slots` and `max_wal_senders` are at least 1.
 2. The role has `REPLICATION` or is a superuser.
 3. The publication exists, or `WALERA_TABLES` is set so Walera can create it.
 4. The publication is not `FOR ALL TABLES` and does not include
-   `FOR TABLES IN SCHEMA` (PostgreSQL 15+). Both would stream tables nobody
-   chose, including ones added later.
+   `FOR TABLES IN SCHEMA`. Both would stream tables nobody chose, including ones
+   added later.
 5. The publication has at least one table.
 6. Every table with an [alias](../README.md#table-aliases) is in the publication, and no
    other table in it has a name that is an alias.
@@ -132,7 +132,7 @@ Walera confirms its position to PostgreSQL every 5 s, also while it is busy
 routing earlier transactions, so `wal_sender_timeout` does not cut it off. For its own
 connection Walera sets that timeout to 60 s, whatever the server, the database or the
 role says. It never waits for a slow subscriber. The confirmed position follows the
-server's WAL end even when no published table changes (PostgreSQL 15+ sends only
+server's WAL end even when no published table changes (PostgreSQL sends only
 keepalives for writes to other tables), so busy unpublished tables do not make the
 slot hold back WAL.
 

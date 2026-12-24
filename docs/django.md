@@ -111,14 +111,19 @@ is on the screen now ([contract](auth.md)).
 ```python
 # shop/live.py
 import json
+import time
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import connection, transaction
 from django.http import JsonResponse
+from django.utils.crypto import constant_time_compare
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from .models import Item, Order
 
+User = get_user_model()
 COLUMNS = {
     "orders": ["id", "title", "updated_at"],
     "order_items": ["id", "order_id", "title", "price"],
@@ -128,19 +133,27 @@ COLUMNS = {
 @csrf_exempt  # Walera has no CSRF token, and the view changes nothing
 @transaction.non_atomic_requests  # the snapshot opens its own transaction
 @require_POST
-def sessions(request):
-    if not request.user.is_authenticated:
-        return JsonResponse({"reason": "no session"}, status=401)
+def permissions(request):
+    if not constant_time_compare(request.headers.get("X-Walera-Secret", ""), settings.WALERA_AUTH_SECRET):
+        return JsonResponse({"reason": "wrong secret"}, status=503)
     body = json.loads(request.body)
+    opening = "user_id" not in body
+    if opening:  # the browser's own session cookie
+        user = request.user if request.user.is_authenticated else None
+    else:        # a stream that is open already
+        user = User.objects.filter(pk=body["user_id"], is_active=True).first()
+    if user is None:
+        return JsonResponse({"reason": "no user"}, status=401)
     table, _, pk = body["channel"].partition(":")
     order = None
     if table == "orders" and pk.isdecimal():
-        order = Order.objects.filter(pk=int(pk), owner=request.user).first()
+        order = Order.objects.filter(pk=int(pk), owner=user).first()
     if order is None or str(order.pk) != pk:  # "042" would never receive a change
         return JsonResponse({"reason": "no such order"}, status=404)
-    answer = {"user_id": str(request.user.pk), "tables": COLUMNS}
-    if body["snapshot"]:
+    answer = {"user_id": str(user.pk), "tables": COLUMNS}
+    if opening:
         answer["initial_data"] = read_screen(order.pk)
+        answer["expires_at"] = int(time.time()) + 12 * 3600
     return JsonResponse(answer)
 
 
@@ -163,16 +176,21 @@ def read(queryset, columns):
     return [row | {c: str(row[c]) for c in big if row[c] is not None} for row in rows]
 ```
 
-Add it to the root URLs as `path("auth/sessions", live.sessions)`. Only Walera
+Add it to the root URLs as `path("auth/permissions", live.permissions)`. Only Walera
 needs to reach it, so keep it out of your public proxy if you can.
 
+- Walera sends the browser's cookie once, when a stream opens. Then it asks every minute
+  (`WALERA_AUTH_TTL`) by `user_id`, so a user with `is_active = False` loses the stream,
+  but one who has logged out does not: call `close()` on the page at logout. `expires_at`
+  ends every stream after 12 hours at the latest ([why](auth.md#which-credentials-to-give)).
+- With JWT instead of sessions check the token where the view reads `request.user`; the
+  rest stays the same.
 - The rows are read by the same `COLUMNS` that go into the grant. Walera filters
   the changes but not the snapshot: a column too many here reaches the browser.
 - Grant at least one column of `orders` besides `id`. Otherwise Walera leaves the order
   out, and the items of that transaction with it.
 - Different users may get different columns. If the answer changes while a stream
-  is open, the page starts over with a new snapshot within a minute
-  (`WALERA_AUTH_TTL`).
+  is open, the page starts over with a new snapshot within a minute.
 - Ids are `bigint` in Django by default, and Walera sends `bigint` as text, because
   JavaScript numbers are not exact above 2^53. `read` does the same, or an id would
   turn from a number into text when its row changes. `JsonResponse` already writes a
@@ -185,7 +203,17 @@ Walera forwards the session cookie, so the browser needs no other token:
 ```bash
 WALERA_DATABASE_URL=postgres://walera:secret@db:5432/app
 WALERA_AUTH_URL=https://app.internal
+WALERA_AUTH_SECRET=…  # openssl rand -hex 32
 WALERA_AUTH_FORWARD_COOKIES=sessionid
+```
+
+Django gets the same secret, so that nobody else can ask the view about a user:
+
+```python
+# settings.py
+import os
+
+WALERA_AUTH_SECRET = os.environ["WALERA_AUTH_SECRET"]
 ```
 
 The role `walera` needs only `REPLICATION`, and the server, before PostgreSQL 19,
@@ -198,7 +226,7 @@ Walera calls Django as `app.internal` here:
 - Add that name to `ALLOWED_HOSTS`. Otherwise Django answers `400` and the stream
   gets `503`.
 - With `SECURE_SSL_REDIRECT` use an `https://` address, or add
-  `r"^auth/sessions$"` to `SECURE_REDIRECT_EXEMPT`: Walera does not follow
+  `r"^auth/permissions$"` to `SECURE_REDIRECT_EXEMPT`: Walera does not follow
   redirects.
 
 ## Writes
@@ -389,5 +417,5 @@ DROP FUNCTION touch_order;
 - **`TRUNCATE` is not streamed**, and a row-level trigger does not see it either.
 - **[django-modern-rest](https://github.com/wemake-services/django-modern-rest)**
   answers a `POST` with `201` unless told otherwise, and Walera accepts only `200`.
-  Its `DjangoSessionSyncAuth` demands a CSRF token, which Walera does not have:
-  check `request.user` in the handler, as above.
+  Its `DjangoSessionSyncAuth` demands a CSRF token, which Walera does not have, and a
+  session, which it sends only when a stream opens: find the user in the handler, as above.

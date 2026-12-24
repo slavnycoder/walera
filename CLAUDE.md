@@ -5,7 +5,7 @@
 Walera is a Go service that streams PostgreSQL row changes to clients over
 Server-Sent Events. A client subscribes to one row (`/sse/v1/{table}/{pk}`) or
 one table (`/sse/v1/{table}/all`); Walera asks the operator's auth backend
-(`POST /auth/sessions`) which tables and columns the user may see, tails the
+(`POST /auth/permissions`) which tables and columns the user may see, tails the
 WAL through `pgoutput` logical replication, and delivers each committed
 transaction as one SSE frame filtered down to the allowed columns.
 
@@ -26,7 +26,7 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 - Go 1.26 (`go.mod`: `go 1.26.12`).
 - Replication via `github.com/jackc/pglogrepl` and `pgoutput`; no `wal2json`,
   no Debezium/Kafka.
-- PostgreSQL ≥ 14, `wal_level = logical` (19+ also `replica`), direct
+- PostgreSQL ≥ 15, `wal_level = logical` (19+ also `replica`), direct
   connection (no PgBouncer), temporary replication slot only.
 - Instances share nothing; no clustering, no persistence, no `Last-Event-ID`
   resume. Limits are per instance.

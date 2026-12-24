@@ -4,43 +4,68 @@ Walera does not authenticate users or store permissions. It asks your
 backend, through one endpoint, and enforces the answer. Every unclear
 outcome closes or refuses the stream.
 
+The address and the request changed in 6.0: see [Upgrading from 5.x](#upgrading-from-5x).
+
 ## When Walera calls it
 
-- **Handshake.** Before the stream opens. The client waits for the answer
-  (10 s timeout). A second request follows if the data changed meanwhile, see
-  [Snapshot](#snapshot).
-- **Refresh.** While the stream is open, every TTL. The TTL is the
+- **Handshake.** Before the stream opens, with the client's own credentials: who is
+  this, and what may they see? The client waits for the answer (10 s timeout). A second
+  request follows if the data changed meanwhile, see [Snapshot](#snapshot).
+- **Refresh.** While the stream is open, every TTL, with the `user_id` of the
+  handshake answer instead of credentials: may this user still see it? The TTL is the
   `ttl_seconds` of the handshake response, or `WALERA_AUTH_TTL` (default
   `60s`) when it is absent or zero. The first refresh is delayed by a random
   extra 0 – TTL/2 so streams opened together do not refresh together. The
   timeout is 2 s.
 
-A refresh carries the same credentials as the handshake, so logout, token
-expiry and permission changes reach streams that are already open.
+So a changed permission or a disabled user reaches streams that are already open. An
+expired token or a logout does not: see
+[Which credentials to give](#which-credentials-to-give).
 
 ## Request
 
+When a stream opens:
+
 ```http
-POST /auth/sessions HTTP/1.1
+POST /auth/permissions HTTP/1.1
+X-Walera-Secret: 5f0c…e9
 Authorization: Bearer alice-token
 Content-Type: application/json
 Accept: application/json
 X-Request-ID: 4KQZ7M2XWB5RJTN3HCYVGE6PLA
 
-{"channel":"items:1","snapshot":true}
+{"channel":"items:1"}
 ```
 
-- The URL is `WALERA_AUTH_URL` + `/auth/sessions`; a base path such as
-  `https://api.example/internal` is kept. Give the URL without a trailing
-  slash.
-- `channel` is `<table>:<pk>`, or `<table>:all` for a table stream.
-- `snapshot` is `true` when a stream opens and `false` on refresh. Read and
-  return `initial_data` only when it is `true`.
-- `Authorization` is the client's own `Authorization: Bearer …` header. It
-  is omitted when the client sent none.
-- `X-Request-ID` is the client's header on the handshake (Walera generates
-  one when absent) and a fresh random ID on each refresh.
-- Allowlisted cookies and headers are forwarded too, see below.
+On every refresh:
+
+```http
+POST /auth/permissions HTTP/1.1
+X-Walera-Secret: 5f0c…e9
+Content-Type: application/json
+Accept: application/json
+X-Request-ID: QH2VN6TJYB4MWK7RXD3CGA5EZS
+
+{"channel":"items:1","user_id":"alice"}
+```
+
+The URL is `WALERA_AUTH_URL` + `/auth/permissions`; a base path such as
+`https://api.example/internal` is kept. Give the URL without a trailing slash.
+
+| Part | Handshake | Refresh |
+| --- | --- | --- |
+| `X-Walera-Secret` | [The secret](#the-secret). Check it before anything else. | The same. |
+| `channel` | `<table>:<pk>`, or `<table>:all` for a table stream. | The same. |
+| `user_id` | Absent: find the user by the credentials, and return the [snapshot](#snapshot). | The `user_id` you answered with at the handshake. Only the permissions are needed; Walera ignores `initial_data`. |
+| `Authorization` | The client's own `Authorization: Bearer …` header, if it sent one. | Absent. |
+| Cookies and other headers | Those you [allowed](#forwarding-cookies-and-headers). | Absent. |
+| `X-Request-ID` | The client's, or one Walera generates. | A new random one each time. |
+
+**The permissions must follow from `user_id` and `channel` alone**, because a refresh
+has nothing else. If they also depend on a header such as `X-Tenant` or on a field of
+the token, put that into `user_id`: `"7:acme"`. For Walera it is an opaque string, but it
+appears in the logs, so keep secrets out of it, and `WALERA_MAX_STREAMS_PER_USER` counts
+the streams of each different value.
 
 A client that sends neither a bearer token nor a forwarded cookie or header
 gets `401` from Walera without a backend call.
@@ -57,6 +82,7 @@ gets `401` from Walera without a backend call.
     "item_tags": ["id", "item_id", "tag"]
   },
   "ttl_seconds": 60,
+  "expires_at": 1798146000,
   "initial_data": {
     "items": [{"id": 1, "title": "buy milk", "done": false}],
     "item_tags": [{"id": 7, "item_id": 1, "tag": "home"}]
@@ -66,13 +92,16 @@ gets `401` from Walera without a backend call.
 
 | Field | Meaning |
 | --- | --- |
-| `user_id` | Required, non-empty. Used in logs and for the limit of streams per user (`WALERA_MAX_STREAMS_PER_USER`). |
+| `user_id` | Required, a non-empty string, on a refresh too. Walera [sends it back](#request) on every refresh. |
 | `tables` | Table name (no schema), or its [alias](#table-aliases) if it has one → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. Users with exactly the same tables and columns share the work of filtering and encoding, so give users of one role identical lists. |
 | `ttl_seconds` | Optional refresh interval for this stream, at most 3600: Walera takes a larger number as one hour, so that a mistake here cannot switch the re-checks off. Read from the handshake only. |
+| `expires_at` | Optional end of this stream: a whole number of Unix seconds, like `exp` in a JWT. At that time the stream ends with `auth_revoked`, and the client opens a new one with its current credentials. Without the field, or with `null` or `0`, there is no limit, so make sure that a missing `exp` does not end up here. Read from the handshake only. |
 | `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |
 
 A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts
-as unavailable.
+as unavailable. So does an `expires_at` that is a fraction, a text or more than a year
+ahead, such as milliseconds by mistake; on a refresh as well, although its value is not
+used there.
 
 ## Table aliases
 
@@ -158,6 +187,10 @@ with the same column names and [value formats](protocol.md#frames) as in
 | `401`, `403`, `404` | Same status to the client, with your response body. | Stream ends with `auth_revoked`. |
 | Anything else, including redirects (never followed), `429`, `5xx`, timeouts, connection errors | `503` with `Retry-After: 5`. | Retried after 1 s, 3 s and 9 s; if all four attempts fail, the stream ends with `auth_unavailable`. |
 
+Answer a wrong secret with `503`, not `401`: it is a mistake in the configuration, not a
+refusal of this user. After a `401` clients give up and clear the screen; after a `503`
+they keep trying, and Walera logs `auth: unexpected backend status`.
+
 Deny bodies reach the client verbatim with `Content-Type: application/json`,
 so do not put anything there the client must not see.
 
@@ -165,6 +198,42 @@ A revocation therefore takes effect at the next refresh: within one TTL, or
 1.5 TTL for a stream's first refresh. During a backend outage a stream
 outlives a failed refresh by at most about 21 s (13 s of backoff plus 2 s
 timeouts).
+
+## The secret
+
+A refresh carries no credentials, so your backend has to know that it is Walera who
+asks. Both sides share a secret, and Walera sends it with every request as
+`X-Walera-Secret`:
+
+```bash
+openssl rand -hex 32   # the value of WALERA_AUTH_SECRET
+```
+
+- It is at least 32 visible ASCII characters without spaces. Walera reads it only from
+  the environment, not from the configuration file, and does not start without it.
+- Compare it in constant time (`hmac.compare_digest` in Python).
+- All instances of Walera get the same one.
+- To replace it without an interruption, let the backend accept both the old and the new
+  one, restart Walera with the new one, then drop the old.
+
+## Which credentials to give
+
+Walera needs the client's credentials once, to open a stream. Give it what your API
+takes: a short-lived access token or the session cookie, never a refresh token.
+
+An open stream does not depend on them any more. It goes on after the token has expired
+and after the user has logged out, as long as the refreshes confirm the user. A stream
+opened with a stolen token does too. Therefore:
+
+- **Close the stream on logout.** The page does it, with `close()` in
+  [`@walera/client`](../clients/js/client/README.md#states): Walera does not learn of a
+  logout.
+- **Send `expires_at`**, for example 12 hours from now, so that no stream goes on for
+  ever. The time in the token's `exp` ties the stream to the token, but every new stream
+  costs a snapshot: with tokens of 15 minutes, four an hour for each open page.
+- **For "log out everywhere"** put a version number into `user_id`, `"7:3"`, and raise
+  the user's number at such a logout. Answer `401` to a refresh with an old one, and the
+  open streams end.
 
 ## Forwarding cookies and headers
 
@@ -183,21 +252,22 @@ WALERA_AUTH_FORWARD_HEADERS=X-Tenant
 - Forwarded headers are added to the CORS preflight `Access-Control-Allow-Headers`.
 - These headers are managed by Walera and cannot be forwarded (startup fails):
   `Authorization`, `Host`, `Content-Length`, `Content-Type`, `Accept`,
-  `Connection`, `Transfer-Encoding`, `Cookie`, `X-Request-Id`, `Origin`.
-- The same cookies and headers are sent on every refresh.
+  `Connection`, `Transfer-Encoding`, `Cookie`, `X-Request-Id`, `Origin`,
+  `X-Walera-Secret`.
+- They are sent only when a stream opens, [not on a refresh](#request).
 
 ## Plain HTTP
 
 `WALERA_AUTH_URL` must use `https://`: the request carries the user's
-credentials. `WALERA_AUTH_ALLOW_PLAINTEXT=1` allows `http://` for local
+credentials and the secret. `WALERA_AUTH_ALLOW_PLAINTEXT=1` allows `http://` for local
 development, such as the quick start.
 
 ## Credential handling
 
-Tokens, cookies, forwarded header values and `initial_data` are never logged.
-After the handshake Walera removes `Authorization`, `Cookie` and forwarded
-headers from the request it keeps, holding only the copy each stream needs to
-refresh.
+The secret, tokens, cookies, forwarded header values and `initial_data` are never
+logged. Once a stream is open, Walera no longer holds the credentials it was opened
+with. Their bytes can stay in the memory of the process
+[for some time](architecture.md#security-decisions).
 
 ## Table streams
 
@@ -214,26 +284,32 @@ refuses table streams. It has no database, so it sends no snapshot.
 
 ```python
 # Minimal Walera auth backend for local development. Not for production.
+import hmac
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-TOKENS = {"alice-token": "alice"}           # bearer token -> user id
-GRANTS = {"items": ["id", "title", "done"]}  # table -> columns the user may see
+SECRET = "local-development-secret-only-000"  # WALERA_AUTH_SECRET
+TOKENS = {"alice-token": "alice"}             # bearer token -> user id
+GRANTS = {"items": ["id", "title", "done"]}   # table -> columns the user may see
 
 
 class AuthHandler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != "/auth/sessions":
+        if self.path != "/auth/permissions":
             return self.reply(404, {"reason": "not_found"})
-        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
-        if token not in TOKENS:
-            return self.reply(401, {"reason": "invalid_token"})
+        if not hmac.compare_digest(self.headers.get("X-Walera-Secret", "").encode(), SECRET.encode()):
+            return self.reply(503, {"reason": "wrong_secret"})
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        user = body.get("user_id")  # a refresh of an open stream
+        if user is None:            # a new stream: the client's own token
+            user = TOKENS.get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+        if user not in TOKENS.values():
+            return self.reply(401, {"reason": "invalid_token"})
         table, _, pk = body["channel"].partition(":")
         # Wildcards (pk "all") reveal every key: grant them for public tables only.
         if table not in GRANTS or pk == "all":
             return self.reply(403, {"reason": "forbidden"})
-        self.reply(200, {"user_id": TOKENS[token], "tables": GRANTS, "ttl_seconds": 60})
+        self.reply(200, {"user_id": user, "tables": GRANTS, "ttl_seconds": 60})
 
     def reply(self, status, payload):
         data = json.dumps(payload).encode()
@@ -251,11 +327,42 @@ It listens on all interfaces so the Walera container can reach it; do not run
 it on a public network. Check it with curl:
 
 ```bash
-curl -i -X POST localhost:9000/auth/sessions \
+curl -i -X POST localhost:9000/auth/permissions \
+  -H "X-Walera-Secret: local-development-secret-only-000" \
   -H "Authorization: Bearer alice-token" -H "Content-Type: application/json" \
-  -d '{"channel":"items:1","snapshot":true}'
+  -d '{"channel":"items:1"}'
 # HTTP/1.0 200 OK ... {"user_id": "alice", "tables": {"items": ["id", "title", "done"]}, "ttl_seconds": 60}
 ```
 
 A real backend looks the token or session up the same way the rest of your
-API does, and returns only the tables and columns that user may read.
+API does, and on a refresh the user, who may have been disabled since. It returns only
+the tables and columns that user may read.
+
+## Upgrading from 5.x
+
+Walera 5.x sent the client's credentials on every refresh and so kept them for as long
+as the stream was open. 6.0 calls another address and names the user instead:
+
+| | 5.x | 6.0 |
+| --- | --- | --- |
+| Address | `/auth/sessions` | `/auth/permissions` |
+| Who is asking | not checked | `X-Walera-Secret` |
+| New stream | `"snapshot": true` | no `user_id` |
+| Refresh | `"snapshot": false`, with the credentials | `user_id`, without credentials |
+| The token expires | the stream ends at the next refresh | the stream goes on, unless you send `expires_at` |
+| The user logs out | the stream ends at the next refresh | the page [closes it](#which-credentials-to-give) |
+| The user is disabled, or their permissions change | the stream ends at the next refresh | the same |
+
+The answer only gains `expires_at`, but its `user_id` must now be
+[enough to decide the permissions](#request). Walera also needs PostgreSQL 15 or newer.
+
+1. Generate [the secret](#the-secret). Add `/auth/permissions` to the backend and keep
+   `/auth/sessions` as it is. Where the old address has rules of its own, in your proxy or
+   framework, the new one needs them too. Let your pages close their streams on logout.
+2. Update Walera to 6.0 and set `WALERA_AUTH_SECRET` in the same step: 5.x does not know
+   the variable and does not start with it. Instances of both versions can run side by
+   side.
+3. Remove `/auth/sessions` once no 5.x is left and you do not want to go back.
+
+Do not update Walera first. Your backend would answer `404` to the new address, and on
+`404` `@walera/client` stops and clears the screen instead of trying again.

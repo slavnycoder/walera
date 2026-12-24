@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Moving from 5.x takes a change in your auth backend first:
+[Upgrading from 5.x](docs/auth.md#upgrading-from-5x).
+
+### Added
+
+- `expires_at` in the answer of the auth backend: the time, in Unix seconds, when the
+  stream ends with `auth_revoked` ([docs/auth.md](docs/auth.md#response)).
+
+### Changed
+
+- **Breaking:** Walera calls `POST <WALERA_AUTH_URL>/auth/permissions` instead of
+  `/auth/sessions`.
+- **Breaking:** `WALERA_AUTH_SECRET` is required. Walera sends it with every request to the
+  auth backend as `X-Walera-Secret`, which therefore cannot be in
+  `WALERA_AUTH_FORWARD_HEADERS` ([docs/auth.md](docs/auth.md#the-secret)).
+- **Breaking:** Walera no longer keeps the client's credentials while a stream is open. A
+  re-check sends `user_id` instead of `Authorization`, cookies and forwarded headers. The
+  field `snapshot` is gone: a request without `user_id` opens a stream
+  ([docs/auth.md](docs/auth.md#request)).
+- **Breaking:** an expired token or a logout no longer ends an open stream. Close it on the
+  page and send `expires_at`
+  ([docs/auth.md](docs/auth.md#which-credentials-to-give)).
+- **Breaking:** PostgreSQL 15 is the oldest supported version. Walera does not start with an
+  older one.
+
 ## [5.2.0] - 2026-12-24
 
 ### Added

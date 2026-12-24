@@ -159,8 +159,8 @@ You need Docker and Python 3.9+.
    ```
 
 The compose file points Walera at `http://host.docker.internal:9000`. Set
-`WALERA_AUTH_URL` (and `WALERA_TABLES` for your own tables) in your shell to
-change that.
+`WALERA_AUTH_URL` and `WALERA_AUTH_SECRET` (and `WALERA_TABLES` for your own
+tables) in your shell to change that.
 
 ## Documentation
 
@@ -180,14 +180,15 @@ Walera reads environment variables and, if there is one, a TOML
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `WALERA_DATABASE_URL` | yes | | PostgreSQL URL (`postgres://` or `postgresql://`; the key=value form is not accepted), e.g. `postgres://walera:secret@db:5432/app`. Walera adds `replication=database` itself for the replication connection. |
-| `WALERA_AUTH_URL` | yes | | Base URL of your auth backend; Walera calls `<url>/auth/sessions`. Must be `https://` unless `WALERA_AUTH_ALLOW_PLAINTEXT=1`. |
+| `WALERA_AUTH_URL` | yes | | Base URL of your auth backend; Walera calls `<url>/auth/permissions`. Must be `https://` unless `WALERA_AUTH_ALLOW_PLAINTEXT=1`. |
+| `WALERA_AUTH_SECRET` | yes | | [Shared secret](docs/auth.md#the-secret) that proves to the backend that Walera is asking. At least 32 visible ASCII characters without spaces: `openssl rand -hex 32`. |
 | `WALERA_ADDR` | no | `:8080` | Listen address for SSE, health and metrics. |
 | `WALERA_PUBLICATION` | no | `walera_pub` | Name of the publication to stream. An unquoted identifier (`[A-Za-z_][A-Za-z0-9_]{0,62}`), not `walera` (the slot name prefix). Folded to lower case, as PostgreSQL does: `MyPub` means `mypub`. |
 | `WALERA_TABLES` | no | empty | Comma-separated `schema.table` list, folded to lower case like `WALERA_PUBLICATION`. Used to create the publication when it does not exist; compared against it (warning only) when it does. |
 | `WALERA_CORS_ORIGINS` | no | empty | Comma-separated origins allowed to read streams cross-origin, e.g. `https://app.example`. Empty means no CORS headers. |
 | `WALERA_AUTH_TTL` | no | `60s` | How often a live stream re-checks its permissions. Go duration, at least `1s`. |
-| `WALERA_AUTH_FORWARD_COOKIES` | no | empty | Comma-separated cookie names forwarded from the client to the auth backend. |
-| `WALERA_AUTH_FORWARD_HEADERS` | no | empty | Comma-separated header names forwarded from the client to the auth backend. |
+| `WALERA_AUTH_FORWARD_COOKIES` | no | empty | Comma-separated cookie names forwarded from the client to the auth backend when a stream opens. |
+| `WALERA_AUTH_FORWARD_HEADERS` | no | empty | Comma-separated header names forwarded from the client to the auth backend when a stream opens. |
 | `WALERA_AUTH_ALLOW_PLAINTEXT` | no | `0` | `1` allows an `http://` auth URL. For local development only. |
 | `WALERA_MAX_CONNECTIONS` | no | `50000` | Maximum concurrent SSE connections; beyond it new ones get `503`. Per instance. |
 | `WALERA_MAX_STREAMS_PER_USER` | no | `100` | Maximum concurrent streams of one `user_id`, over all tabs and devices; beyond it new ones get `429`. Per instance. |
@@ -214,7 +215,7 @@ tables = ["public.shop_order", "public.shop_orderitem"]
   the two limits are numbers, `auth_allow_plaintext` is `true` or `false`, and the
   rest are strings.
 - A variable that is set and not empty wins over the file; a list is replaced as a whole.
-- `WALERA_DATABASE_URL` holds a password and has no key.
+- `WALERA_DATABASE_URL` and `WALERA_AUTH_SECRET` are secrets and have no key.
 - The server reads the file once, at startup. An unknown key stops startup.
 
 [How to mount it](docs/operations.md#configuration-file).
@@ -251,12 +252,16 @@ On a running system, follow the steps to [add](docs/auth.md#adding-an-alias) or
 
 ## Authorization
 
-Walera never decides access itself. On every subscription, and again every
-`WALERA_AUTH_TTL` while it is open, it calls `POST <WALERA_AUTH_URL>/auth/sessions`
-with the client's credentials and the channel (`items:1`). Your backend
-answers with the user ID and, per table, the columns that user may see.
-Anything else — a denial, an error, a timeout — closes or refuses the
-stream. Contract and example backend: [docs/auth.md](docs/auth.md).
+Walera never decides access itself. On every subscription it calls
+`POST <WALERA_AUTH_URL>/auth/permissions` with the client's credentials and the
+channel (`items:1`). Your backend answers with the user ID and, per table, the
+columns that user may see. Every `WALERA_AUTH_TTL` while the stream is open Walera
+asks again, now with the user ID: it does not keep the credentials. Anything else — a
+denial, an error, a timeout — closes or refuses the stream.
+
+A stream therefore goes on after a logout or the end of the token, unless your page
+closes it or your backend [sets a limit](docs/auth.md#which-credentials-to-give).
+Contract and example backend: [docs/auth.md](docs/auth.md).
 
 Table streams (`/all`) reveal every primary key that changes; grant them
 only for publicly enumerable tables.
@@ -266,7 +271,7 @@ with six ways to try to break in.
 
 ## PostgreSQL requirements
 
-- PostgreSQL 14 or newer, connected directly (not through PgBouncer). Before
+- PostgreSQL 15 or newer, connected directly (not through PgBouncer). Before
   PostgreSQL 19 it needs `wal_level = logical`; 19 works with its defaults.
 - A role with the `REPLICATION` attribute. Walera itself needs no `SELECT` on
   the published tables (it does not copy initial data).
