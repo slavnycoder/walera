@@ -17,7 +17,7 @@
 # (pre-releases never move `latest`).
 #
 # Placeholder-date guard: the extract step rejects a CHANGELOG section
-# that still contains `YYYY-MM-DD`. Operators must update the date in
+# whose heading still says `YYYY-MM-DD`. Operators must update the date in
 # CHANGELOG.md (and push the commit) before pushing the v* tag.
 # =============================================================================
 
@@ -59,7 +59,7 @@ jobs:
             echo "::error::No CHANGELOG section for [$VERSION]"
             exit 1
           fi
-          if grep -qF 'YYYY-MM-DD' <<< "$section"; then
+          if grep -qF "[$VERSION] - YYYY-MM-DD" CHANGELOG.md; then
             echo "::error::CHANGELOG section for [$VERSION] still contains the YYYY-MM-DD placeholder. Update CHANGELOG.md with the release date before pushing the v* tag."
             exit 1
           fi
