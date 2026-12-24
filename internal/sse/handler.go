@@ -79,13 +79,6 @@ func (h *Handler) serve(kind router.Kind) http.HandlerFunc {
 			h.writeJSON(w, r, http.StatusBadRequest, "error", "invalid_channel")
 			return
 		}
-		if raw := r.URL.Query().Get("since_lsn"); raw != "" {
-			var err error
-			if sc.StartLSN, err = pglogrepl.ParseLSN(raw); err != nil {
-				h.writeJSON(w, r, http.StatusBadRequest, "error", "invalid_since_lsn")
-				return
-			}
-		}
 		h.serveStream(w, r, sc, sc.Table+":"+cmp.Or(sc.PK, "all"))
 	}
 }

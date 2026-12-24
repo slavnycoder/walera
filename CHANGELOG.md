@@ -22,6 +22,12 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
   the table.
 - `WALERA_PUBLICATION` may be `walera`: PostgreSQL never confuses it with a slot name.
 
+### Removed
+
+- **Breaking:** the `since_lsn` parameter of a stream. It is ignored like any unknown
+  parameter: a stream starts at the last position Walera has processed. No frame carries
+  a position to pass there, and a wrong value silently hid changes.
+
 ### Fixed
 
 - A `bytea` value over 64 MiB no longer closes the streams that must not see its column.

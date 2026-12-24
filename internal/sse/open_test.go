@@ -49,15 +49,13 @@ func (b beforeRegister) Register(sub *router.Subscriber) {
 func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, query string
-		change      func(*stubWAL)
-		status      int
+		name   string
+		change func(*stubWAL)
+		status int
 	}{
-		{"slot_lost", "", func(s *stubWAL) { s.down.Store(true) }, http.StatusServiceUnavailable},
-		{"slot_lost_since_lsn", "?since_lsn=0/300", func(s *stubWAL) { s.down.Store(true) }, http.StatusServiceUnavailable},
-		{"position_moved_back", "", func(s *stubWAL) { s.lsn.Store(0x100) }, http.StatusServiceUnavailable},
-		{"position_moved_on", "", func(s *stubWAL) { s.lsn.Store(0x280) }, http.StatusOK},
-		{"since_lsn_ahead", "?since_lsn=0/300", func(*stubWAL) {}, http.StatusOK},
+		{"slot_lost", func(s *stubWAL) { s.down.Store(true) }, http.StatusServiceUnavailable},
+		{"position_moved_back", func(s *stubWAL) { s.lsn.Store(0x100) }, http.StatusServiceUnavailable},
+		{"position_moved_on", func(s *stubWAL) { s.lsn.Store(0x280) }, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -68,7 +66,7 @@ func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 			kit.h.deps.Broadcaster = beforeRegister{kit.bc, func() { tc.change(stub) }}
 			srv := newTestServer(t, kit.h)
 
-			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42"+tc.query)
+			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
 			if resp.StatusCode != tc.status {
 				t.Errorf("status = %d; want %d", resp.StatusCode, tc.status)
 			}

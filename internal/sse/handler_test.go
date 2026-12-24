@@ -180,8 +180,7 @@ func TestHandler_OpensStream(t *testing.T) {
 		{"all_rows", "users/all", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32, "users:all"},
 		{"all_rows_escaped", "users/a%6Cl", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32, "users:all"},
 		{"longest_names", longTable + "/" + longPK, router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: longTable, PK: longPK, StartLSN: 0x200}, 16, longTable + ":" + longPK},
-		{"row_since", "users/42?since_lsn=16/B374D848", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x16B374D848}, 16, "users:42"},
-		{"all_rows_since", "users/all?since_lsn=0/300", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x300}, 32, "users:all"},
+		{"unknown_parameter", "users/42?since_lsn=garbage", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x200}, 16, "users:42"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -264,8 +263,6 @@ func TestHandler_Refuses(t *testing.T) {
 		{name: "table_too_long", path: strings.Repeat("x", 65) + "/42", status: 400, json: true, body: badChannel},
 		{name: "table_of_all_rows", path: "USERS/all", status: 400, json: true, body: badChannel},
 		{name: "pk_too_long", path: "users/" + strings.Repeat("x", 257), status: 400, json: true, body: badChannel},
-		{name: "since_lsn", path: "users/42?since_lsn=garbage", status: 400, json: true, body: `{"error":"invalid_since_lsn"}` + "\n"},
-		{name: "since_lsn_of_all_rows", path: "users/all?since_lsn=garbage", status: 400, json: true, body: `{"error":"invalid_since_lsn"}` + "\n"},
 		{name: "request_id_too_long", header: http.Header{"X-Request-Id": {strings.Repeat("A", 129)}}, status: 400, json: true, body: badID},
 		{name: "request_id_spaces", header: http.Header{"X-Request-Id": {"has spaces"}}, status: 400, json: true, body: badID},
 		{name: "request_id_quote", header: http.Header{"X-Request-Id": {`"; alert(1); //`}}, status: 400, json: true, body: badID},
