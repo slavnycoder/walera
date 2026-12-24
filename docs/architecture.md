@@ -38,9 +38,9 @@ PostgreSQL
    [alias](../README.md#table-aliases): the router and the frames have only that name.
 2. **Router.** For each transaction it collects every row subscriber
    (`public.items:1`) and table subscriber (`public.items`) touched by any
-   change, filters the transaction and encodes one `tx` frame for each
-   different whitelist among them, and offers it to the subscribers' queues.
-   Offering never blocks.
+   change, filters the transaction and encodes one `tx` frame for all whose
+   whitelists agree on [the tables it touched](#filtering), and offers it to the
+   subscribers' queues. Offering never blocks.
 3. **Stream loop.** Each client's HTTP handler goroutine owns its response.
    It writes queued frames (several at once when they pile up), heartbeats
    when idle, and the final `error` or `shutdown` frame.
@@ -107,10 +107,10 @@ subscriber and transaction the router:
 - closes the stream with `replication_gap` when it would send a change that could
   not be decoded: which columns changed is then unknown.
 
-Subscribers share a frame only if their whitelists list exactly the same tables
-and columns, so one subscriber's grant never shapes the frame of another with a
-different one. The cost of a transaction therefore grows with the number of
-different whitelists: give users of one role the same tables and columns.
+Subscribers share a frame only if their whitelists list the same columns of every
+table the transaction touched, so nobody gets a frame shaped by a grant that differs
+there. The cost of a transaction therefore grows with the number of whitelists that
+differ in its tables: give users of one role the same tables and columns.
 
 ## Refresh
 
