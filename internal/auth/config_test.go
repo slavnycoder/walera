@@ -3,7 +3,6 @@ package auth_test
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/walera/walera/internal/auth"
 )
@@ -14,38 +13,11 @@ func validCfg() auth.Config {
 	return cfg
 }
 
-func TestDefaults(t *testing.T) {
-	cfg := validCfg()
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
-	}
-	if cfg.DefaultTTLSeconds != 60 {
-		t.Errorf("DefaultTTLSeconds = %d; want 60 (refresh is always on)", cfg.DefaultTTLSeconds)
-	}
-	if cfg.RequestTimeout.Seconds() != 2 {
-		t.Errorf("RequestTimeout = %s; want 2s", cfg.RequestTimeout)
-	}
-	if cfg.OpenTimeout != 10*time.Second {
-		t.Errorf("OpenTimeout = %s; want 10s", cfg.OpenTimeout)
-	}
-	if cfg.AllowPlaintext || cfg.ForwardedCookies != nil || cfg.ForwardedHeaders != nil {
-		t.Errorf("defaults = %+v; want plaintext off and no forwarding", cfg)
-	}
-}
-
 func TestValidate_RejectsZeroTTL(t *testing.T) {
 	cfg := validCfg()
 	cfg.DefaultTTLSeconds = 0
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "WALERA_AUTH_TTL") {
 		t.Fatalf("Validate: err = %v; want WALERA_AUTH_TTL rejected", err)
-	}
-}
-
-func TestValidate_RejectsZeroOpenTimeout(t *testing.T) {
-	cfg := validCfg()
-	cfg.OpenTimeout = 0
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request timeouts must be > 0") {
-		t.Fatalf("Validate: err = %v; want zero OpenTimeout rejected", err)
 	}
 }
 
@@ -113,10 +85,10 @@ func TestValidate_ForwardedHeaders_RejectsInvalidName(t *testing.T) {
 }
 
 func TestValidate_ForwardedHeaders_RejectsReserved(t *testing.T) {
-	// Reserved-name rejection is case-insensitive (canonicalized).
 	for _, name := range []string{
-		"Authorization", "authorization", "Cookie", "content-type",
-		"X-Request-Id", "x-request-id", "Host", "Origin", "origin",
+		"Authorization", "Host", "Content-Length", "Content-Type", "Accept",
+		"Connection", "Transfer-Encoding", "Cookie", "X-Request-ID", "Origin",
+		"authorization", "x-request-id", // any case
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := validCfg()

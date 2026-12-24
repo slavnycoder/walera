@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -30,14 +30,6 @@ func validRequestID(s string) bool {
 	return requestIDRe.MatchString(s)
 }
 
-func newRequestID() string {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		panic("sse: crypto/rand.Read failed: " + err.Error())
-	}
-	return hex.EncodeToString(buf[:])
-}
-
 // clientIP is the TCP peer; it only feeds the client_ip log field.
 func (h *Handler) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -57,16 +49,12 @@ func (h *Handler) writeStatusOnlyError(w http.ResponseWriter, r *http.Request, s
 }
 
 func (h *Handler) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
-	switch e := err.(type) {
-	case *auth.ErrUnauthorized:
-		h.relayRefusal(w, r, http.StatusUnauthorized, e.Body)
-	case *auth.ErrForbidden:
-		h.relayRefusal(w, r, http.StatusForbidden, e.Body)
-	case *auth.ErrNotFound:
-		h.relayRefusal(w, r, http.StatusNotFound, e.Body)
-	default:
-		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
+	var refused *auth.RefusedError
+	if errors.As(err, &refused) {
+		h.relayRefusal(w, r, refused.Status, refused.Body)
+		return
 	}
+	h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 }
 
 // relayRefusal bounds the write: the body may be large, and the request holds a
@@ -124,7 +112,7 @@ func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (crede
 	}
 	cr.requestID = r.Header.Get("X-Request-ID")
 	if cr.requestID == "" {
-		cr.requestID = newRequestID()
+		cr.requestID = rand.Text()
 	} else if !validRequestID(cr.requestID) {
 		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_request_id")
 		return cr, false

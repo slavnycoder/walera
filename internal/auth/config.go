@@ -3,34 +3,24 @@ package auth
 import (
 	"errors"
 	"fmt"
-	"net/textproto"
+	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/walera/walera/internal/config"
 )
 
-// isFieldNameToken reports whether s is a non-empty RFC 6265 cookie-name /
-// HTTP field-name token: letters, digits, and the punctuation
-// ! # $ % & ' * + - . ^ _ | ~ and backtick.
-func isFieldNameToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-		case c >= 'a' && c <= 'z':
-		case c >= '0' && c <= '9':
-		case c == '!' || c == '#' || c == '$' || c == '%' || c == '&' ||
-			c == '\'' || c == '*' || c == '+' || c == '-' || c == '.' ||
-			c == '^' || c == '_' || c == '|' || c == '~' || c == '`':
-		default:
-			return false
-		}
-	}
-	return true
+// fieldNameRe matches a token: a cookie name (RFC 6265) or an HTTP header name.
+var fieldNameRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_|~`-]+$")
+
+// reservedHeaders are the canonical names Walera sets on its own requests.
+// Origin is here because forwarded headers are removed from the client's
+// request, and CORS still needs it.
+var reservedHeaders = []string{
+	"Authorization", "Host", "Content-Length", "Content-Type", "Accept",
+	"Connection", "Transfer-Encoding", "Cookie", "X-Request-Id", "Origin",
 }
 
 type Config struct {
@@ -54,10 +44,8 @@ type Config struct {
 	AllowPlaintext bool
 }
 
-// DocsURL points operators at the auth-feature documentation. Included in
-// log lines surfaced from the periodic-refresh loop so an on-call engineer
-// can jump straight to the contract.
-const DocsURL = "https://github.com/slavnycoder/walera/blob/master/docs/auth.md"
+// docsURL goes to the log with every failed refresh.
+const docsURL = "https://github.com/slavnycoder/walera/blob/master/docs/auth.md"
 
 // Defaults are the auth settings used when the corresponding WALERA_*
 // variables are unset; the timeouts are not configurable.
@@ -99,14 +87,9 @@ func (c Config) Validate() error {
 				"host is empty",
 				"include host[:port] in the URL",
 			))
-		default:
-			if u.Scheme != "https" && !c.AllowPlaintext {
-				errs = append(errs, errors.New("WALERA_AUTH_URL must use https:// (set WALERA_AUTH_ALLOW_PLAINTEXT=1 for dev)"))
-			}
+		case u.Scheme != "https" && !c.AllowPlaintext:
+			errs = append(errs, errors.New("WALERA_AUTH_URL must use https:// (set WALERA_AUTH_ALLOW_PLAINTEXT=1 for dev)"))
 		}
-	}
-	if c.RequestTimeout <= 0 || c.OpenTimeout <= 0 {
-		errs = append(errs, errors.New("auth: request timeouts must be > 0"))
 	}
 	if c.DefaultTTLSeconds < 1 {
 		errs = append(errs, config.FormatError(
@@ -121,7 +104,7 @@ func (c Config) Validate() error {
 	// header names use the same token class. Reserved headers are managed by
 	// Walera and can never be forwarded.
 	for i, name := range c.ForwardedCookies {
-		if !isFieldNameToken(name) {
+		if !fieldNameRe.MatchString(name) {
 			errs = append(errs, config.FormatError(
 				fmt.Sprintf("WALERA_AUTH_FORWARD_COOKIES entry %d", i+1),
 				"",
@@ -132,7 +115,7 @@ func (c Config) Validate() error {
 	}
 	for i, name := range c.ForwardedHeaders {
 		key := fmt.Sprintf("WALERA_AUTH_FORWARD_HEADERS entry %d", i+1)
-		if !isFieldNameToken(name) {
+		if !fieldNameRe.MatchString(name) {
 			errs = append(errs, config.FormatError(
 				key,
 				"",
@@ -141,7 +124,7 @@ func (c Config) Validate() error {
 			))
 			continue
 		}
-		if _, reserved := reservedHeaders[textproto.CanonicalMIMEHeaderKey(name)]; reserved {
+		if slices.Contains(reservedHeaders, http.CanonicalHeaderKey(name)) {
 			errs = append(errs, config.FormatError(
 				key,
 				"",

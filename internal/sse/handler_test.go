@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1018,6 +1017,8 @@ func TestHandshake_InvalidRequestID_400(t *testing.T) {
 		{"too_long_129_chars", strings.Repeat("A", 129)},
 		{"has_spaces", "has spaces"},
 		{"has_tabs", "value\twith\ttab"},
+		{"quote", `"; alert(1); //`},
+		{"not_ascii", "idé"},
 	}
 
 	for _, tc := range cases {
@@ -1098,7 +1099,7 @@ func TestHandshake_ValidRequestID_PassedThrough(t *testing.T) {
 		}
 	})
 
-	t.Run("empty_generates_hex_id", func(t *testing.T) {
+	t.Run("empty_generates_id", func(t *testing.T) {
 		t.Parallel()
 		kit := newTestHandler(t, nil, nil)
 
@@ -1133,9 +1134,8 @@ func TestHandshake_ValidRequestID_PassedThrough(t *testing.T) {
 		mu.Lock()
 		got := gotRequestID
 		mu.Unlock()
-		hexRe := regexp.MustCompile(`^[a-f0-9]{32}$`)
-		if !hexRe.MatchString(got) {
-			t.Errorf("backend saw X-Request-ID = %q; want 32-char hex (^[a-f0-9]{32}$)", got)
+		if !validRequestID(got) {
+			t.Errorf("backend saw X-Request-ID = %q; want a generated one", got)
 		}
 	})
 }

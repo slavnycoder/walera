@@ -115,15 +115,15 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		return
 	}
 
-	sess := auth.NewSubscriber(
-		auth.SubscriberConfig{
+	sess := auth.NewSession(
+		auth.SessionConfig{
 			InitialMap: grant,
 			Channel:    channel,
 			DefaultTTL: time.Duration(h.authCfg.DefaultTTLSeconds) * time.Second,
 			Bearer:     cr.bearer,
 			Forwarded:  cr.fwd,
 		},
-		auth.SubscriberDeps{Sub: sub, Client: h.authClient, Logger: h.logger},
+		auth.SessionDeps{Sub: sub, Client: h.authClient, Logger: h.logger},
 	)
 
 	if clean := sub.Activate(grant); !clean && len(snapshot) > 0 {

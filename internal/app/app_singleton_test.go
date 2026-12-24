@@ -26,11 +26,12 @@ func TestApp_MetricsRegistrySingleton(t *testing.T) {
 		t.Fatal("a.Metrics is nil — InitializeApp did not construct the metrics registry")
 	}
 
-	if got := a.AuthClient.Metrics(); got != want {
-		t.Errorf("AuthClient.Metrics() = %p; want %p", got, want)
+	var m dto.Metric
+	_, _ = a.AuthClient.OpenSession(t.Context(), "", auth.ForwardedAuth{}, "users:1", "req") // refused without a call
+	if err := want.AuthRequests("unauthorized").Write(&m); err != nil || m.GetCounter().GetValue() != 1 {
+		t.Errorf("the auth client's request is not counted in a.Metrics: %v, %v", m.GetCounter(), err)
 	}
 	a.RouterIndex.Register(router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact}))
-	var m dto.Metric
 	if err := want.SubscribersActive("exact").Write(&m); err != nil || m.GetGauge().GetValue() != 1 {
 		t.Errorf("the router's subscriber is not counted in a.Metrics: %v, %v", m.GetGauge(), err)
 	}

@@ -25,7 +25,7 @@ POST /auth/sessions HTTP/1.1
 Authorization: Bearer alice-token
 Content-Type: application/json
 Accept: application/json
-X-Request-ID: 3f2a9c0d1e4b5a6978c0d1e2f3a4b5c6
+X-Request-ID: 4KQZ7M2XWB5RJTN3HCYVGE6PLA
 
 {"channel":"items:1","snapshot":true}
 ```

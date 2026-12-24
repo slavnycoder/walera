@@ -21,18 +21,6 @@ type Whitelist struct {
 	InitialData json.RawMessage
 }
 
-func (m *Whitelist) Allowed(table, column string) bool {
-	if m == nil {
-		return false
-	}
-	cols, ok := m.Tables[table]
-	if !ok {
-		return false
-	}
-	_, ok = cols[column]
-	return ok
-}
-
 // SameTables reports whether both grants expose the same tables and columns.
 func (m *Whitelist) SameTables(o *Whitelist) bool {
 	return maps.EqualFunc(m.Tables, o.Tables, maps.Equal)
@@ -49,9 +37,6 @@ func (m *Whitelist) Key() string {
 // Filter may read nothing of the grant that Key and SameTables leave out, or
 // users with different rights would share frames.
 func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {
-	if m == nil {
-		return wal.Change{}, true
-	}
 	cols, ok := m.Tables[c.Table]
 	if !ok {
 		// Return a zero Change so table, PK, and row content never leak even

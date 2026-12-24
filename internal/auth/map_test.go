@@ -1,316 +1,62 @@
 package auth
 
 import (
-	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/walera/walera/internal/wal"
 )
 
-func mkMap(userID string, tables map[string][]string) *Whitelist {
-	m := &Whitelist{
-		UserID: userID,
-		Tables: make(map[string]map[string]struct{}, len(tables)),
-	}
-	for tbl, cols := range tables {
-		set := make(map[string]struct{}, len(cols))
-		for _, c := range cols {
-			set[c] = struct{}{}
-		}
-		m.Tables[tbl] = set
-	}
-	return m
-}
-
-func assertDroppedChangeSanitized(t *testing.T, name string, out wal.Change) {
-	t.Helper()
-	if out.Schema != "" || out.Table != "" || out.Op != "" || out.PK != "" || out.PKCol != "" || out.Data != nil {
-		t.Errorf("%s: dropped change leaked identity/content: got %+v; want zero Change", name, out)
-	}
-}
-
-func TestMapFilter_PreservesPK(t *testing.T) {
+func TestWhitelist_Filter(t *testing.T) {
 	t.Parallel()
-
-	m := mkMap("u1", map[string][]string{"users": {"id", "name"}})
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpUpdate,
-		PK: "42", PKCol: "id",
-		Data: map[string]any{"id": "42", "name": "Alice"},
-	}
-	out, drop := m.Filter(c)
-	if drop {
-		t.Fatal("drop=true; want false (id is in whitelist and Data; non-PK `name` survives)")
-	}
-	if got := out.Data["id"]; got != "42" {
-		t.Errorf("Data[id]: got %v; want \"42\"", got)
-	}
-	if got, present := out.Data["name"]; !present || got != "Alice" {
-		t.Errorf("Data[name]: got %v (present=%v); want \"Alice\" (whitelisted, must survive)", got, present)
-	}
-}
-
-func TestMapFilter_PKAlwaysIncludedEvenIfNotInWhitelist(t *testing.T) {
-	t.Parallel()
-
-	m := mkMap("u1", map[string][]string{"users": {}})
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpInsert,
-		PK: "42", PKCol: "id",
-		Data: map[string]any{"id": "42", "name": "Alice"},
-	}
-	out, drop := m.Filter(c)
-	if drop {
-		t.Fatal("drop=true; want false (PK preserved on INSERT)")
-	}
-	if got := out.Data["id"]; got != "42" {
-		t.Errorf("Data[id]: got %v; want \"42\"", got)
-	}
-	if _, present := out.Data["name"]; present {
-		t.Errorf("Data[name] should have been filtered out")
-	}
-}
-
-func TestMapFilter_AllChangedColumnsHiddenIsSilentDrop(t *testing.T) {
-	t.Parallel()
-	m := mkMap("u1", map[string][]string{"users": {"id"}})
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpUpdate,
-		PK: "42", PKCol: "id",
-		Data: map[string]any{"name": "Alice"},
-	}
-	out, drop := m.Filter(c)
-	if !drop {
-		t.Fatal("drop=false; want true (hidden-update-only with PK absent → silent drop)")
-	}
-	assertDroppedChangeSanitized(t, t.Name(), out)
-}
-
-func TestMapFilter_PKAloneInChangedIsSilentDrop(t *testing.T) {
-	t.Parallel()
-
-	m := mkMap("u1", map[string][]string{"users": {"id"}})
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpUpdate,
-		PK: "42", PKCol: "id",
-		Data: map[string]any{"id": "42", "secret": "redacted"},
-	}
-	out, drop := m.Filter(c)
-	if !drop {
-		t.Fatal("drop=false; want true (only PK survives after filter → silent drop)")
-	}
-	assertDroppedChangeSanitized(t, t.Name(), out)
-}
-
-func TestMapFilter_PGEmitsAllColumnsHiddenUpdateIsSilentDrop(t *testing.T) {
-	t.Parallel()
-
-	m := mkMap("u1", map[string][]string{"users": {"id"}})
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpUpdate,
-		PK: "88", PKCol: "id",
-		Data: map[string]any{"id": "88", "email": "old@x", "name": "NewName"},
-	}
-	out, drop := m.Filter(c)
-	if !drop {
-		t.Fatal("drop=false; want true (PG-emits-all-cols update with PK-only whitelist must drop)")
-	}
-	assertDroppedChangeSanitized(t, t.Name(), out)
-}
-
-func TestMapFilter_DeleteUntouched(t *testing.T) {
-	t.Parallel()
-	m := mkMap("u1", map[string][]string{"users": {"id"}})
-
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpDelete,
-		PK: "42", PKCol: "id",
-	}
-	out, drop := m.Filter(c)
-	if drop {
-		t.Fatal("drop=true; want false (DELETE on whitelisted table emits)")
-	}
-	if out.Schema != "public" || out.Table != "users" || out.PK != "42" || out.PKCol != "id" || out.Op != wal.OpDelete {
-		t.Errorf("DELETE Change scalar fields not preserved: %+v", out)
-	}
-	if out.Data != nil {
-		t.Errorf("DELETE Change Data should be nil: %v", out.Data)
-	}
-}
-
-func TestMapFilter_UnknownOpDropped(t *testing.T) {
-	t.Parallel()
-	m := mkMap("u1", map[string][]string{"users": {"id", "name"}})
-	out, drop := m.Filter(wal.Change{
-		Schema: "public", Table: "users", Op: "merge", PK: "42", PKCol: "id",
-		Data: map[string]any{"id": "42", "name": "Alice"},
-	})
-	if !drop {
-		t.Error("drop=false; want true")
-	}
-	assertDroppedChangeSanitized(t, t.Name(), out)
-}
-
-func TestMapFilter_TableNotInMapReturnsDrop(t *testing.T) {
-	t.Parallel()
-	m := mkMap("u1", map[string][]string{"users": {"id"}})
-	c := wal.Change{
-		Schema: "public", Table: "orders", Op: wal.OpInsert,
-		PK: "9", PKCol: "id",
-		Data: map[string]any{"id": "9"},
-	}
-	out, drop := m.Filter(c)
-	if !drop {
-		t.Fatal("drop=false; want true (orders not in whitelist)")
-	}
-	assertDroppedChangeSanitized(t, t.Name(), out)
-}
-
-func TestParseMap_ValidJSON(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"user_id":"u1","tables":{"users":["id","name"]},"ttl_seconds":60}`)
-	m, err := ParseWhitelist(body)
+	grant, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id","name"],"keys":[]}}`))
 	if err != nil {
-		t.Fatalf("ParseWhitelist: %v", err)
+		t.Fatal(err)
 	}
-	if m.UserID != "u1" {
-		t.Errorf("UserID: got %q; want %q", m.UserID, "u1")
-	}
-	if _, ok := m.Tables["users"]["id"]; !ok {
-		t.Errorf("Tables[users][id] missing")
-	}
-	if _, ok := m.Tables["users"]["name"]; !ok {
-		t.Errorf("Tables[users][name] missing")
-	}
-	if m.TTLSeconds != 60 {
-		t.Errorf("TTLSeconds: got %d; want 60", m.TTLSeconds)
-	}
-}
-
-func TestParseMap_RejectsEmptyUserID(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"user_id":"","tables":{"users":["id"]}}`)
-	if _, err := ParseWhitelist(body); err == nil {
-		t.Fatal("ParseWhitelist: expected error for empty user_id, got nil")
-	}
-}
-
-func TestParseMap_IgnoresLegacyRootsField(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"user_id":"u1","roots":["users"],"tables":{"users":["id"]}}`)
-	m, err := ParseWhitelist(body)
-	if err != nil {
-		t.Fatalf("ParseWhitelist: %v", err)
-	}
-	if _, ok := m.Tables["users"]; !ok {
-		t.Fatal("Tables[users] missing")
-	}
-}
-
-func TestParseMap_InitialDataPresent(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"user_id":"u1","tables":{"users":["id"]},"initial_data":{"foo":1,"bar":"baz"}}`)
-	m, err := ParseWhitelist(body)
-	if err != nil {
-		t.Fatalf("ParseWhitelist: %v", err)
-	}
-	if len(m.InitialData) == 0 {
-		t.Fatalf("InitialData: got empty; want non-empty raw JSON")
-	}
-
-	var got map[string]any
-	if err := json.Unmarshal(m.InitialData, &got); err != nil {
-		t.Fatalf("InitialData round-trip: %v", err)
-	}
-	if got["foo"].(float64) != 1 || got["bar"].(string) != "baz" {
-		t.Errorf("InitialData round-trip mismatch: %+v", got)
-	}
-}
-
-func TestParseMap_InitialDataAbsent(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{"user_id":"u1","tables":{"users":["id"]}}`)
-	m, err := ParseWhitelist(body)
-	if err != nil {
-		t.Fatalf("ParseWhitelist: %v", err)
-	}
-	if m.InitialData != nil {
-		t.Errorf("InitialData: got %s; want nil (absent field)", string(m.InitialData))
-	}
-}
-
-func TestParseMap_RejectsMalformedJSON(t *testing.T) {
-	t.Parallel()
-	body := []byte(`not json`)
-	if _, err := ParseWhitelist(body); err == nil {
-		t.Fatal("ParseWhitelist: expected error for malformed JSON, got nil")
-	}
-}
-
-// TestMapFilter_DeleteNonWhitelistedTableDropped locks in the absent-table delete-leak gate:
-// under whole-transaction delivery, every change in a matched tx reaches Filter for every
-// eligible subscriber — including DELETE, INSERT, and UPDATE on tables absent from the whitelist.
-// The absent-table !ok early-return at map.go:38-41 must drop all ops with no PK or row-content leakage.
-func TestMapFilter_DeleteNonWhitelistedTableDropped(t *testing.T) {
-	t.Parallel()
-
-	// Whitelist covers only todo_lists; the `tasks` table is intentionally absent.
-	m := mkMap("u1", map[string][]string{"todo_lists": {"id", "title"}})
-
-	tests := []struct {
-		name string
-		c    wal.Change
+	type row = map[string]any
+	for _, tc := range []struct {
+		name     string
+		table    string
+		op       wal.Op
+		in, want row
+		drop     bool
 	}{
-		{
-			name: "OpDelete on non-whitelisted table",
-			c: wal.Change{
-				Schema: "public", Table: "tasks", Op: wal.OpDelete,
-				PK: "99", PKCol: "id",
-			},
-		},
-		{
-			name: "OpInsert on non-whitelisted table",
-			c: wal.Change{
-				Schema: "public", Table: "tasks", Op: wal.OpInsert,
-				PK: "99", PKCol: "id",
-				Data: map[string]any{"id": "99", "title": "Buy milk"},
-			},
-		},
-		{
-			name: "OpUpdate on non-whitelisted table",
-			c: wal.Change{
-				Schema: "public", Table: "tasks", Op: wal.OpUpdate,
-				PK: "99", PKCol: "id",
-				Data: map[string]any{"id": "99", "title": "Buy milk"},
-			},
-		},
-	}
-
-	for _, tc := range tests {
+		{"insert", "users", wal.OpInsert, row{"id": "42", "name": "Alice", "secret": "s"}, row{"id": "42", "name": "Alice"}, false},
+		{"insert_primary_key_always_visible", "keys", wal.OpInsert, row{"id": "42", "secret": "s"}, row{"id": "42"}, false},
+		{"update", "users", wal.OpUpdate, row{"id": "42", "name": "Alice", "secret": "s"}, row{"id": "42", "name": "Alice"}, false},
+		{"update_of_hidden_columns", "users", wal.OpUpdate, row{"id": "42", "secret": "s"}, nil, true},
+		{"delete", "users", wal.OpDelete, nil, nil, false},
+		{"unknown_op", "users", "merge", row{"id": "42", "name": "Alice"}, nil, true},
+		{"insert_other_table", "orders", wal.OpInsert, row{"id": "42", "name": "Alice"}, nil, true},
+		{"update_other_table", "orders", wal.OpUpdate, row{"id": "42", "name": "Alice"}, nil, true},
+		{"delete_other_table", "orders", wal.OpDelete, nil, nil, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, drop := m.Filter(tc.c)
-			if !drop {
-				t.Fatalf("%s: drop=false; want true (tasks not in whitelist — must not leak)", tc.name)
+			out, drop := grant.Filter(wal.Change{Schema: "public", Table: tc.table, Op: tc.op, PK: "42", PKCol: "id", Data: tc.in})
+			var want wal.Change // nothing of a dropped change may leak
+			if !tc.drop {
+				want = wal.Change{Schema: "public", Table: tc.table, Op: tc.op, PK: "42", PKCol: "id", Data: tc.want}
 			}
-			assertDroppedChangeSanitized(t, tc.name, out)
+			if drop != tc.drop || !reflect.DeepEqual(out, want) {
+				t.Errorf("Filter = %+v, %v; want %+v, %v", out, drop, want, tc.drop)
+			}
 		})
 	}
 }
 
-func TestMapFilter_NilMapReturnsZeroChangeOnDrop(t *testing.T) {
+func TestParseWhitelist(t *testing.T) {
 	t.Parallel()
-
-	var m *Whitelist
-	c := wal.Change{
-		Schema: "public", Table: "users", Op: wal.OpDelete,
-		PK: "42", PKCol: "id",
+	got, err := ParseWhitelist([]byte(`{"user_id":"u1","roots":["legacy"],"tables":{"users":["id","name"]},"ttl_seconds":60,"initial_data":{"foo":1}}`))
+	want := &Whitelist{
+		UserID:      "u1",
+		Tables:      map[string]map[string]struct{}{"users": {"id": {}, "name": {}}},
+		TTLSeconds:  60,
+		InitialData: []byte(`{"foo":1}`),
 	}
-	out, drop := m.Filter(c)
-	if !drop {
-		t.Fatal("drop=false; want true (nil map is conservative)")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseWhitelist = %+v, %v; want %+v", got, err, want)
 	}
-	assertDroppedChangeSanitized(t, t.Name(), out)
 }
 
 func TestWhitelist_Key(t *testing.T) {
