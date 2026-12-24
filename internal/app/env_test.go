@@ -29,7 +29,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 	if cfg.Addr != ":8080" || cfg.WAL.PublicationName != "walera_pub" ||
-		cfg.SSE.DefaultTTL != time.Minute || cfg.Limits.GlobalConcurrent != 50000 ||
+		cfg.SSE.DefaultTTL != time.Minute || cfg.Limits.GlobalConcurrent != 50000 || cfg.connectionsSet ||
 		cfg.Limits.PerUserConcurrentMax != 100 ||
 		cfg.LogLevel != zerolog.InfoLevel || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 {
 		t.Fatalf("defaults wrong: %+v", cfg)
@@ -60,7 +60,7 @@ func TestLoadConfig_AllVars(t *testing.T) {
 		cfg.Auth.Secret != "0123456789abcdef0123456789abcdef" ||
 		cfg.Auth.ForwardedCookies[0] != "session" ||
 		cfg.Auth.ForwardedHeaders[0] != "X-Api-Key" || !cfg.Auth.AllowPlaintext ||
-		cfg.Limits.GlobalConcurrent != 200 || cfg.Limits.PerUserConcurrentMax != 7 || cfg.LogLevel != zerolog.DebugLevel {
+		cfg.Limits.GlobalConcurrent != 200 || !cfg.connectionsSet || cfg.Limits.PerUserConcurrentMax != 7 || cfg.LogLevel != zerolog.DebugLevel {
 		t.Errorf("parsed wrong: %+v", cfg)
 	}
 	// InitializeApp passes this on as it is, so a field left out or wrong shows here.
