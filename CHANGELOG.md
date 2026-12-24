@@ -14,10 +14,11 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 ### Fixed
 
 - A client that stops reading, a laptop gone to sleep for example, is dropped with
-  `slow_consumer` once about 128 KiB wait for it in the kernel. It used to be up to 4 MB, and
-  a few hundred such clients could exhaust the memory. Linux only; elsewhere the kernel still
-  buffers as before.
-- The write limit is 64 KiB in 5 s instead of 256 KiB, on every system.
+  `slow_consumer` when a write to it stays blocked for 5 s. Writes now block once about
+  128 KiB wait in the kernel; it used to be up to 4 MB, and a few hundred such clients could
+  exhaust the memory. Linux only.
+- Slower clients are kept: the write limit is 64 KiB in 5 s instead of 256 KiB, so about
+  13 KB/s is enough instead of 52. On every system.
 
 ## [0.3.0] - 2026-12-24
 

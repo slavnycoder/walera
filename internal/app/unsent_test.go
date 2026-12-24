@@ -12,16 +12,14 @@ import (
 	"github.com/walera/walera/internal/sse"
 )
 
-// The kernel would take megabytes for a client that has gone to sleep, and
+// The kernel would take megabytes for a client that has stopped reading, and
 // hide from the write deadline that nobody reads.
 func TestHTTPServer_StalledClientHoldsLittleMemory(t *testing.T) {
 	const read = 20 << 20 // enough for the kernel to trust the client
 	wrote := make(chan int, 1)
 	cfg := AppConfig{SSE: sse.Defaults()}
 	srv := newHTTPServer(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		rc := http.NewResponseController(w)
-		w.Header().Set("Transfer-Encoding", "identity")
-		frame, n := make([]byte, 1<<10), 0
+		rc, frame, n := http.NewResponseController(w), make([]byte, 32<<10), 0
 		for {
 			timeout := 500 * time.Millisecond
 			if n < read { // the client still reads, though perhaps on a busy machine
@@ -29,9 +27,6 @@ func TestHTTPServer_StalledClientHoldsLittleMemory(t *testing.T) {
 			}
 			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 			if _, err := w.Write(frame); err != nil {
-				break
-			}
-			if rc.Flush() != nil {
 				break
 			}
 			n += len(frame)

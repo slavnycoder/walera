@@ -13,7 +13,8 @@ const maxUnsent = 128 << 10
 
 // limitUnsent makes writes to a client that has stopped reading block, so that
 // the write deadline ends its stream. Without it the kernel buffers up to 4 MB.
-// Unlike a small send buffer it does not slow a distant client down.
+// Unlike a small send buffer it does not slow a distant client down. Best
+// effort: if the option cannot be set, the kernel buffers as before.
 func limitUnsent(c net.Conn) {
 	tc, ok := c.(*net.TCPConn)
 	if !ok {

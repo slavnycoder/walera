@@ -130,7 +130,9 @@ clock as well: such a stream ends at the first refresh after the host is back.
 A client gets a bounded queue (64 frames for a row stream, 512 for a table
 stream) and a 5 s deadline for every 64 KiB written, so a large snapshot can
 reach a slow but live client. A full queue or a missed deadline ends that
-stream with `slow_consumer`. On HTTP/2 a stream's deadline cannot free a
+stream with `slow_consumer`. On Linux the kernel keeps at most about 128 KiB
+unsent for a connection, so writes to a client that has stopped reading soon
+block and meet the deadline. On HTTP/2 a stream's deadline cannot free a
 connection whose client stopped reading, so the server also closes any
 connection that accepts no bytes for 5 s. Neither the router nor the WAL
 reader ever waits for a client.
