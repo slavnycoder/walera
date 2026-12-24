@@ -219,6 +219,29 @@ func TestSession_ExpiresAt(t *testing.T) {
 	}
 }
 
+// After a suspend the wall clock is past the end while the timer still waits.
+// The clocks of a synctest bubble cannot part, so the end moves instead.
+func TestSession_ExpiresAtAfterSuspend(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var s *Session
+		calls := 0
+		s = newTestSession(t, 1, nil, func(*http.Request) (*http.Response, error) {
+			calls++
+			s.cfg.InitialMap.ExpiresAt = time.Now().Unix() // on the loop's goroutine
+			return answer(200, sessionBody), nil
+		})
+		s.cfg.InitialMap.ExpiresAt = time.Now().Add(time.Hour).Unix()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go s.RefreshLoop(ctx)
+		<-s.deps.Sub.Done()
+		if got := s.deps.Sub.Reason(); got != "auth_revoked" || calls != 1 {
+			t.Errorf("Reason = %q after %d re-checks; want auth_revoked after 1", got, calls)
+		}
+	})
+}
+
 // Milliseconds, a timestamp or an overflow must not switch the re-checks off.
 func TestSession_TTLCap(t *testing.T) {
 	t.Parallel()

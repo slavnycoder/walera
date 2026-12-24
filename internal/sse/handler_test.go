@@ -378,6 +378,18 @@ func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	readUntilContains(t, resp.Body, string(errorFrame("auth_revoked")))
 }
 
+func TestHandshake_ExpiresAtEndsStream(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"user_id":"u1","tables":{"users":["id"]},"expires_at":1}`))
+	})
+	srv := newTestServer(t, kit.h)
+
+	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+	readUntilContains(t, resp.Body, string(errorFrame("auth_revoked")))
+}
+
 func TestHandshake_RequestID(t *testing.T) {
 	t.Parallel()
 	for _, given := range []string{"abc.123-DEF_xyz", strings.Repeat("A", 128), ""} {

@@ -100,6 +100,11 @@ func (s *Session) RefreshLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			// Timers stop while the host is suspended and ignore clock steps.
+			if at := s.cfg.InitialMap.ExpiresAt; at != 0 && time.Now().Unix() >= at {
+				s.deps.Sub.Drop("auth_revoked")
+				return
+			}
 			s.tryRefresh(ctx)
 		}
 	}
