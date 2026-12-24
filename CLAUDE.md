@@ -68,6 +68,16 @@ golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # 
 (cd clients/js && npm ci && npm run build && npm run typecheck && npm test)
 ```
 
+## Release
+
+A merge into `master` with a new version releases it, after an approval on GitHub
+(`.github/workflows/release.yml`). Never push the tags by hand.
+
+- Server: a dated section `## [x.y.z] - YYYY-MM-DD` in `CHANGELOG.md`.
+- Packages: the same new version in both `package.json` under `clients/js`, in the
+  lock file and in their `CHANGELOG.md`. A new minor version also changes the range of
+  `@walera/client` in `tanstack-db`.
+
 ## Conventions
 
 - Configuration lives in `internal/app/env.go` (`envVars`, `LoadConfig`) and

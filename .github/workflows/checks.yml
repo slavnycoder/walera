@@ -2,11 +2,10 @@ name: Checks
 
 on:
   pull_request:
-  push:
-    branches: [master]
+  workflow_call: # release.yml, for master
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -117,6 +116,10 @@ jobs:
           cache-dependency-path: clients/js/package-lock.json
 
       - run: npm ci
+
+      # With an old range npm installs the published client here, and all tests pass.
+      - name: The adapter uses the client of this repository
+        run: test ! -e tanstack-db/node_modules/@walera/client
 
       # First: the adapter's types and tests need the built client.
       - run: npm run build
