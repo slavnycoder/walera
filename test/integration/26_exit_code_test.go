@@ -60,3 +60,43 @@ func Test26ExitCode(t *testing.T) {
 		t.Errorf("SIGTERM: %v, want exit code 0", err)
 	}
 }
+
+// A supervisor that stops Walera while PostgreSQL does not answer must not see a failure.
+func Test26SignalDuringStartupChecks(t *testing.T) {
+	t.Parallel()
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close() //nolint:errcheck
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var stderr syncBuffer
+	cmd := exec.CommandContext(ctx, binaryPath()) //nolint:gosec // G204: fixed test binary path
+	cmd.Env = []string{
+		"WALERA_DATABASE_URL=postgres://u@" + silent.Addr().String() + "/db?sslmode=disable",
+		"WALERA_AUTH_URL=https://auth.example",
+	}
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stderr.waitFor(t, "starting walera", 10*time.Second)
+	if err := silent.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := silent.Accept()
+	if err != nil {
+		t.Fatalf("Walera did not connect: %v; stderr:\n%s", err, stderr.String())
+	}
+	defer conn.Close() //nolint:errcheck
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err = cmd.Wait()
+	if out := stderr.String(); err != nil || strings.Contains(out, `"level":"fatal"`) {
+		t.Errorf("SIGTERM: %v, want exit code 0 and no fatal error; stderr:\n%s", err, out)
+	}
+}
