@@ -60,7 +60,7 @@ func (s *Session) Recheck(fresh *Whitelist) bool {
 	case fresh.UserID != grant.UserID || fresh.Tables[sub.Table] == nil:
 		sub.Drop("auth_revoked")
 		return false
-	case !grant.SameTables(fresh):
+	case grant.Key() != fresh.Key():
 		sub.Drop("grants_changed")
 		return false
 	}

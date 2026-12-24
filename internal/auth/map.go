@@ -3,7 +3,6 @@ package auth
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"time"
 
 	"github.com/walera/walera/internal/wal"
@@ -28,21 +27,17 @@ type Whitelist struct {
 	InitialData json.RawMessage
 }
 
-// SameTables reports whether both grants expose the same tables and columns.
-func (m *Whitelist) SameTables(o *Whitelist) bool {
-	return maps.EqualFunc(m.Tables, o.Tables, maps.Equal)
-}
-
 // Key is equal for two grants only if they expose the same tables and columns,
-// so that their streams can share frames. It is the full list, not a hash: a
-// collision would show one user the columns of another.
+// so that their streams can share frames and a re-check can tell a changed
+// grant. It is the full list, not a hash: a collision would show one user the
+// columns of another.
 func (m *Whitelist) Key() string {
 	key, _ := json.Marshal(m.Tables) // sorts the keys at every level; strings cannot fail
 	return string(key)
 }
 
-// Filter may read nothing of the grant that Key and SameTables leave out, or
-// users with different rights would share frames.
+// Filter may read nothing of the grant that Key leaves out, or users with
+// different rights would share frames.
 func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {
 	cols, ok := m.Tables[c.Table]
 	if !ok {
