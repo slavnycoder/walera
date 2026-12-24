@@ -1,4 +1,4 @@
-.PHONY: build test test-integration test-all lint clean docker
+.PHONY: build test test-integration test-all lint clean docker bench
 
 BINARY := cdc-sse
 CMD     := ./cmd/cdc-sse
@@ -28,6 +28,10 @@ test-integration: testbin/cdc-sse
 # `test-all` runs the unit suite first (fast feedback) then integration. It
 # has no recipe — Make handles the prerequisite chain.
 test-all: test test-integration
+
+# In-memory benchmarks of the hot path; CI compares their allocations with the base branch.
+bench:
+	go test -run '^$$' -bench . -benchtime 50ms -count 6 ./internal/...
 
 lint:
 	@command -v golangci-lint >/dev/null 2>&1 || { \
