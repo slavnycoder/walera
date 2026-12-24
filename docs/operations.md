@@ -30,6 +30,10 @@ Keep the proxy's read timeout above 30 s: a stream can wait 10 s for
 [its turn to open](#fixed-limits) and then take two auth backend calls of up to
 10 s each.
 
+Between a proxy on the same network and Walera prefer HTTP/1.1 (nginx:
+`proxy_http_version 1.1`, the default only since 1.29.7): h2c costs about twice the
+CPU time for the same frames. Browsers still get HTTP/2 from the proxy.
+
 Let the public proxy pass only `/sse/`: `/metrics`, `/healthz` and `/readyz` answer
 without credentials on the same port.
 
@@ -272,18 +276,16 @@ client is still receiving its snapshot. One user can hold up to
 
 An open stream takes about 60 KB, more with a large grant that no other stream shares.
 Beyond its memory limit the kernel kills Walera and ends every stream, so Walera reads the
-limit of its container or systemd unit at startup:
+limit of its container or (cgroup v2 only) systemd unit at startup:
 
 - The Go runtime collects garbage harder from 90 % of it. `GOMEMLIMIT` overrides this.
 - `WALERA_MAX_CONNECTIONS`, unless you set it, is at most 90 % of the limit divided by 64 KB:
   3,686 streams with 256 MB. Further clients get `503`. A number of your own that does not
   fit only logs a warning.
 
-Snapshots come on top, see above. A transaction is held in memory until it commits, even if
-nobody watches its tables: split an `UPDATE` of more than 100,000 rows if you have 256 MB.
-
-Between a proxy on the same network and Walera prefer HTTP/1.1, the default of nginx: h2c
-costs about twice the CPU time for the same frames. Browsers still get HTTP/2 from the proxy.
+Snapshots come on top, see above. So does a transaction, held in memory until it commits even
+if nobody watches its tables: about 1 KB per changed row, more for wide rows. If you have bulk
+updates, set `WALERA_MAX_CONNECTIONS` lower, give Walera more memory or split the update.
 
 ## Logs
 
@@ -293,6 +295,7 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
+| `WALERA_MAX_CONNECTIONS does not fit the memory limit: Walera may run out of memory` | warn | You set more `connections` than `fit`, the number Walera would choose for `memory_bytes`, the [limit](#memory). Set fewer or give Walera more memory. |
 | `connecting to PostgreSQL for the startup checks` | info | If nothing follows, PostgreSQL does not answer. Walera gives up after 30 s per address. |
 | `the connection to PostgreSQL does not verify the server; set sslmode=verify-full (docs/postgres.md#tls)` | warn | Somebody in the network could read or change what PostgreSQL sends. Harmless on a private network (see [docs/postgres.md](postgres.md#tls)). |
 | `creating the publication; waiting for locks on its tables` | info | If `publication created` does not follow, another transaction holds a lock on one of the tables. Walera gives up 30 s after the checks began. |

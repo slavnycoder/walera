@@ -195,7 +195,7 @@ var scenarios = []scenario{
 		return p
 	}},
 	{"own-row", "tx/s", 500, 50_000, func(rate float64) plan {
-		const n = 3000 // 256 MB hold about 4900 streams; idle looks for that limit
+		const n = 3000 // with 256 MB Walera allows 3686 streams; idle looks for that limit
 		rows := make([]*group, n+1)
 		streams := many(n, func(i int, s *stream) {
 			rows[i+1] = &group{}
