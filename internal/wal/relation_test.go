@@ -202,7 +202,7 @@ func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
 	)); err != nil {
 		t.Fatal(err)
 	}
-	// REPLICA IDENTITY FULL flags every column as key; title is gone.
+	// The key is now composite; title is gone.
 	if err := cache.Update(makeRelMsg(600, "public", "items",
 		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID}, testColumn{flags: 1, name: "secret", dataType: pgtype.TextOID},
 	)); err == nil {

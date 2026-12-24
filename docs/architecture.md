@@ -52,9 +52,10 @@ transaction can fall between the two:
 
 1. Refuse if there is no replication slot: a snapshot would look live and never
    change. Take a connection slot and check that the client sent credentials.
-   Take, or wait for, one of their [opening slots](operations.md#fixed-limits),
-   kept until the backend has answered for the last time (step 4): answers can be
-   large, and the user is unknown until the first one.
+   Take, or wait for, one of the [opening slots](operations.md#fixed-limits) of these
+   credentials and one of the 200 for all clients together. Both are kept until the
+   backend has answered for the last time (step 4): answers can be large, and the user
+   is unknown until the first one.
 2. Register with the router, starting at the client's `since_lsn` or at the last
    WAL position processed by now, not on arrival: a change that passed during the
    wait will be in the snapshot and must not cost a second one. Refuse if the
@@ -103,7 +104,9 @@ subscriber and transaction the router:
   row of its table) survived filtering;
 - for row subscribers, closes the stream with `multi_root` when the
   transaction changed two different rows of the subscribed table, because the
-  other row's children would otherwise reach this subscriber.
+  other row's children would otherwise reach this subscriber;
+- closes the stream with `replication_gap` when it would send a change that could
+  not be decoded: which columns changed is then unknown.
 
 Subscribers share a frame only if their whitelists list exactly the same tables
 and columns, so one subscriber's grant never shapes the frame of another with a
@@ -165,8 +168,10 @@ forces exit if anything hangs, and so does a second signal.
   are refused at startup: every streamed table is listed on purpose.
 - **Strict configuration.** Unknown `WALERA_*` variables and unknown keys in the
   configuration file stop startup.
-- **Bounded resources.** Connection limits, limits per user and per
-  credentials being checked, queue sizes, frame and response size caps keep one client from exhausting the process.
+- **Bounded resources.** Limits of connections, of streams per user and of streams being
+  opened (with the same credentials and in all), queue sizes, and caps on frames and on
+  answers of the auth backend keep one client from exhausting the process. Requests with
+  a body are refused, and every write to a client has a deadline.
 
 ## Packages
 

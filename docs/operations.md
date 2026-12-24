@@ -30,6 +30,9 @@ Keep the proxy's read timeout above 30 s: a stream can wait 10 s for
 [its turn to open](#fixed-limits) and then take two auth backend calls of up to
 10 s each.
 
+Let the public proxy pass only `/sse/`: `/metrics`, `/healthz` and `/readyz` answer
+without credentials on the same port.
+
 Browsers send all streams of a page, and often of several tabs, over one HTTP/2
 connection. If a user may have more than about 100 streams, raise the proxy's limit
 of streams per connection too (nginx: `http2_max_concurrent_streams`, 128 by
@@ -210,7 +213,7 @@ groups:
       - alert: WaleraReplicationGap
         expr: increase(walera_subscriber_disconnects_total{reason="replication_gap"}[15m]) > 0
         annotations:
-          summary: Replication was interrupted; all streams were closed for a fresh snapshot.
+          summary: Replication was interrupted and all streams were closed, or a value could not be decoded (log `change skipped`) and only the streams that would have got it.
 ```
 
 ## Shutdown
@@ -281,7 +284,7 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 | `creating replication slot; waiting for open transactions to finish` | info | Nothing is streamed until `replication started`. If that takes long, look for a long write transaction in `pg_stat_activity`. |
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
-| `relation skipped: PK constraint not met` | warn | A published table has no usable primary key or not `REPLICA IDENTITY DEFAULT` (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. |
+| `relation skipped: PK constraint not met` | warn | A published table has no usable primary key or not `REPLICA IDENTITY DEFAULT` (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. If it is a partition whose rows still arrive under the parent's name, set it back to `DEFAULT`, or [its deletes get lost](postgres.md#partitioned-tables). |
 | `relation skipped: its name is the alias of another table` | error | While Walera ran, a table was added to the publication, or renamed, and its name is the [alias](../README.md#table-aliases) of another one. Its changes are skipped, and the next start will fail: give it an alias too or, if it is the aliased table itself, renamed to its own alias, remove that alias. Then restart. For a partition [it can be harmless](postgres.md#partitioned-tables). |
 | `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of one of the two messages above. If only a value was unreadable, the streams that would have got the change are closed with `replication_gap`. |
 | `subscriber dropped: slow_consumer` | warn | A client's queue filled up. |
@@ -291,7 +294,7 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 | `auth backend granted tables by names that aliases hide; it must use the aliases` | warn | The names in `tables` grant nothing; `channel` and `auth_request_id` tell which handshake it was. Expected while you [add an alias](auth.md#adding-an-alias). |
 | `auth permission refresh failed` | warn | A refresh attempt failed; `result` says how. |
 | `auth: unexpected backend status` | warn | The auth backend answered something other than 200/401/403/404. With `503` check that both sides have the same [secret](auth.md#the-secret). |
-| `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out. |
+| `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out, or its answer was not valid HTTP, for example after a wrong `Content-Length`. |
 | `auth: response body read failed` | warn | The connection broke or the timeout passed in the middle of the answer, for example a large snapshot. |
 | `auth: response too large` | warn | A response body was over 10 MiB. |
 | `auth: response parse failed` | warn | A `200` body was not valid JSON, had no `user_id`, had `null` for the columns of a table or had [an unusable `expires_at`](auth.md#response). |

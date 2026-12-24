@@ -65,6 +65,9 @@ the token, put that into `user_id`: `"7:acme"`. For Walera it is an opaque strin
 appears in the logs, so keep secrets out of it, and `WALERA_MAX_STREAMS_PER_USER` counts
 the streams of each different value.
 
+One question can arrive twice with the same `X-Request-ID`, when a kept-alive connection
+closes just as Walera sends it. Answering it twice must be harmless.
+
 Keep the address out of any middleware that demands a login: a refresh has none.
 
 A client that sends neither a bearer token nor a forwarded cookie or header
@@ -99,9 +102,10 @@ gets `401` from Walera without a backend call.
 | `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |
 
 A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts
-as unavailable. So does an `expires_at` that is a fraction, a text, or more than a year
-from now in either direction, such as milliseconds or a duration (`3600`) by mistake; on
-a refresh as well, although its value is not used there.
+as unavailable. So does `null` for the columns of a table (send `[]` for the primary key
+alone, or leave the table out), and an `expires_at` that is a fraction, a text, or more
+than a year from now in either direction, such as milliseconds or a duration (`3600`) by
+mistake; on a refresh as well, although its value is not used there.
 
 ## Table aliases
 

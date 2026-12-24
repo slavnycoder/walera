@@ -61,6 +61,11 @@ Each streamed table needs:
   Walera skips such tables, also when the setting changes while it runs, and logs
   `relation skipped: PK constraint not met`.
 
+Generated columns are not sent by default. On PostgreSQL 18 and newer the publication can
+include the stored ones, never the virtual ones:
+`ALTER PUBLICATION walera_pub SET (publish_generated_columns = stored)`. Compute all
+others in the client, or leave them out of the snapshot: no change would update them.
+
 Only tables in the `public` schema can be subscribed to.
 
 To shrink a bloated table on PostgreSQL 19, `REPACK (CONCURRENTLY)` neither
@@ -98,6 +103,13 @@ names the parent, `public.events`:
 CREATE PUBLICATION walera_pub FOR TABLE public.events
   WITH (publish = 'insert, update, delete', publish_via_partition_root = true);
 ```
+
+Every partition then needs `REPLICA IDENTITY DEFAULT` as well: setting it on the parent
+does not change the partitions. With `USING INDEX` on a partition its deletes arrive
+without the primary key: row streams miss them, and table streams get an empty `pk`.
+Walera logs `relation skipped: PK constraint not met` with the name of the partition,
+although its inserts and updates still arrive under the parent's name. Set the partition
+back to `DEFAULT`.
 
 If a partition has the parent's alias as its own name, for example the old table `orders`
 attached to `orders_all` with `"public.orders_all" = "orders"`, Walera logs

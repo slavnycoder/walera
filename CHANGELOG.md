@@ -11,6 +11,85 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
 
 ## [Unreleased]
 
+### Security
+
+All of this concerns 0.2.0. The first two entries are leaks to users: update if their
+conditions can apply to you.
+
+- A row stream could receive child rows of another row. This took a transaction that
+  changed two rows of the subscribed table, the other one with a value in any column
+  that Walera could not read, such as a timestamp BC or after the year 9999. Walera then
+  missed the second row and did not close the stream with `multi_root`. Only tables and
+  columns granted to the user were sent. The stream is closed now.
+- A column the user was not granted could be sent. This affected published tables with
+  `REPLICA IDENTITY USING INDEX` on a single column of type `smallint`, `integer`,
+  `bigint`, `uuid` or `text`: Walera took that column for the primary key and sent its
+  value to everyone who was granted the table. Such tables are skipped now.
+- Parts of an answer of the auth backend, which can be row data, could get into the log.
+  This took a backend whose answers were longer than their `Content-Length` or not valid
+  HTTP. The log now names only the problem.
+- Clients, also without credentials, could keep connections busy without limit. Requests
+  with a body are refused now, and a client has 5 s to take any response that is not a
+  stream.
+- One client could have any number of streams being opened at once, up to
+  `WALERA_MAX_CONNECTIONS`, each with an answer of the auth backend in memory, because
+  they were limited only per credentials. Now all clients together have a limit too.
+
+### Fixed
+
+- Timestamps BC or after the year 9999 are sent as text; the whole change was left out
+  before.
+- A change with a value that cannot be decoded closes the streams that would have got it
+  with `replication_gap`; they missed it unnoticed before.
+- A large transaction no longer takes extra processor time for every open stream.
+- A stream no longer gets `503` because the auth backend has just closed an idle
+  connection: Walera asks again.
+- Forwarded cookies reach the auth backend exactly as they came. Quotes around a value
+  were removed, and cookies with a quote or a backslash inside were dropped.
+- `WALERA_CORS_ORIGINS` entries with a default port, such as `https://app.example:443`,
+  match now.
+- Cross-origin requests may carry `Last-Event-ID`, which some clients send when they
+  reconnect. Browsers blocked them before.
+- A `lock_timeout` set for the database or the role no longer keeps Walera from creating
+  its replication slot.
+- The startup check looks at the role that logs in, not at one set with
+  `ALTER ROLE … SET role`.
+- `--healthcheck` ignores `HTTP_PROXY`.
+- `walera_subscribers_active` and `walera_events_sent_total` are there from the start,
+  with the value 0.
+
+### Changed
+
+These can stop or alter an existing setup:
+
+- Tables with `REPLICA IDENTITY USING INDEX` are skipped, like those with `FULL` or
+  `NOTHING`: set them to `DEFAULT` ([docs/postgres.md](docs/postgres.md#tables)).
+- Requests with a body get `400`, also a `GET`. Over HTTP/1.1 `Transfer-Encoding: chunked`
+  counts as a body even if it is empty; over HTTP/2 only a body with a stated length is
+  refused. `OPTIONS *` gets `400` too.
+- `HEAD` on a stream address gets `405`. It opened a stream that sent nothing.
+- An answer of the auth backend with `null` for the columns of a table is refused like
+  any unusable one. It granted the primary key alone; send `[]` for that.
+- A `WALERA_DATABASE_URL` with a parameter that cannot be read, for example because of a
+  `;`, stops startup. The parameter was ignored before, even if it was `sslmode`.
+- `WALERA_CORS_ORIGINS` entries that can never match, with a `*` or with letters outside
+  ASCII, stop startup.
+- Connecting to PostgreSQL at startup ends after 30 s per address, even with a longer
+  `connect_timeout`, and the startup checks 30 s after that. Walera then exits and names
+  the step it waited for.
+- At most 200 streams per instance can be in the middle of opening at once; the number of
+  open streams is limited as before. The others wait up to 10 s and then get `429`, for
+  example when all clients reconnect after a restart of PostgreSQL
+  ([docs/operations.md](docs/operations.md#health-and-readiness)).
+
+Nothing to do for these:
+
+- Walera warns at startup when the connection to PostgreSQL does not verify the server
+  ([docs/postgres.md](docs/postgres.md#tls)), and when a publication it has just created
+  differs from `WALERA_TABLES`, as with a partitioned table.
+- Messages of Go's HTTP server are JSON lines like the rest of the log.
+- Streams and refusals are sent with `Cache-Control: no-store`.
+
 ## [0.2.0] - 2026-12-24
 
 First public version, numbered like the JavaScript packages.

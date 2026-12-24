@@ -45,7 +45,8 @@ Browsers' `EventSource` cannot send an `Authorization` header. Use a
 fetch-based client, or forward a session cookie with
 `WALERA_AUTH_FORWARD_COOKIES`.
 
-Send no request body: the answer is `400`. `HEAD` is answered with `405`.
+Send no request body: the answer is `400`, over HTTP/2 only if the request states its
+length. `HEAD` is answered with `405`.
 
 ## Frames
 
@@ -75,6 +76,8 @@ A `tx` frame:
 - `data` holds only the columns the auth backend allowed, plus the primary
   key. For `update` it is the new row; columns whose large (TOASTed) value
   did not change are left out. `delete` has no `data`.
+  [Generated columns](postgres.md#tables) are missing unless the publication
+  includes them.
 - Value types: `smallint`/`integer`/`real`/`double precision` become JSON
   numbers (but `"NaN"`, `"Infinity"` and `"-Infinity"` are strings),
   `boolean` becomes a boolean, `json`/`jsonb` are embedded as JSON,
@@ -165,6 +168,12 @@ clients reconnect at the same time; try again after a few seconds.
   - `TRUNCATE`;
   - a changed primary key: the stream of the old row gets nothing, and a
     table stream gets an `update` with the new key but no `delete` of the old;
+  - changes of a table that Walera skips, also when that begins while it runs: it has no
+    [usable primary key](postgres.md#tables), a `REPLICA IDENTITY` other than `DEFAULT`,
+    or a name that is another table's alias (logged as `relation skipped`);
+  - with `publish_via_partition_root`, a delete in a partition with `REPLICA IDENTITY
+    USING INDEX`: row streams get nothing, and table streams an empty `pk`
+    ([details](postgres.md#partitioned-tables));
   - with synchronous replication, a transaction streamed just before it
     became visible to the query that read the snapshot.
 
