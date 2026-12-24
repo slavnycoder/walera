@@ -324,10 +324,9 @@ func TestBootstrapPublication_WarnsAboutChangesLeftOut(t *testing.T) {
 
 func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
-	const warning = "low replication slot headroom"
 	var buf bytes.Buffer
 	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 5, zerolog.New(&buf))
-	if strings.Contains(buf.String(), warning) {
+	if strings.Contains(buf.String(), "low replication slot headroom") {
 		t.Errorf("2 free slots: log = %s; want no warning", buf.String())
 	}
 	buf.Reset()
@@ -355,17 +354,17 @@ func TestPrepareDatabaseUnit(t *testing.T) {
 	cfg := wal.Config{PublicationName: "pub"}
 
 	answers := []fakeRow{
-		{values: []any{"logical", 2, 3, 150004}},
+		{values: []any{"logical", 3, 3, 150004}},
 		{values: []any{"repl", true, false}},
 		{values: []any{false, false}},
-		{values: []any{1}},
+		{values: []any{2}},
 	}
 	var log bytes.Buffer
 	if err := prepareDatabase(ctx, cfg, zerolog.New(&log), &fakeBootstrapDB{rowResults: answers, published: []string{"public.tags"}}); err != nil {
 		t.Fatalf("prepareDatabase ok: %v", err)
 	}
-	if !strings.Contains(log.String(), `"level":"warn","max_replication_slots":2,"used_slots":1,"free_slots":1,"message":"WARNING: low replication slot headroom`) {
-		t.Errorf("log = %s; want a warning about 1 of 2 slots free, with these fields only", &log)
+	if !strings.Contains(log.String(), `"level":"warn","max_replication_slots":3,"used_slots":2,"free_slots":1,"message":"WARNING: low replication slot headroom`) {
+		t.Errorf("log = %s; want a warning about 1 of 3 slots free, with these fields only", &log)
 	}
 
 	cfg.Aliases = wal.Aliases{"public.shop_order": "orders"}
