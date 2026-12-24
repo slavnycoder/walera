@@ -47,14 +47,17 @@ func (c *grantCache) size() int {
 
 func TestGrant_KeyFor(t *testing.T) {
 	t.Parallel()
-	grants := []string{`{}`, `{"a":[]}`, `{"a":["x"]}`, `{"b":["x"]}`, `{"a":["x"],"b":[]}`, `{"a":["x"],"b":["x"]}`, `{"a":["x","y"],"c":["z"]}`}
+	grants := []string{
+		`{}`, `{"a":[]}`, `{"a":["x"]}`, `{"b":["x"]}`, `{"a":["x"],"b":[]}`, `{"a":["x"],"b":["x"]}`, `{"a":["x","y"],"c":["z"]}`,
+		`{"a":["-"]}`, `{"a":["{}"]}`, `{"a":["x\",\"y"]}`, // names that look like parts of a key
+	}
 	for _, tc := range []struct {
 		tables []string
 		want   int // different keys
 	}{
-		{[]string{"a"}, 4},      // not granted, no columns, x, x and y
-		{[]string{"b"}, 3},      // not granted, no columns, x
-		{[]string{"a", "b"}, 7}, // all of them
+		{[]string{"a"}, 7},       // not granted, no columns, x, x and y, the odd names
+		{[]string{"a", "a"}, 7},  // tables of two schemas
+		{[]string{"a", "b"}, 10}, // all of them
 		{[]string{"z"}, 1},
 	} {
 		keys := map[string]bool{}
