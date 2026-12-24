@@ -9,7 +9,8 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
-// maxExpiry tells Unix seconds from milliseconds, which would never end a stream.
+// maxExpiry tells Unix seconds from milliseconds, which would never end a stream,
+// and from a duration, which would end it at once.
 const maxExpiry = 366 * 24 * time.Hour
 
 type Whitelist struct {
@@ -97,8 +98,8 @@ func ParseWhitelist(body []byte) (*Whitelist, error) {
 	if w.UserID == "" {
 		return nil, errors.New("auth: ParseWhitelist: user_id empty")
 	}
-	if time.Until(time.Unix(w.ExpiresAt, 0)) > maxExpiry {
-		return nil, errors.New("auth: ParseWhitelist: expires_at is over a year away; it must be Unix time in seconds")
+	if w.ExpiresAt != 0 && time.Until(time.Unix(w.ExpiresAt, 0)).Abs() > maxExpiry {
+		return nil, errors.New("auth: ParseWhitelist: expires_at is over a year from now; it must be a point in time, in Unix seconds")
 	}
 
 	m := &Whitelist{

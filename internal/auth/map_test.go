@@ -61,22 +61,25 @@ func TestParseWhitelist(t *testing.T) {
 	}
 }
 
-// An absurd end is refused or already past, never "no end".
+// Anything but Unix seconds is refused: some would never end a stream, a
+// duration would end each one at once.
 func TestParseWhitelist_ExpiresAt(t *testing.T) {
 	t.Parallel()
-	year := time.Now().Add(365 * 24 * time.Hour).Unix()
-	got, err := ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u1","expires_at":%d}`, year))
-	if err != nil || got.ExpiresAt != year {
-		t.Errorf("a year away: %+v, %v; want %d", got, err, year)
+	year := int64(365 * 24 * 60 * 60)
+	now := time.Now().Unix()
+	for _, at := range []int64{now + year, now - year} {
+		got, err := ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u1","expires_at":%d}`, at))
+		if err != nil || got.ExpiresAt != at {
+			t.Errorf("a year from now: %+v, %v; want %d", got, err, at)
+		}
 	}
 	for _, value := range []string{
-		"-1", "-62135596800", "-9223372036854775808", // the second is Go's zero time
-		fmt.Sprint(year + 2*24*60*60), "1766500000000",
+		"1", "-1", "3600", "-62135596800", "-9223372036854775808", // the fourth is Go's zero time
+		fmt.Sprint(now + year + 2*24*60*60), fmt.Sprint(now - year - 2*24*60*60), "1766500000000",
 		"9223372036854775807", "99999999999999999999", "1766500000.5", `"2026-12-24"`,
 	} {
-		got, err := ParseWhitelist([]byte(`{"user_id":"u1","expires_at":` + value + `}`))
-		if err == nil && (got.ExpiresAt == 0 || time.Until(time.Unix(got.ExpiresAt, 0)) > 0) {
-			t.Errorf("%s: ExpiresAt = %d; want an error or the past", value, got.ExpiresAt)
+		if got, err := ParseWhitelist([]byte(`{"user_id":"u1","expires_at":` + value + `}`)); err == nil {
+			t.Errorf("%s: ExpiresAt = %d; want an error", value, got.ExpiresAt)
 		}
 	}
 }

@@ -55,7 +55,7 @@ func TestSession_Recheck(t *testing.T) {
 	}{
 		{"same", `{"user_id":"user-1","tables":{"orders":["email","id"]}}`, ""},
 		{"snapshot_ignored", `{"user_id":"user-1","tables":{"orders":["id","email"]},"initial_data":{"id":1}}`, ""},
-		{"expires_at_ignored", `{"user_id":"user-1","tables":{"orders":["id","email"]},"expires_at":1}`, ""},
+		{"expires_at_ignored", fmt.Sprintf(`{"user_id":"user-1","tables":{"orders":["id","email"]},"expires_at":%d}`, time.Now().Unix()-60), ""},
 		{"column_added", `{"user_id":"user-1","tables":{"orders":["id","email","name"]}}`, "grants_changed"},
 		{"column_removed", `{"user_id":"user-1","tables":{"orders":["id"]}}`, "grants_changed"},
 		{"column_swapped", `{"user_id":"user-1","tables":{"orders":["id","name"]}}`, "grants_changed"},

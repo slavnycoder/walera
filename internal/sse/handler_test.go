@@ -3,6 +3,7 @@ package sse
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -382,7 +383,7 @@ func TestHandshake_ExpiresAtEndsStream(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"user_id":"u1","tables":{"users":["id"]},"expires_at":1}`))
+		_, _ = fmt.Fprintf(w, `{"user_id":"u1","tables":{"users":["id"]},"expires_at":%d}`, time.Now().Unix()-60)
 	})
 	srv := newTestServer(t, kit.h)
 
