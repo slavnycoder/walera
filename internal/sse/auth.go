@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -67,24 +68,21 @@ func (cr credentials) limitKey() string {
 }
 
 // readCredentials writes the error response on failure. It strips the
-// credentials from the request so only the returned copy stays in memory.
+// credentials from the request, which lives as long as the stream.
 func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (credentials, bool) {
 	var cr credentials
 	if t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		cr.bearer = t
 	}
 	cr.fwd = h.deps.Auth.ForwardedFromRequest(r)
-	scrub := func(name string) {
-		// net/http keeps the values of all headers in one array: a deleted one
-		// would live as long as the others.
-		clear(r.Header[name])
-		delete(r.Header, name)
-	}
-	scrub("Authorization")
-	scrub("Cookie")
+	r.Header.Del("Authorization")
+	r.Header.Del("Cookie")
 	for name := range cr.fwd.Headers {
-		scrub(name)
+		r.Header.Del(name)
 	}
+	// Over HTTP/1.1 all header values share one array, so the remaining headers
+	// would keep the deleted ones in memory. Copies of r share the map: fill it anew.
+	maps.Copy(r.Header, r.Header.Clone())
 	if cr.bearer == "" && cr.fwd.Empty() {
 		h.writeStatusOnlyError(w, r, http.StatusUnauthorized, 0)
 		return cr, false

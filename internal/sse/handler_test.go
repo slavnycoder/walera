@@ -349,12 +349,13 @@ func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	kit.h.cfg.DefaultTTL = 50 * time.Millisecond
 	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
 		n := kit.backend.hits.Load()
-		wantBearer, wantCookie := "Bearer valid", "session=s1"
-		if n > 1 {
-			wantBearer, wantCookie = "", ""
-		}
-		if bearer, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie"); bearer != wantBearer || cookie != wantCookie {
-			t.Errorf("backend call %d has Authorization %q and Cookie %q; want %q and %q", n, bearer, cookie, wantBearer, wantCookie)
+		for name, want := range map[string]string{"Authorization": "Bearer valid", "Cookie": "session=s1", "X-Api-Key": "k1"} {
+			if n > 1 {
+				want = ""
+			}
+			if got := r.Header.Get(name); got != want {
+				t.Errorf("backend call %d: %s = %q; want %q", n, name, got, want)
+			}
 		}
 		if n > 1 {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -368,6 +369,7 @@ func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	defer cancel()
 	req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(ctx)
 	req.AddCookie(&http.Cookie{Name: "session", Value: "s1"})
+	req.Header.Set("X-Api-Key", "k1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -453,10 +455,12 @@ func TestHandshake_OpenStreamKeepsNoCredentials(t *testing.T) {
 	mux := http.NewServeMux()
 	kit.h.Routes(mux)
 	names := []string{"Authorization", "Cookie", "X-Api-Key"}
-	values := make(chan weak.Pointer[byte], len(names))
+	values := make(chan weak.Pointer[byte], 2*len(names))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, name := range names {
-			values <- weak.Make(unsafe.StringData(r.Header.Get(name))) //nolint:gosec // G103: only a weak pointer can tell what is still in use
+			for _, v := range r.Header.Values(name) {
+				values <- weak.Make(unsafe.StringData(v)) //nolint:gosec // G103: only a weak pointer can tell what is still in use
+			}
 		}
 		mux.ServeHTTP(w, r)
 	}))
@@ -464,7 +468,8 @@ func TestHandshake_OpenStreamKeepsNoCredentials(t *testing.T) {
 
 	req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(t.Context())
 	for _, name := range names { // long: the runtime packs short strings together
-		req.Header.Set(name, "Bearer session="+strings.Repeat("x", 64))
+		value := "Bearer session=" + strings.Repeat("x", 64)
+		req.Header[name] = []string{value, value} // a repeated header is stored differently
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -473,11 +478,11 @@ func TestHandshake_OpenStreamKeepsNoCredentials(t *testing.T) {
 	defer resp.Body.Close()
 	readUntilContains(t, resp.Body, ":\n\n") // a heartbeat: the stream is running
 
-	for _, name := range names {
-		value := <-values
+	for i := range 2 * len(names) {
+		name, value := names[i/2], <-values
 		for deadline := time.Now().Add(2 * time.Second); value.Value() != nil; time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Errorf("%s is still in use by the open stream", name)
+				t.Errorf("%s, value %d, is still in use by the open stream", name, i%2+1)
 				break
 			}
 			runtime.GC()
