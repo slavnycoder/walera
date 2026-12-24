@@ -326,17 +326,17 @@ func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
 	const warning = "low replication slot headroom"
 	var buf bytes.Buffer
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 10, 2, zerolog.New(&buf))
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 10, zerolog.New(&buf))
 	if strings.Contains(buf.String(), warning) {
 		t.Errorf("7 free slots: log = %s; want no warning", buf.String())
 	}
 	buf.Reset()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 4, 2, zerolog.New(&buf))
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 4, zerolog.New(&buf))
 	if got := buf.String(); !strings.Contains(got, warning) || !strings.Contains(got, `"free_slots":1`) || strings.Contains(got, `"slot":`) {
 		t.Errorf("1 free slot: log = %s; want the warning with free_slots 1 and no slot field", got)
 	}
 	buf.Reset()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 4, 2, zerolog.New(&buf))
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 4, zerolog.New(&buf))
 	if got := buf.String(); !strings.Contains(got, "skipping headroom check") {
 		t.Errorf("failed query: log = %s; want the check skipped", got)
 	}
@@ -357,7 +357,7 @@ func TestBootstrapVerifyTablesUnit(t *testing.T) {
 
 func TestPrepareDatabaseUnit(t *testing.T) {
 	ctx := context.Background()
-	cfg := wal.Config{PublicationName: "pub", SlotHeadroomMin: 2}
+	cfg := wal.Config{PublicationName: "pub"}
 
 	answers := []fakeRow{
 		{values: []any{"logical", 2, 3, 150004}},

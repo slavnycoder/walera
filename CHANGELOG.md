@@ -16,6 +16,7 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
 - The log messages `HandleInsert error; change skipped`, `HandleUpdate error; …` and
   `HandleDelete error; …` are one now: `change skipped`. Its `error` names the operation and
   the table.
+- `WALERA_PUBLICATION` may be `walera`: PostgreSQL never confuses it with a slot name.
 
 ### Fixed
 

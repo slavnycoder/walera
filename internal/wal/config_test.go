@@ -155,7 +155,6 @@ func TestValidate_Rejects(t *testing.T) {
 		{"publication not an identifier", func(c *wal.Config) { c.PublicationName = "bad-name" }, "WALERA_PUBLICATION"},
 		{"publication too long", func(c *wal.Config) { c.PublicationName = strings.Repeat("a", 64) }, "PG identifier"},
 		{"publication injection", func(c *wal.Config) { c.PublicationName = "pub'); DROP" }, "WALERA_PUBLICATION"},
-		{"publication equals slot prefix", func(c *wal.Config) { c.PublicationName = "walera" }, "must differ from the replication slot prefix"},
 		{"table not schema-qualified", func(c *wal.Config) { c.Tables = []string{"public.ok", "orders"} }, "WALERA_TABLES entry 2"},
 	}
 	for _, tc := range cases {
@@ -171,7 +170,7 @@ func TestValidate_Rejects(t *testing.T) {
 }
 
 func TestValidate_Accepts(t *testing.T) {
-	for _, name := range []string{"walera_pub", "_x", "A1"} {
+	for _, name := range []string{"walera_pub", "walera", "_x", "A1"} {
 		cfg := wal.Defaults()
 		cfg.PublicationName = name
 		cfg.Tables = []string{"public.orders", "app.users"}

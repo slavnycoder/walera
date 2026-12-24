@@ -90,7 +90,7 @@ func prepareDatabase(ctx context.Context, cfg wal.Config, logger zerolog.Logger,
 	if err := bootstrapPublication(ctx, conn, cfg, logger); err != nil {
 		return err
 	}
-	checkSlotHeadroom(ctx, conn, maxSlots, cfg.SlotHeadroomMin, logger)
+	checkSlotHeadroom(ctx, conn, maxSlots, logger)
 	return nil
 }
 
@@ -275,7 +275,8 @@ func publicationTables(ctx context.Context, conn bootstrapDB, publication string
 	return tables, nil
 }
 
-func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots, headroomMin int, logger zerolog.Logger) {
+func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots int, logger zerolog.Logger) {
+	const headroomMin = 2
 	var usedSlots int
 	if err := conn.QueryRow(ctx,
 		"SELECT count(*) FROM pg_replication_slots",
