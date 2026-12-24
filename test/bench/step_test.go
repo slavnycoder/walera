@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/walera/walera/internal/auth"
 )
 
 func TestJudge(t *testing.T) {
@@ -123,6 +125,26 @@ func TestScenarios(t *testing.T) {
 					t.Errorf("%s: a feed without SQL", sc.name)
 				}
 			}
+		}
+	}
+}
+
+// Streams share a frame if their grants agree on the changed table, orders.
+func TestDistinctGrants(t *testing.T) {
+	for name, shared := range map[string]bool{"distinct-grants": false, "distinct-elsewhere": true} {
+		chosen, err := choose(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tables := chosen[0].plan(1).auth.tables
+		a, errA := auth.ParseWhitelist([]byte(`{"user_id":"u1","tables":` + tables("u1") + `}`))
+		b, errB := auth.ParseWhitelist([]byte(`{"user_id":"u2","tables":` + tables("u2") + `}`))
+		if errA != nil || errB != nil {
+			t.Fatal(name, errA, errB)
+		}
+		orders := []string{"orders"}
+		if a.Grant.Key() == b.Grant.Key() || (a.Grant.KeyFor(orders) == b.Grant.KeyFor(orders)) != shared {
+			t.Errorf("%s: grants %s and %s", name, a.Grant.Key(), b.Grant.Key())
 		}
 	}
 }
