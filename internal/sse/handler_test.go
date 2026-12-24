@@ -98,7 +98,7 @@ func newTestHandler(t *testing.T, lcfg *limits.Config) *testHandlerKit {
 	if lcfg == nil {
 		lcfg = testLimits(1024, 10)
 	}
-	lim := limits.New(*lcfg, limits.Deps{Logger: logger})
+	lim := limits.New(*lcfg)
 	h := NewHandler(Config{
 		CORSOrigins:       []string{testOrigin},
 		HeartbeatInterval: 200 * time.Millisecond,

@@ -39,7 +39,7 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 		Broadcaster: broadcaster,
 		WAL:         reader,
 		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: logger, Metrics: registry}),
-		Limits:      limits.New(cfg.Limits, limits.Deps{Logger: logger}),
+		Limits:      limits.New(cfg.Limits),
 		Logger:      logger,
 		Metrics:     registry,
 	}).Routes(mux)

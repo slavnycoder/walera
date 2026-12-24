@@ -1,27 +1,18 @@
 package limits
 
 import (
-	"bytes"
 	"context"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/rs/zerolog"
 )
-
-func newLimits(global, perUser int) (*Limits, *bytes.Buffer) {
-	var log bytes.Buffer
-	return New(Config{GlobalConcurrent: global, PerUserConcurrentMax: perUser}, Deps{Logger: zerolog.New(&log)}), &log
-}
 
 func TestLimits_Global(t *testing.T) {
 	t.Parallel()
-	l, _ := newLimits(2, 1)
+	l := New(Config{GlobalConcurrent: 2})
 	for range 2 {
 		if !l.AcquireGlobal() {
 			t.Fatal("refused below the limit")
@@ -36,18 +27,9 @@ func TestLimits_Global(t *testing.T) {
 	}
 }
 
-func TestLimits_ReleaseGlobal_WithoutAcquire(t *testing.T) {
-	t.Parallel()
-	l, log := newLimits(1, 1)
-	l.ReleaseGlobal()
-	if !strings.Contains(log.String(), "ReleaseGlobal without prior Acquire") {
-		t.Errorf("log = %q; want a warning", log)
-	}
-}
-
 func TestLimits_PerUser(t *testing.T) {
 	t.Parallel()
-	l, _ := newLimits(1, 2)
+	l := New(Config{PerUserConcurrentMax: 2})
 	for i := range 50 { // each user has a limit of its own
 		user := strconv.Itoa(i)
 		for range 2 {
@@ -70,18 +52,8 @@ func TestLimits_PerUser(t *testing.T) {
 	}
 }
 
-func TestLimits_ReleasePerUser_NeverLogsKey(t *testing.T) {
-	t.Parallel()
-	l, log := newLimits(1, 1)
-	l.ReleasePerUser("secret-key")
-	if got := log.String(); !strings.Contains(got, "ReleasePerUser without prior Acquire") || strings.Contains(got, "secret-key") {
-		t.Errorf("log = %q; want a warning without the key", got)
-	}
-}
-
 func openingLimits(perUser, opening int) *Limits {
-	return New(Config{GlobalConcurrent: 100, PerUserConcurrentMax: perUser, OpeningMax: opening, OpenWait: time.Minute, OpeningGlobalMax: 100},
-		Deps{Logger: zerolog.Nop()})
+	return New(Config{GlobalConcurrent: 100, PerUserConcurrentMax: perUser, OpeningMax: opening, OpenWait: time.Minute, OpeningGlobalMax: 100})
 }
 
 func TestLimits_AcquireOpening_WaitsForRelease(t *testing.T) {
@@ -189,7 +161,7 @@ func TestLimits_AcquireOpening_Concurrent(t *testing.T) {
 func TestLimits_AcquireOpening_Overall(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		l := New(Config{PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: time.Minute, OpeningGlobalMax: 2}, Deps{Logger: zerolog.Nop()})
+		l := New(Config{PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: time.Minute, OpeningGlobalMax: 2})
 		first, _ := l.AcquireOpening(t.Context(), "a")
 		second, _ := l.AcquireOpening(t.Context(), "b")
 		var third func()
