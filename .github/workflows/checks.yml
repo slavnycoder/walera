@@ -2,8 +2,7 @@ name: Checks
 
 on:
   pull_request:
-  push:
-    branches: [master]
+  workflow_call: # release.yml, for master
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
