@@ -1,5 +1,5 @@
 # A tag `v1.2.3` pushes the image tags 1.2.3, 1.2, 1 and latest; a pre-release such as
-# `v1.2.3-rc.1` only its own. A manual run never moves latest.
+# `v1.2.3-rc.1` only its own. A manual run pushes the same tags for its version, latest included.
 name: Publish Image
 
 on:
