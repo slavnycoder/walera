@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/jackc/pglogrepl"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/limits"
-	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
 )
@@ -105,7 +105,7 @@ func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 // comes back only after its transactions have been routed.
 func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(txs ...wal.Tx)) {
 	t.Helper()
-	bc := router.New(kit.h.routerCfg, router.Deps{Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: NewEncoder(0)})
+	bc := router.New(kit.h.routerCfg, router.Deps{Logger: zerolog.Nop(), Metrics: kit.h.metrics, Encoder: NewEncoder(1 << 20)})
 	kit.h.bc = bc
 	txCh := make(chan wal.Tx)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -118,6 +118,15 @@ func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(
 		}
 		txCh <- wal.Tx{} // unbuffered: accepted only once the previous tx is routed
 	}
+}
+
+func rowStreams(t *testing.T, kit *testHandlerKit) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := kit.h.metrics.SubscribersActive("exact").Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetGauge().GetValue()
 }
 
 func userTx(lsn pglogrepl.LSN, name string) wal.Tx {
@@ -357,7 +366,7 @@ func TestOpen_BoundedPerCredential(t *testing.T) {
 func TestOpen_ExtraStreamsWait(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 10 * time.Second})
-	bc, route := routeThrough(t, kit)
+	_, route := routeThrough(t, kit)
 	release := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(answer)
@@ -395,8 +404,8 @@ func TestOpen_ExtraStreamsWait(t *testing.T) {
 	}
 	waitFor(t, "all requests", func() bool { return arrived.Load() == streams })
 	time.Sleep(50 * time.Millisecond)
-	if n := bc.ExactLen(); n != 1 {
-		t.Errorf("%d subscribers registered; want only the one opening", n)
+	if n := rowStreams(t, kit); n != 1 {
+		t.Errorf("%v subscribers registered; want only the one opening", n)
 	}
 	route(userTx(0x200, "changed"))
 
@@ -542,11 +551,11 @@ func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, testLimits(1, 1))
-	bc, _ := routeThrough(t, kit)
+	_, _ = routeThrough(t, kit)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	blockBackend(t, kit, func() {
-		if bc.ExactLen() != 1 {
+		if rowStreams(t, kit) != 1 {
 			t.Error("not registered while the backend is working")
 		}
 		cancel()
@@ -557,7 +566,7 @@ func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 		_ = resp.Body.Close()
 		t.Fatalf("status = %d; want the client gone before any answer", resp.StatusCode)
 	}
-	waitFor(t, "deregistration", func() bool { return bc.ExactLen() == 0 })
+	waitFor(t, "deregistration", func() bool { return rowStreams(t, kit) == 0 })
 	waitFor(t, "global slot", kit.limits.AcquireGlobal)
 }
 

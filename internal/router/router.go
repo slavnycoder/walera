@@ -3,9 +3,9 @@ package router
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 
-	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/metrics"
@@ -55,44 +55,38 @@ func New(cfg Config, deps Deps) *Broadcaster {
 	}
 }
 
-func (b *Broadcaster) Register(sub *Subscriber) {
-	// Add before checking closed: either Shutdown's snapshot sees sub or we see closed.
-	defer func() {
-		if b.closed.Load() {
-			sub.Drop("shutdown")
-		}
-	}()
-	key := subChannelKey(sub)
-	switch sub.Kind() {
-	case KindExact:
-		b.exact.Add(key, sub)
-	case KindWildcard:
-		b.wildcard.Add(key, sub)
+func (b *Broadcaster) indexOf(sub *Subscriber) *index {
+	if sub.Kind == KindWildcard {
+		return b.wildcard
 	}
-	b.metrics.SubscribersActive(sub.KindString()).Inc()
+	return b.exact
+}
+
+func (b *Broadcaster) Register(sub *Subscriber) {
+	key := subChannelKey(sub)
+	b.indexOf(sub).Add(key, sub)
+	b.metrics.SubscribersActive(string(sub.Kind)).Inc()
 	b.log.Debug().
-		Str("subscriber_id", sub.ID()).
-		Str("kind", sub.KindString()).
+		Str("subscriber_id", sub.ID).
+		Str("kind", string(sub.Kind)).
 		Str("channel", key).
-		Str("start_lsn", sub.StartLSN().String()).
+		Str("start_lsn", sub.StartLSN.String()).
 		Msg("subscriber registered")
+	// Add before checking closed: either Shutdown's snapshot sees sub or we see closed.
+	if b.closed.Load() {
+		sub.Drop("shutdown")
+	}
 }
 
 func (b *Broadcaster) Deregister(sub *Subscriber) {
-	reason := sub.Reason()
 	key := subChannelKey(sub)
-	switch sub.Kind() {
-	case KindExact:
-		b.exact.Remove(key, sub)
-	case KindWildcard:
-		b.wildcard.Remove(key, sub)
-	}
-	b.metrics.SubscribersActive(sub.KindString()).Dec()
+	b.indexOf(sub).Remove(key, sub)
+	b.metrics.SubscribersActive(string(sub.Kind)).Dec()
 	b.log.Debug().
-		Str("subscriber_id", sub.ID()).
-		Str("kind", sub.KindString()).
+		Str("subscriber_id", sub.ID).
+		Str("kind", string(sub.Kind)).
 		Str("channel", key).
-		Str("reason", reason).
+		Str("reason", sub.Reason()).
 		Msg("subscriber deregistered")
 }
 
@@ -111,31 +105,8 @@ func (b *Broadcaster) Ingest(ctx context.Context, txCh <-chan wal.Tx) error {
 }
 
 func (b *Broadcaster) routeTx(tx wal.Tx) {
+	// A set: many changes may match one subscriber.
 	eligible := make(map[*Subscriber]struct{}, 8)
-	b.mergeMatches(tx, eligible)
-
-	if len(eligible) == 0 {
-		return
-	}
-
-	groups := make(map[frameKey][]*Subscriber, 1)
-	for sub := range eligible {
-		if b.accepts(tx, sub) {
-			key := frameKey{sub.Schema(), sub.grantKey}
-			groups[key] = append(groups[key], sub)
-		}
-	}
-	// One grant at a time: its copy of a large transaction is garbage before
-	// the next one is made.
-	for _, subs := range groups {
-		b.serveGrant(tx, subs)
-	}
-}
-
-// mergeMatches builds the per-tx eligibility set: a subscriber becomes eligible
-// once any change in the tx matches its exact or wildcard key. The set shape
-// inherently deduplicates multiple matches.
-func (b *Broadcaster) mergeMatches(tx wal.Tx, eligible map[*Subscriber]struct{}) {
 	tables := make(map[string]struct{}, 1) // each looked up once: it may have many subscribers
 	for _, ch := range tx.Changes {
 		for _, sub := range b.exact.Lookup(ch.Key()) {
@@ -148,28 +119,31 @@ func (b *Broadcaster) mergeMatches(tx wal.Tx, eligible map[*Subscriber]struct{})
 			eligible[sub] = struct{}{}
 		}
 	}
+
+	groups := make(map[frameKey][]*Subscriber, 1)
+	for sub := range eligible {
+		if b.accepts(tx, sub) {
+			key := frameKey{sub.Schema, sub.grantKey}
+			groups[key] = append(groups[key], sub)
+		}
+	}
+	// One grant at a time: its copy of a large transaction is garbage before
+	// the next one is made.
+	for _, subs := range groups {
+		b.serveGrant(tx, subs)
+	}
 }
 
 func subChannelKey(sub *Subscriber) string {
-	key := sub.Schema() + "." + sub.Table()
-	if sub.Kind() == KindExact {
-		key += ":" + sub.PK()
+	key := sub.Schema + "." + sub.Table
+	if sub.Kind == KindExact {
+		key += ":" + sub.PK
 	}
 	return key
 }
 
 func matchesAnchor(sub *Subscriber, ch wal.Change) bool {
-	if ch.Schema != sub.Schema() || ch.Table != sub.Table() {
-		return false
-	}
-	switch sub.Kind() {
-	case KindExact:
-		return ch.PK == sub.PK()
-	case KindWildcard:
-		return true
-	default:
-		return false
-	}
+	return ch.Schema == sub.Schema && ch.Table == sub.Table && (sub.Kind == KindWildcard || ch.PK == sub.PK)
 }
 
 // frameKey groups subscribers for whom a transaction is filtered alike.
@@ -178,7 +152,7 @@ type frameKey struct{ schema, grant string }
 // accepts makes the checks that need no filtering, and drops the subscriber on
 // a multi_root transaction.
 func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
-	if tx.CommitLSN <= sub.StartLSN() {
+	if tx.CommitLSN <= sub.StartLSN {
 		return false
 	}
 	// Dropped but not yet deregistered: skip, or it logs multi_root for every transaction with two roots.
@@ -191,17 +165,25 @@ func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
 	}
 
 	// Wildcard subscribers may see every row; the guard only stops an exact
-	// subscriber from receiving another root's rows and children.
-	if sub.Kind() == KindExact && hasMultipleAnchorRoots(tx, sub.Schema(), sub.Table()) {
-		b.log.Warn().
-			Str("subscriber_id", sub.ID()).
-			Str("channel", subChannelKey(sub)).
-			Str("commit_lsn", tx.CommitLSN.String()).
-			Msg("subscriber dropped: multi_root (writer-side discipline violation)")
-		sub.Drop("multi_root")
+	// subscriber from receiving another root's rows and children. Its own row is
+	// in the transaction, so any other key is a second root.
+	if sub.Kind == KindExact && slices.ContainsFunc(tx.Changes, func(ch wal.Change) bool {
+		return ch.Schema == sub.Schema && ch.Table == sub.Table && ch.PK != sub.PK
+	}) {
+		b.drop(sub, tx, "multi_root").Msg("subscriber dropped: multi_root (writer-side discipline violation)")
 		return false
 	}
 	return true
+}
+
+// drop returns the warning for the caller to finish.
+func (b *Broadcaster) drop(sub *Subscriber, tx wal.Tx, reason string) *zerolog.Event {
+	sub.Drop(reason)
+	return b.log.Warn().
+		Str("subscriber_id", sub.ID).
+		Str("channel", subChannelKey(sub)).
+		Str("reason", reason).
+		Str("commit_lsn", tx.CommitLSN.String())
 }
 
 // serveGrant sends the transaction to subscribers with the same frameKey: they
@@ -209,7 +191,7 @@ func (b *Broadcaster) accepts(tx wal.Tx, sub *Subscriber) bool {
 func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 	var changes []wal.Change
 	for _, raw := range tx.Changes {
-		if raw.Schema != subs[0].Schema() {
+		if raw.Schema != subs[0].Schema {
 			continue
 		}
 		if ch, drop := subs[0].filter(raw); !drop {
@@ -218,8 +200,8 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 	}
 	tx.Changes = changes
 
-	var frame []byte
-	encoded, tooLarge := false, false
+	// Only for a frame that somebody receives.
+	encode := sync.OnceValues(func() (frame []byte, tooLarge bool) { return b.enc.Encode(tx) })
 	for _, sub := range subs {
 		// It may have been dropped since accepts.
 		if sub.Context().Err() != nil {
@@ -231,70 +213,24 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		// Cap is post-filter, not pre-filter: pre-filter would falsely drop
 		// narrow-whitelist subscribers on large txs.
 		if len(changes) > b.cfg.MaxChangesPerTx {
-			b.dropTxTooLarge(sub, tx.CommitLSN, "filtered_count", len(changes), b.cfg.MaxChangesPerTx)
+			b.drop(sub, tx, "tx_too_large").
+				Int("filtered_count", len(changes)).
+				Int("limit", b.cfg.MaxChangesPerTx).
+				Msg("subscriber dropped: tx_too_large")
 			continue
 		}
-
-		if !encoded { // only for a frame that somebody receives
-			frame, tooLarge = b.enc.Encode(tx)
-			encoded = true
-		}
+		frame, tooLarge := encode()
 		if tooLarge {
-			sub.Drop("tx_too_large")
-			b.log.Warn().
-				Str("subscriber_id", sub.ID()).
-				Str("commit_lsn", tx.CommitLSN.String()).
+			b.drop(sub, tx, "tx_too_large").
 				Int("matched_changes", len(changes)).
 				Msg("subscriber dropped: tx_too_large (payload cap)")
 			continue
 		}
-
 		if !sub.Send(frame) {
-			sub.Drop("slow_consumer")
-			b.log.Warn().
-				Str("subscriber_id", sub.ID()).
-				Str("reason", "slow_consumer").
-				Str("commit_lsn", tx.CommitLSN.String()).
-				Msg("subscriber dropped: slow_consumer")
+			b.drop(sub, tx, "slow_consumer").Msg("subscriber dropped: slow_consumer")
 		}
 	}
 }
-
-// hasMultipleAnchorRoots reports whether tx contains >1 distinct PK on the
-// (schema, table) anchor pair. A single-PK anchor table (one or more changes
-// for the same row) is normal; two distinct anchor PKs in the same tx signals
-// a writer-side discipline violation (README "Writer-side discipline").
-func hasMultipleAnchorRoots(tx wal.Tx, schema, table string) bool {
-	var first string
-	for _, ch := range tx.Changes {
-		if ch.Schema != schema || ch.Table != table {
-			continue
-		}
-		if first == "" {
-			first = ch.PK
-			continue
-		}
-		if ch.PK != first {
-			return true
-		}
-	}
-	return false
-}
-
-func (b *Broadcaster) dropTxTooLarge(sub *Subscriber, commitLSN pglogrepl.LSN, countField string, count, limit int) {
-	sub.Drop("tx_too_large")
-	b.log.Warn().
-		Str("subscriber_id", sub.ID()).
-		Str("channel", subChannelKey(sub)).
-		Int(countField, count).
-		Int("limit", limit).
-		Str("commit_lsn", commitLSN.String()).
-		Msg("subscriber dropped: tx_too_large")
-}
-
-func (b *Broadcaster) ExactLen() int { return b.exact.Len() }
-
-func (b *Broadcaster) WildcardLen() int { return b.wildcard.Len() }
 
 // DropAll ends every current stream with reason and returns their number.
 func (b *Broadcaster) DropAll(reason string) int {

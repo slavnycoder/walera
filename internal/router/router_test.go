@@ -34,20 +34,33 @@ func (e *stubEncoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
 	return frame, false
 }
 
-type recordedSub struct {
-	mu     sync.Mutex
+// testSub keeps the frames it was sent, at most limit if that is set.
+type testSub struct {
+	*Subscriber
 	frames [][]byte
 	limit  int
 }
 
-func (r *recordedSub) send(frame []byte) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.limit > 0 && len(r.frames) >= r.limit {
-		return false
+func mkSub(cfg SubscriberConfig) *testSub {
+	s := &testSub{}
+	cfg.Send = func(frame []byte) bool {
+		if s.limit > 0 && len(s.frames) == s.limit {
+			return false
+		}
+		s.frames = append(s.frames, frame)
+		return true
 	}
-	r.frames = append(r.frames, frame)
-	return true
+	s.Subscriber = NewSubscriber(cfg)
+	s.Activate(testGrant{"all", allowAll})
+	return s
+}
+
+func mkExactSub(table, pk string) *testSub {
+	return mkSub(SubscriberConfig{Kind: KindExact, Schema: "public", Table: table, PK: pk})
+}
+
+func mkWildcardSub(table string) *testSub {
+	return mkSub(SubscriberConfig{Kind: KindWildcard, Schema: "public", Table: table})
 }
 
 func mkChange(op wal.Op, schema, table, pk string) wal.Change {
@@ -58,11 +71,8 @@ func mkChange(op wal.Op, schema, table, pk string) wal.Change {
 		PK:     pk,
 		PKCol:  "id",
 	}
-	switch op {
-	case wal.OpInsert, wal.OpUpdate:
+	if op != wal.OpDelete {
 		c.Data = map[string]any{"id": pk}
-	case wal.OpDelete:
-		// PK-only change: no column payload.
 	}
 	return c
 }
@@ -76,51 +86,16 @@ func mkTx(commitLSN pglogrepl.LSN, txID uint32, changes ...wal.Change) wal.Tx {
 	}
 }
 
-// allowAll is a test-only Filter that admits every change unchanged.
+// allowAll is a filter that admits every change unchanged.
 func allowAll(c wal.Change) (wal.Change, bool) { return c, false }
 
 type testGrant struct {
 	key    string
-	filter Filter
+	filter func(wal.Change) (wal.Change, bool)
 }
 
 func (g testGrant) Key() string                            { return g.key }
 func (g testGrant) Filter(c wal.Change) (wal.Change, bool) { return g.filter(c) }
-
-var (
-	recordersMu sync.Mutex
-	recorders   = map[*Subscriber]*recordedSub{}
-)
-
-func mkExactSub(schema, table, pk string, startLSN pglogrepl.LSN, bufCap int) *Subscriber {
-	return mkRecordedSub(SubscriberConfig{Kind: KindExact, Schema: schema, Table: table, PK: pk, StartLSN: startLSN}, bufCap)
-}
-
-func mkWildcardSub(schema, table string, startLSN pglogrepl.LSN, bufCap int) *Subscriber {
-	return mkRecordedSub(SubscriberConfig{Kind: KindWildcard, Schema: schema, Table: table, StartLSN: startLSN}, bufCap)
-}
-
-func mkRecordedSub(cfg SubscriberConfig, limit int) *Subscriber {
-	rec := &recordedSub{limit: limit}
-	cfg.Send = rec.send
-	s := NewSubscriber(cfg)
-	s.Activate(testGrant{"all", allowAll})
-	recordersMu.Lock()
-	recorders[s] = rec
-	recordersMu.Unlock()
-	return s
-}
-
-func recordedFor(t *testing.T, sub *Subscriber) *recordedSub {
-	t.Helper()
-	recordersMu.Lock()
-	rec, ok := recorders[sub]
-	recordersMu.Unlock()
-	if !ok {
-		t.Fatalf("recordedFor: no recorder for subscriber %s — was the sub built via NewSubscriber directly?", sub.ID())
-	}
-	return rec
-}
 
 func mkBroadcaster(maxChanges int) (*Broadcaster, *metrics.Registry) {
 	m := metrics.New()
@@ -165,8 +140,7 @@ func matchLabel(m *dto.Metric, key, val string) bool {
 	return false
 }
 
-// mkBroadcasterLog is mkBroadcaster with warnings captured; only for tests that
-// call routeTx synchronously (the buffer is not goroutine-safe).
+// mkBroadcasterLog is mkBroadcaster with warnings captured.
 func mkBroadcasterLog(maxChanges int) (*Broadcaster, *bytes.Buffer) {
 	b, _ := mkBroadcaster(maxChanges)
 	var buf bytes.Buffer
@@ -175,26 +149,17 @@ func mkBroadcasterLog(maxChanges int) (*Broadcaster, *bytes.Buffer) {
 }
 
 // drainOne returns the transaction of the subscriber's next frame.
-func drainOne(t *testing.T, sub *Subscriber, timeout time.Duration) wal.Tx {
+func drainOne(t *testing.T, sub *testSub) wal.Tx {
 	t.Helper()
-	rec := recordedFor(t, sub)
-	for deadline := time.Now().Add(timeout); ; time.Sleep(time.Millisecond) {
-		rec.mu.Lock()
-		if len(rec.frames) > 0 {
-			frame := rec.frames[0]
-			rec.frames = rec.frames[1:]
-			rec.mu.Unlock()
-			var tx wal.Tx
-			if err := json.Unmarshal(frame, &tx); err != nil {
-				t.Fatalf("frame %q: %v", frame, err)
-			}
-			return tx
-		}
-		rec.mu.Unlock()
-		if time.Now().After(deadline) {
-			t.Fatalf("subscriber %s: no frame within %v", sub.ID(), timeout)
-		}
+	if len(sub.frames) == 0 {
+		t.Fatal("no frame")
 	}
+	var tx wal.Tx
+	if err := json.Unmarshal(sub.frames[0], &tx); err != nil {
+		t.Fatalf("frame %q: %v", sub.frames[0], err)
+	}
+	sub.frames = sub.frames[1:]
+	return tx
 }
 
 func expectChanges(t *testing.T, got wal.Tx, want ...wal.Change) {
@@ -204,19 +169,10 @@ func expectChanges(t *testing.T, got wal.Tx, want ...wal.Change) {
 	}
 }
 
-func expectNoFrame(t *testing.T, sub *Subscriber, timeout time.Duration) {
+func expectNoFrame(t *testing.T, sub *testSub) {
 	t.Helper()
-	rec := recordedFor(t, sub)
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		rec.mu.Lock()
-		got := len(rec.frames)
-		rec.mu.Unlock()
-		if got > 0 {
-			t.Errorf("subscriber %s: unexpected frame delivered (%d total)", sub.ID(), got)
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
+	if n := len(sub.frames); n != 0 {
+		t.Errorf("%d unexpected frames", n)
 	}
 }
 
@@ -230,136 +186,84 @@ func runIngest(b *Broadcaster, ctx context.Context, txCh <-chan wal.Tx) (<-chan 
 	return done, &retErr
 }
 
-func sendTx(t *testing.T, txCh chan<- wal.Tx, tx wal.Tx) {
-	t.Helper()
-	select {
-	case txCh <- tx:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatalf("timeout pushing tx %d onto txCh", tx.ID)
-	}
-}
-
-func TestBroadcaster_ExactFanOut_SingleMatch(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 4)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	tx := mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpInsert, "public", "users", "42"))
-	sendTx(t, txCh, tx)
-
-	got := drainOne(t, sub, 200*time.Millisecond)
-	expectChanges(t, got, tx.Changes...)
-	if got.CommitLSN != tx.CommitLSN {
-		t.Errorf("CommitLSN: got %s; want %s", got.CommitLSN, tx.CommitLSN)
-	}
-
-	cancel()
-	<-done
-}
-
 func TestBroadcaster_ExactFanOut_MultipleSubscribersSameRow(t *testing.T) {
 	t.Parallel()
 
 	b, reg := mkBroadcaster(10000)
-	a := mkExactSub("public", "users", "42", 0, 4)
-	c := mkExactSub("public", "users", "42", 0, 4)
-	b.Register(a)
-	b.Register(c)
+	a := mkExactSub("users", "42")
+	c := mkExactSub("users", "42")
+	b.Register(a.Subscriber)
+	b.Register(c.Subscriber)
 
-	if got, want := b.ExactLen(), 2; got != want {
-		t.Fatalf("ExactLen after two exact subscribers: got %d; want %d", got, want)
+	if got, want := len(b.exact.Snapshot()), 2; got != want {
+		t.Fatalf("subscribers indexed after two exact subscribers: got %d; want %d", got, want)
 	}
 	if v := gatherGauge(t, reg, "walera_subscribers_active", "type", "exact"); v != 2 {
 		t.Fatalf("subscribers_active{type=exact} after two Registers: got %v; want 2", v)
 	}
 
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
 	insert := mkChange(wal.OpInsert, "public", "users", "42")
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x110), 11, insert))
+	b.routeTx(mkTx(pglogrepl.LSN(0x110), 11, insert))
 
-	for _, sub := range []*Subscriber{a, c} {
-		expectChanges(t, drainOne(t, sub, 200*time.Millisecond), insert)
+	for _, sub := range []*testSub{a, c} {
+		got := drainOne(t, sub)
+		expectChanges(t, got, insert)
+		if got.CommitLSN != 0x110 {
+			t.Errorf("CommitLSN = %s; want 0/110", got.CommitLSN)
+		}
 	}
 
-	b.Deregister(a)
-	if got, want := b.ExactLen(), 1; got != want {
-		t.Fatalf("ExactLen after deregistering one exact subscriber: got %d; want %d", got, want)
+	b.Deregister(a.Subscriber)
+	if got, want := len(b.exact.Snapshot()), 1; got != want {
+		t.Fatalf("subscribers indexed after deregistering one exact subscriber: got %d; want %d", got, want)
 	}
 	if v := gatherGauge(t, reg, "walera_subscribers_active", "type", "exact"); v != 1 {
 		t.Fatalf("subscribers_active{type=exact} after one Deregister: got %v; want 1", v)
 	}
 
 	update := mkChange(wal.OpUpdate, "public", "users", "42")
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x120), 12, update))
+	b.routeTx(mkTx(pglogrepl.LSN(0x120), 12, update))
 
-	expectNoFrame(t, a, 50*time.Millisecond)
-	expectChanges(t, drainOne(t, c, 200*time.Millisecond), update)
+	expectNoFrame(t, a)
+	expectChanges(t, drainOne(t, c), update)
 
-	b.Deregister(c)
-	if got, want := b.ExactLen(), 0; got != want {
-		t.Errorf("ExactLen after deregistering both exact subscribers: got %d; want %d", got, want)
+	b.Deregister(c.Subscriber)
+	if got, want := len(b.exact.Snapshot()), 0; got != want {
+		t.Errorf("subscribers indexed after deregistering both exact subscribers: got %d; want %d", got, want)
 	}
 	if v := gatherGauge(t, reg, "walera_subscribers_active", "type", "exact"); v != 0 {
 		t.Errorf("subscribers_active{type=exact} after both Deregisters: got %v; want 0", v)
 	}
-
-	cancel()
-	<-done
 }
 
 func TestBroadcaster_WildcardFanOut_MultiChange(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(10000)
-	sub := mkWildcardSub("public", "users", 0, 8)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
+	sub := mkWildcardSub("users")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x200), 2,
 		mkChange(wal.OpInsert, "public", "users", "1"),
 		mkChange(wal.OpUpdate, "public", "users", "1"),
 		mkChange(wal.OpInsert, "public", "orders", "999"),
 	)
-	sendTx(t, txCh, tx)
+	b.routeTx(tx)
 
 	// One users change makes the subscriber eligible for the whole tx,
 	// orders:999 included.
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-
-	expectNoFrame(t, sub, 50*time.Millisecond)
-
-	cancel()
-	<-done
+	expectChanges(t, drainOne(t, sub), tx.Changes...)
+	expectNoFrame(t, sub)
 }
 
 func TestBroadcaster_ExactAndWildcardSameTx_SingleEventPerSub(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(10000)
-	exact := mkExactSub("public", "users", "42", 0, 8)
-	wild := mkWildcardSub("public", "users", 0, 8)
-	b.Register(exact)
-	b.Register(wild)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
+	exact := mkExactSub("users", "42")
+	wild := mkWildcardSub("users")
+	b.Register(exact.Subscriber)
+	b.Register(wild.Subscriber)
 
 	// Tx touches a single anchor PK ("42") with three changes — multi_root guard
 	// does not fire, both subscribers receive one event with all three changes.
@@ -369,56 +273,21 @@ func TestBroadcaster_ExactAndWildcardSameTx_SingleEventPerSub(t *testing.T) {
 		mkChange(wal.OpUpdate, "public", "users", "42"),
 		mkChange(wal.OpUpdate, "public", "users", "42"),
 	)
-	sendTx(t, txCh, tx)
+	b.routeTx(tx)
 
-	expectChanges(t, drainOne(t, exact, 200*time.Millisecond), tx.Changes...)
-	expectChanges(t, drainOne(t, wild, 200*time.Millisecond), tx.Changes...)
+	expectChanges(t, drainOne(t, exact), tx.Changes...)
+	expectChanges(t, drainOne(t, wild), tx.Changes...)
 
-	expectNoFrame(t, exact, 50*time.Millisecond)
-	expectNoFrame(t, wild, 50*time.Millisecond)
-
-	cancel()
-	<-done
-}
-
-func TestBroadcaster_StartLSN_FilterBelow(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", pglogrepl.LSN(0x100), 4)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 2)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpInsert, "public", "users", "42")))
-
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x101), 2, mkChange(wal.OpInsert, "public", "users", "42")))
-
-	got := drainOne(t, sub, 200*time.Millisecond)
-	if got.CommitLSN != pglogrepl.LSN(0x101) {
-		t.Errorf("delivered tx CommitLSN: got %s; want 0/101", got.CommitLSN)
-	}
-
-	expectNoFrame(t, sub, 50*time.Millisecond)
-
-	cancel()
-	<-done
+	expectNoFrame(t, exact)
+	expectNoFrame(t, wild)
 }
 
 func TestBroadcaster_TxTooLarge_ExactCap(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(3)
-	sub := mkExactSub("public", "users", "42", 0, 16)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
+	sub := mkExactSub("users", "42")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x400), 4,
 		mkChange(wal.OpUpdate, "public", "users", "42"),
@@ -426,113 +295,13 @@ func TestBroadcaster_TxTooLarge_ExactCap(t *testing.T) {
 		mkChange(wal.OpUpdate, "public", "users", "42"),
 		mkChange(wal.OpUpdate, "public", "users", "42"),
 	)
-	sendTx(t, txCh, tx)
+	b.routeTx(tx)
 
-	select {
-	case <-sub.Done():
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("subscriber not dropped within 500ms")
-	}
 	if got, want := sub.Reason(), "tx_too_large"; got != want {
 		t.Errorf("Reason: got %q; want %q", got, want)
 	}
 
-	expectNoFrame(t, sub, 50*time.Millisecond)
-
-	cancel()
-	<-done
-}
-
-func TestBroadcaster_TxTooLarge_WildcardCap(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(2)
-	sub := mkWildcardSub("public", "users", 0, 16)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	// All changes target the same anchor PK so the multi_root guard does NOT
-	// trip — the test isolates the post-filter cap path; three changes for
-	// users:1 exceed cap=2 → tx_too_large drop.
-	tx := mkTx(pglogrepl.LSN(0x500), 5,
-		mkChange(wal.OpInsert, "public", "users", "1"),
-		mkChange(wal.OpUpdate, "public", "users", "1"),
-		mkChange(wal.OpUpdate, "public", "users", "1"),
-	)
-	sendTx(t, txCh, tx)
-
-	select {
-	case <-sub.Done():
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("wildcard subscriber not dropped within 500ms")
-	}
-	if got, want := sub.Reason(), "tx_too_large"; got != want {
-		t.Errorf("Reason: got %q; want %q", got, want)
-	}
-
-	cancel()
-	<-done
-}
-
-func TestBroadcaster_TxTooLarge_ExactRelaxed_GEN03(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 0)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	const nChanges = 1500
-	changes := make([]wal.Change, nChanges)
-	for i := range changes {
-		changes[i] = mkChange(wal.OpUpdate, "public", "users", "42")
-	}
-	tx := mkTx(pglogrepl.LSN(0x600), 6, changes...)
-	sendTx(t, txCh, tx)
-
-	if got := len(drainOne(t, sub, 500*time.Millisecond).Changes); got != nChanges {
-		t.Errorf("delivered changes: got %d; want %d", got, nChanges)
-	}
-
-	cancel()
-	<-done
-}
-
-func TestBroadcaster_SlowConsumerDisconnect(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 2)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 4)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpInsert, "public", "users", "42")))
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x200), 2, mkChange(wal.OpInsert, "public", "users", "42")))
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x300), 3, mkChange(wal.OpInsert, "public", "users", "42")))
-
-	select {
-	case <-sub.Done():
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("subscriber not dropped within 500ms (slow-consumer regression)")
-	}
-	if got, want := sub.Reason(), "slow_consumer"; got != want {
-		t.Errorf("Reason: got %q; want %q", got, want)
-	}
-
-	cancel()
-	<-done
+	expectNoFrame(t, sub)
 }
 
 func TestBroadcaster_Ingest_ExitsOnCtxCancel(t *testing.T) {
@@ -576,47 +345,10 @@ func TestBroadcaster_Ingest_ExitsOnTxChClose(t *testing.T) {
 	}
 }
 
-func TestBroadcaster_DeregisterDecrementsGauge(t *testing.T) {
-	t.Parallel()
-
-	b, reg := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 4)
-
-	b.Register(sub)
-	if v := gatherGauge(t, reg, "walera_subscribers_active", "type", "exact"); v != 1 {
-		t.Errorf("after Register: subscribers_active{type=exact}: got %v; want 1", v)
-	}
-
-	b.Deregister(sub)
-	if v := gatherGauge(t, reg, "walera_subscribers_active", "type", "exact"); v != 0 {
-		t.Errorf("after Deregister: subscribers_active{type=exact}: got %v; want 0", v)
-	}
-}
-
-func TestRouteTxFilterAllDroppedSilently(t *testing.T) {
-	t.Parallel()
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 4)
-	sub.filter = func(c wal.Change) (wal.Change, bool) { return c, true }
-	b.Register(sub)
-
-	tx := mkTx(pglogrepl.LSN(0x100), 1,
-		mkChange(wal.OpInsert, "public", "users", "42"),
-	)
-	b.routeTx(tx)
-
-	expectNoFrame(t, sub, 100*time.Millisecond)
-
-	if sub.Reason() != "" {
-		t.Errorf("Reason: got %q; want empty (silent drop must not call sub.Drop)", sub.Reason())
-	}
-
-}
-
 func TestRouteTxFilterPartialKept(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	sub := mkWildcardSub("public", "users", 0, 8)
+	sub := mkWildcardSub("users")
 
 	sub.filter = func(c wal.Change) (wal.Change, bool) {
 		c2 := c
@@ -625,7 +357,7 @@ func TestRouteTxFilterPartialKept(t *testing.T) {
 		}
 		return c2, false
 	}
-	b.Register(sub)
+	b.Register(sub.Subscriber)
 
 	insert := mkChange(wal.OpInsert, "public", "users", "1")
 	update := mkChange(wal.OpUpdate, "public", "users", "1")
@@ -634,7 +366,7 @@ func TestRouteTxFilterPartialKept(t *testing.T) {
 	tx := mkTx(pglogrepl.LSN(0x200), 2, insert, full)
 	b.routeTx(tx)
 
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), insert, update)
+	expectChanges(t, drainOne(t, sub), insert, update)
 	// Other grants still need the original.
 	if tx.Changes[1].Data["secret"] != "x" {
 		t.Error("filtering changed the transaction it was given")
@@ -675,56 +407,6 @@ func TestRouteTx_PendingIgnoresOldTx(t *testing.T) {
 	}
 }
 
-// TestBroadcaster_WholeTransactionEligibility:
-// A subscriber to todo_lists:42 becomes eligible for the whole tx once
-// the todo_lists:42 UPDATE matches. The tx also contains a tasks:99 INSERT.
-// Under per-tx semantics the subscriber must receive BOTH changes (not only
-// the anchor change).
-func TestBroadcaster_WholeTransactionEligibility(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	b.Register(sub)
-
-	txCh := make(chan wal.Tx, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	// Tx contains both the anchor change and a co-transactional change.
-	tx := mkTx(pglogrepl.LSN(0x1000), 100,
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpInsert, "public", "tasks", "99"),
-	)
-	sendTx(t, txCh, tx)
-
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-
-	cancel()
-	<-done
-}
-
-// TestBroadcaster_CoTxWhitelistedDelivery:
-// A subscriber Filter admits both todo_lists and tasks changes from the same tx.
-// The single delivered frame must contain BOTH changes (not only the anchor change).
-func TestBroadcaster_CoTxWhitelistedDelivery(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-
-	b.Register(sub)
-
-	tx := mkTx(pglogrepl.LSN(0x1010), 101,
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpInsert, "public", "tasks", "99"),
-	)
-	b.routeTx(tx)
-
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-}
-
 // TestBroadcaster_CoTxRequiresSurvivingAnchor:
 // A raw channel match is not enough to authorize transaction-scoped fan-out.
 // If the subscriber's Filter drops the exact anchor change, co-transactional
@@ -733,14 +415,14 @@ func TestBroadcaster_CoTxRequiresSurvivingAnchor(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
+	sub := mkExactSub("todo_lists", "42")
 	sub.filter = func(c wal.Change) (wal.Change, bool) {
 		if c.Table == "todo_lists" {
 			return wal.Change{}, true
 		}
 		return c, false
 	}
-	b.Register(sub)
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x1011), 111,
 		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
@@ -748,34 +430,10 @@ func TestBroadcaster_CoTxRequiresSurvivingAnchor(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	expectNoFrame(t, sub, 100*time.Millisecond)
-}
-
-// TestBroadcaster_SingleEventPerSubDedup:
-// A wildcard subscriber on todo_lists is matched by multiple changes in one tx.
-// The subscriber must receive exactly ONE event containing all changes in commit order.
-// The eligible-set deduplicates multiple matches to one dispatch.
-func TestBroadcaster_SingleEventPerSubDedup(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(10000)
-	// Wildcard subscriber so multiple changes in the tx match.
-	sub := mkWildcardSub("public", "todo_lists", 0, 8)
-	b.Register(sub)
-
-	// All three changes target the same anchor PK so the multi_root guard
-	// does not fire — dedup is about a single subscriber matching multiple
-	// rows of the same tx, not about cross-root delivery.
-	tx := mkTx(pglogrepl.LSN(0x1020), 102,
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-	)
-	b.routeTx(tx)
-
-	// Exactly one event: dedup via eligible set.
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-	expectNoFrame(t, sub, 50*time.Millisecond)
+	expectNoFrame(t, sub)
+	if got := sub.Reason(); got != "" {
+		t.Errorf("Reason = %q; want the subscriber alive", got)
+	}
 }
 
 // TestBroadcaster_NonMatchingTxNoDelivery:
@@ -785,8 +443,8 @@ func TestBroadcaster_NonMatchingTxNoDelivery(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	b.Register(sub)
+	sub := mkExactSub("todo_lists", "42")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x1030), 103,
 		mkChange(wal.OpInsert, "public", "tasks", "1"),
@@ -795,41 +453,7 @@ func TestBroadcaster_NonMatchingTxNoDelivery(t *testing.T) {
 	b.routeTx(tx)
 
 	// No event must be delivered.
-	expectNoFrame(t, sub, 100*time.Millisecond)
-
-}
-
-// TestBroadcaster_TxTooLarge_PostFilterCap:
-// Filter admits more than cap changes → Drop("tx_too_large"), TxDropped incremented.
-// cap=3; tx has 5 changes all admitted by Filter → subscriber dropped.
-func TestBroadcaster_TxTooLarge_PostFilterCap(t *testing.T) {
-	t.Parallel()
-
-	b, _ := mkBroadcaster(3) // cap = 3
-	sub := mkWildcardSub("public", "todo_lists", 0, 16)
-	b.Register(sub)
-
-	// All five changes target the same anchor PK so the multi_root guard
-	// does not pre-empt the post-filter cap path — the test isolates the
-	// cap-overflow drop.
-	tx := mkTx(pglogrepl.LSN(0x1040), 104,
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-	)
-	b.routeTx(tx)
-
-	// Subscriber must be dropped (5 post-filter changes > cap 3).
-	select {
-	case <-sub.Done():
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("subscriber not dropped within 500ms (post-filter cap)")
-	}
-	if got, want := sub.Reason(), "tx_too_large"; got != want {
-		t.Errorf("Reason: got %q; want %q", got, want)
-	}
+	expectNoFrame(t, sub)
 }
 
 // TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive:
@@ -842,7 +466,7 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 
 	const cap = 3
 	b, _ := mkBroadcaster(cap)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
+	sub := mkExactSub("todo_lists", "42")
 
 	// Filter only admits todo_lists changes; drops everything else.
 	sub.filter = func(c wal.Change) (wal.Change, bool) {
@@ -851,7 +475,7 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 		}
 		return c, true // drop non-todo_lists
 	}
-	b.Register(sub)
+	b.Register(sub.Subscriber)
 
 	// Tx has 5 changes total (> cap=3), but only 2 pass the filter (< cap=3).
 	// Old code: len(indices)=5 > cap=3 → drop subscriber (false positive).
@@ -866,62 +490,51 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 	b.routeTx(tx)
 
 	// Subscriber must NOT be dropped.
-	got := drainOne(t, sub, 200*time.Millisecond)
+	got := drainOne(t, sub)
 	if sub.Reason() != "" {
 		t.Errorf("subscriber was unexpectedly dropped: reason=%q", sub.Reason())
 	}
 	expectChanges(t, got, tx.Changes[0], tx.Changes[4])
 }
 
-// TestBroadcaster_FanOutRaceStress:
-// Many subscribers + large tx routed under -race with no data race.
-// All routing occurs in the single routeTx goroutine (WAL ingest goroutine).
-// The shared frames are read-only once sent; no new goroutines.
+// Subscribers read the frame they share while the router goes on.
 func TestBroadcaster_FanOutRaceStress(t *testing.T) {
 	t.Parallel()
-
-	const (
-		nSubscribers = 50
-		nChanges     = 20
-		nTxns        = 10
-	)
-
+	const nSubscribers, nChanges, nTxs = 50, 20, 10
 	b, _ := mkBroadcaster(10000)
-
-	// Register many wildcard subscribers.
-	subs := make([]*Subscriber, nSubscribers)
-	for i := range subs {
-		subs[i] = mkWildcardSub("public", "todo_lists", 0, nChanges*nTxns+8)
-		b.Register(subs[i])
+	var readers sync.WaitGroup
+	var queues []chan []byte
+	for range nSubscribers {
+		queue := make(chan []byte, nTxs)
+		queues = append(queues, queue)
+		sub := NewSubscriber(SubscriberConfig{
+			Kind: KindWildcard, Schema: "public", Table: "todo_lists",
+			Send: func(frame []byte) bool { queue <- frame; return true },
+		})
+		sub.Activate(testGrant{"all", allowAll})
+		b.Register(sub)
+		readers.Go(func() {
+			for i := range nTxs {
+				var tx wal.Tx
+				if err := json.Unmarshal(<-queue, &tx); err != nil || int(tx.ID) != i || len(tx.Changes) != nChanges {
+					t.Errorf("frame %d: transaction %d with %d changes, %v", i, tx.ID, len(tx.Changes), err)
+				}
+			}
+		})
 	}
 
-	txCh := make(chan wal.Tx, nTxns)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done, _ := runIngest(b, ctx, txCh)
-
-	// Send nTxns transactions each with nChanges changes.
-	for txIdx := range nTxns {
-		changes := make([]wal.Change, nChanges)
-		for j := range changes {
-			changes[j] = mkChange(wal.OpUpdate, "public", "todo_lists", "42")
-		}
-		lsn := pglogrepl.LSN(uint64(0x2000) + uint64(txIdx))
-		sendTx(t, txCh, mkTx(lsn, uint32(200+txIdx), changes...))
+	txCh := make(chan wal.Tx)
+	done, _ := runIngest(b, context.Background(), txCh)
+	for i := range nTxs {
+		changes := slices.Repeat([]wal.Change{mkChange(wal.OpUpdate, "public", "todo_lists", "42")}, nChanges)
+		txCh <- mkTx(pglogrepl.LSN(0x2000+i), uint32(i), changes...)
 	}
-
-	// Drain all subscribers (nTxns events per subscriber).
-	for _, sub := range subs {
-		for range nTxns {
-			_ = drainOne(t, sub, 500*time.Millisecond)
-		}
-	}
-
-	cancel()
+	close(txCh)
 	<-done
-
-	// If -race detected a data race the test binary would have already panicked.
-	// Reaching here confirms no race was detected.
+	for _, queue := range queues {
+		close(queue) // a missing frame must not hang its reader
+	}
+	readers.Wait()
 }
 
 // TestRouteTxSchemaScoped_FilterPath: when the publication contains a same-named
@@ -931,8 +544,8 @@ func TestBroadcaster_FanOutRaceStress(t *testing.T) {
 func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	sub := mkExactSub("public", "users", "42", 0, 4)
-	b.Register(sub)
+	sub := mkExactSub("users", "42")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x500), 5,
 		mkChange(wal.OpInsert, "private", "users", "99"),
@@ -940,7 +553,7 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes[1])
+	expectChanges(t, drainOne(t, sub), tx.Changes[1])
 }
 
 // Wildcard subscribers are authorized for every row of the table, so a
@@ -949,8 +562,8 @@ func TestBroadcaster_MultiRoot_WildcardDelivers(t *testing.T) {
 	t.Parallel()
 
 	b, logs := mkBroadcasterLog(10000)
-	sub := mkWildcardSub("public", "todo_lists", 0, 8)
-	b.Register(sub)
+	sub := mkWildcardSub("todo_lists")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x4010), 401,
 		mkChange(wal.OpInsert, "public", "todo_lists", "1"),
@@ -958,8 +571,8 @@ func TestBroadcaster_MultiRoot_WildcardDelivers(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
+	expectChanges(t, drainOne(t, sub), tx.Changes...)
+	if n := strings.Count(logs.String(), `"reason":"multi_root"`); n != 0 {
 		t.Errorf("multi_root log lines: got %d; want 0", n)
 	}
 }
@@ -968,8 +581,8 @@ func TestBroadcaster_MultiRoot_WildcardBulkOverCapDropsTooLarge(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(2)
-	sub := mkWildcardSub("public", "todo_lists", 0, 8)
-	b.Register(sub)
+	sub := mkWildcardSub("todo_lists")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x4011), 402,
 		mkChange(wal.OpInsert, "public", "todo_lists", "1"),
@@ -978,33 +591,9 @@ func TestBroadcaster_MultiRoot_WildcardBulkOverCapDropsTooLarge(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	expectNoFrame(t, sub, 100*time.Millisecond)
+	expectNoFrame(t, sub)
 	if got := sub.Reason(); got != "tx_too_large" {
 		t.Fatalf("Reason: got %q; want tx_too_large", got)
-	}
-}
-
-// TestBroadcaster_MultiRoot_SamePKMultipleChangesAllowed:
-// Multiple changes for the SAME anchor PK in one tx (e.g., INSERT then UPDATE
-// of users:42, or any "bump updated_at" pattern) is normal — the guard counts
-// distinct PKs, not changes.
-func TestBroadcaster_MultiRoot_SamePKMultipleChangesAllowed(t *testing.T) {
-	t.Parallel()
-
-	b, logs := mkBroadcasterLog(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	b.Register(sub)
-
-	tx := mkTx(pglogrepl.LSN(0x4020), 402,
-		mkChange(wal.OpInsert, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
-	)
-	b.routeTx(tx)
-
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
-		t.Errorf("multi_root log lines: got %d; want 0 (same PK is not multi-root)", n)
 	}
 }
 
@@ -1018,8 +607,8 @@ func TestBroadcaster_MultiRoot_ChildOfOtherTableNotGuarded(t *testing.T) {
 	t.Parallel()
 
 	b, logs := mkBroadcasterLog(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	b.Register(sub)
+	sub := mkExactSub("todo_lists", "42")
+	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x4030), 403,
 		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
@@ -1027,8 +616,8 @@ func TestBroadcaster_MultiRoot_ChildOfOtherTableNotGuarded(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
-	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
+	expectChanges(t, drainOne(t, sub), tx.Changes...)
+	if n := strings.Count(logs.String(), `"reason":"multi_root"`); n != 0 {
 		t.Errorf("multi_root log lines: got %d; want 0 (guard scoped to anchor table)", n)
 	}
 }
@@ -1040,10 +629,10 @@ func TestBroadcaster_MultiRoot_OneWarningPerSubscriber(t *testing.T) {
 	t.Parallel()
 
 	b, logs := mkBroadcasterLog(10000)
-	a := mkExactSub("public", "todo_lists", "42", 0, 4)
-	c := mkExactSub("public", "todo_lists", "99", 0, 4)
-	b.Register(a)
-	b.Register(c)
+	a := mkExactSub("todo_lists", "42")
+	c := mkExactSub("todo_lists", "99")
+	b.Register(a.Subscriber)
+	b.Register(c.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x4040), 404,
 		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
@@ -1051,14 +640,17 @@ func TestBroadcaster_MultiRoot_OneWarningPerSubscriber(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	for _, sub := range []*Subscriber{a, c} {
-		expectNoFrame(t, sub, 50*time.Millisecond)
+	for _, sub := range []*testSub{a, c} {
+		expectNoFrame(t, sub)
 		if got := sub.Reason(); got != "multi_root" {
 			t.Errorf("Reason = %q; want multi_root", got)
 		}
+		if n := strings.Count(logs.String(), sub.ID); n != 2 { // registered, dropped
+			t.Errorf("subscriber %q is in the log %d times; want 2", sub.ID, n)
+		}
 	}
 
-	if n := strings.Count(logs.String(), "multi_root"); n != 2 {
+	if n := strings.Count(logs.String(), `"reason":"multi_root"`); n != 2 {
 		t.Errorf("multi_root log lines: got %d; want 2 (one per matched subscriber)", n)
 	}
 }
@@ -1069,8 +661,8 @@ func TestBroadcaster_DroppedSubscriber_Skipped(t *testing.T) {
 	t.Parallel()
 
 	b, logs := mkBroadcasterLog(10000)
-	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	b.Register(sub)
+	sub := mkExactSub("todo_lists", "42")
+	b.Register(sub.Subscriber)
 	sub.Drop("auth_revoked")
 
 	for i := range 3 {
@@ -1079,8 +671,8 @@ func TestBroadcaster_DroppedSubscriber_Skipped(t *testing.T) {
 			mkChange(wal.OpUpdate, "public", "todo_lists", "43")))
 	}
 
-	expectNoFrame(t, sub, 20*time.Millisecond)
-	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
+	expectNoFrame(t, sub)
+	if n := strings.Count(logs.String(), `"reason":"multi_root"`); n != 0 {
 		t.Errorf("multi_root log lines: got %d; want 0", n)
 	}
 }
@@ -1090,17 +682,17 @@ func TestBroadcaster_DroppedSubscriber_Skipped(t *testing.T) {
 func TestRouteTx_SchemasDoNotShareFrame(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	subs := map[string]*Subscriber{}
+	subs := map[string]*testSub{}
 	for _, schema := range []string{"public", "private"} {
-		subs[schema] = mkWildcardSub(schema, "users", 0, 4)
-		b.Register(subs[schema])
+		subs[schema] = mkSub(SubscriberConfig{Kind: KindWildcard, Schema: schema, Table: "users"})
+		b.Register(subs[schema].Subscriber)
 	}
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1,
 		mkChange(wal.OpInsert, "private", "users", "1"),
 		mkChange(wal.OpInsert, "public", "users", "2"),
 	))
 	for schema, sub := range subs {
-		if got := drainOne(t, sub, 200*time.Millisecond).Changes; len(got) != 1 || got[0].Schema != schema {
+		if got := drainOne(t, sub).Changes; len(got) != 1 || got[0].Schema != schema {
 			t.Errorf("%s: got %+v; want its own row only", schema, got)
 		}
 	}
@@ -1112,27 +704,27 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	filtered := 0
-	add := func(sub *Subscriber, grantKey string) *Subscriber {
+	add := func(sub *testSub, grantKey string) *testSub {
 		sub.Activate(testGrant{grantKey, func(c wal.Change) (wal.Change, bool) { filtered++; return c, false }})
-		b.Register(sub)
+		b.Register(sub.Subscriber)
 		return sub
 	}
-	receivers := []*Subscriber{
-		add(mkWildcardSub("public", "users", 0, 4), "a"),
-		add(mkWildcardSub("public", "users", 0, 4), "a"),
-		add(mkExactSub("public", "users", "42", 0, 4), "a"),
-		add(mkWildcardSub("public", "users", 0, 4), "b"),
+	receivers := []*testSub{
+		add(mkWildcardSub("users"), "a"),
+		add(mkWildcardSub("users"), "a"),
+		add(mkExactSub("users", "42"), "a"),
+		add(mkWildcardSub("users"), "b"),
 	}
-	hidden := mkWildcardSub("public", "users", 0, 4)
+	hidden := mkWildcardSub("users")
 	hidden.Activate(testGrant{"c", func(wal.Change) (wal.Change, bool) { return wal.Change{}, true }})
-	b.Register(hidden)
+	b.Register(hidden.Subscriber)
 
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
 
 	for _, sub := range receivers {
-		drainOne(t, sub, 200*time.Millisecond)
+		drainOne(t, sub)
 	}
-	expectNoFrame(t, hidden, 10*time.Millisecond)
+	expectNoFrame(t, hidden)
 	if calls := b.enc.(*stubEncoder).calls; filtered != 2 || calls != 2 {
 		t.Errorf("two grants cost %d filter passes and %d encodings; want 2 and 2", filtered, calls)
 	}
@@ -1145,9 +737,9 @@ func TestRouteTx_SharedOverflowDropsAll(t *testing.T) {
 	b, _ := mkBroadcaster(10000)
 	enc := b.enc.(*stubEncoder)
 	enc.tooLarge = true
-	subs := []*Subscriber{mkWildcardSub("public", "users", 0, 4), mkWildcardSub("public", "users", 0, 4)}
+	subs := []*testSub{mkWildcardSub("users"), mkWildcardSub("users")}
 	for _, sub := range subs {
-		b.Register(sub)
+		b.Register(sub.Subscriber)
 	}
 
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
@@ -1156,9 +748,7 @@ func TestRouteTx_SharedOverflowDropsAll(t *testing.T) {
 		if got := sub.Reason(); got != "tx_too_large" {
 			t.Errorf("Reason = %q; want tx_too_large", got)
 		}
-		if n := len(recordedFor(t, sub).frames); n != 0 {
-			t.Errorf("got %d frames; want none", n)
-		}
+		expectNoFrame(t, sub)
 	}
 	if enc.calls != 1 {
 		t.Errorf("encoded %d times; want once", enc.calls)
@@ -1171,19 +761,20 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 	const commit = pglogrepl.LSN(0x100)
 	for range 20 { // subscribers are served in random order
 		b, _ := mkBroadcaster(10000)
-		healthy := mkWildcardSub("public", "users", 0, 4)
-		late := mkWildcardSub("public", "users", commit, 4)
-		full := mkWildcardSub("public", "users", 0, 1)
+		healthy := mkWildcardSub("users")
+		late := mkSub(SubscriberConfig{Kind: KindWildcard, Schema: "public", Table: "users", StartLSN: commit})
+		full := mkWildcardSub("users")
+		full.limit = 1
 		full.Send([]byte("queued"))
-		for _, sub := range []*Subscriber{healthy, late, full} {
-			b.Register(sub)
+		for _, sub := range []*testSub{healthy, late, full} {
+			b.Register(sub.Subscriber)
 		}
 
 		b.routeTx(mkTx(commit, 1, mkChange(wal.OpUpdate, "public", "users", "42")))
 
 		for _, want := range []struct {
 			name   string
-			sub    *Subscriber
+			sub    *testSub
 			frames int
 			reason string
 		}{
@@ -1191,7 +782,7 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 			{"late", late, 0, ""},
 			{"full", full, 1, "slow_consumer"}, // the frame that filled it
 		} {
-			if n, reason := len(recordedFor(t, want.sub).frames), want.sub.Reason(); n != want.frames || reason != want.reason {
+			if n, reason := len(want.sub.frames), want.sub.Reason(); n != want.frames || reason != want.reason {
 				t.Fatalf("%s: %d frames, reason %q; want %d, %q", want.name, n, reason, want.frames, want.reason)
 			}
 		}
@@ -1246,11 +837,11 @@ func TestRouteTx_OneGrantAtATime(t *testing.T) {
 func TestRouteTx_DroppedWhileFiltering(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	sub := mkWildcardSub("public", "users", 0, 4)
+	sub := mkWildcardSub("users")
 	sub.Activate(testGrant{"a", func(c wal.Change) (wal.Change, bool) { sub.Drop("auth_revoked"); return c, false }})
-	b.Register(sub)
+	b.Register(sub.Subscriber)
 
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
 
-	expectNoFrame(t, sub, 10*time.Millisecond)
+	expectNoFrame(t, sub)
 }

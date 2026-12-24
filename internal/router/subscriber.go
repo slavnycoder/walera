@@ -3,7 +3,6 @@ package router
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"sync/atomic"
 
 	"github.com/jackc/pglogrepl"
@@ -19,9 +18,6 @@ const (
 	KindWildcard Kind = "wildcard"
 )
 
-// Filter reduces a change to what the subscriber may see; drop hides it.
-type Filter func(c wal.Change) (out wal.Change, drop bool)
-
 // Grant is what a subscriber may see. Subscribers whose grants have equal keys
 // share frames, filtered by the grant of any one of them, so equal keys must mean
 // equal filters. Filter may hide a change or remove its columns, but never alter
@@ -29,6 +25,7 @@ type Filter func(c wal.Change) (out wal.Change, drop bool)
 // among the filtered changes.
 type Grant interface {
 	Key() string
+	// Filter reduces a change to what the subscriber may see; drop hides it.
 	Filter(c wal.Change) (out wal.Change, drop bool)
 }
 
@@ -39,8 +36,6 @@ const (
 )
 
 type SubscriberConfig struct {
-	ID string
-
 	Kind Kind
 
 	Schema string
@@ -62,13 +57,8 @@ type dropReason string
 func (r dropReason) Error() string { return string(r) }
 
 type Subscriber struct {
-	id       string
-	kind     Kind
-	schema   string
-	table    string
-	pk       string
-	startLSN pglogrepl.LSN
-	send     func(frame []byte) bool
+	SubscriberConfig
+	ID string
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -76,30 +66,12 @@ type Subscriber struct {
 	state atomic.Int32
 	// Written once, before state becomes stateLive.
 	grantKey string
-	filter   Filter
+	filter   func(c wal.Change) (out wal.Change, drop bool)
 }
 
 func NewSubscriber(cfg SubscriberConfig) *Subscriber {
-	id := cfg.ID
-	if id == "" {
-		var buf [16]byte
-		if _, err := rand.Read(buf[:]); err != nil {
-			panic("router: crypto/rand.Read failed: " + err.Error())
-		}
-		id = hex.EncodeToString(buf[:])
-	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &Subscriber{
-		id:       id,
-		kind:     cfg.Kind,
-		schema:   cfg.Schema,
-		table:    cfg.Table,
-		pk:       cfg.PK,
-		startLSN: cfg.StartLSN,
-		send:     cfg.Send,
-		ctx:      ctx,
-		cancel:   cancel,
-	}
+	return &Subscriber{SubscriberConfig: cfg, ID: rand.Text(), ctx: ctx, cancel: cancel}
 }
 
 // Activate installs the grant and starts delivery. It returns false when a
@@ -119,22 +91,6 @@ func (s *Subscriber) admit() bool {
 
 // Context is done once the subscriber is dropped.
 func (s *Subscriber) Context() context.Context { return s.ctx }
-
-func (s *Subscriber) ID() string { return s.id }
-
-func (s *Subscriber) Kind() Kind { return s.kind }
-
-func (s *Subscriber) KindString() string { return string(s.kind) }
-
-func (s *Subscriber) Schema() string { return s.schema }
-
-func (s *Subscriber) Table() string { return s.table }
-
-func (s *Subscriber) PK() string { return s.pk }
-
-func (s *Subscriber) StartLSN() pglogrepl.LSN { return s.startLSN }
-
-func (s *Subscriber) Send(frame []byte) bool { return s.send(frame) }
 
 func (s *Subscriber) Done() <-chan struct{} { return s.ctx.Done() }
 

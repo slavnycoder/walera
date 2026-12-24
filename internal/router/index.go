@@ -1,6 +1,10 @@
 package router
 
-import "sync"
+import (
+	"maps"
+	"slices"
+	"sync"
+)
 
 // index maps a channel key to its subscribers. One RWMutex is enough
 // at Walera's scale; lookups take the read lock and copy out.
@@ -36,24 +40,7 @@ func (idx *index) Lookup(key string) []*Subscriber {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	subs := idx.subs[key]
-	if len(subs) == 0 {
-		return nil
-	}
-	out := make([]*Subscriber, 0, len(subs))
-	for sub := range subs {
-		out = append(out, sub)
-	}
-	return out
-}
-
-func (idx *index) Len() int {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-	total := 0
-	for _, subs := range idx.subs {
-		total += len(subs)
-	}
-	return total
+	return slices.AppendSeq(make([]*Subscriber, 0, len(subs)), maps.Keys(subs))
 }
 
 func (idx *index) Snapshot() []*Subscriber {
@@ -61,9 +48,7 @@ func (idx *index) Snapshot() []*Subscriber {
 	defer idx.mu.RUnlock()
 	var out []*Subscriber
 	for _, subs := range idx.subs {
-		for sub := range subs {
-			out = append(out, sub)
-		}
+		out = slices.AppendSeq(out, maps.Keys(subs))
 	}
 	return out
 }

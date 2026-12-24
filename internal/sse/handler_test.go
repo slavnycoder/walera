@@ -260,14 +260,14 @@ func TestHandler_ExactRoute_Headers(t *testing.T) {
 	}
 
 	sub := kit.bc.waitSubs(t, 1)[0]
-	if sub.Kind() != router.KindExact {
-		t.Errorf("sub.Kind = %q; want %q", sub.Kind(), router.KindExact)
+	if sub.Kind != router.KindExact {
+		t.Errorf("sub.Kind = %q; want %q", sub.Kind, router.KindExact)
 	}
-	if sub.Table() != "users" {
-		t.Errorf("sub.Table = %q; want %q", sub.Table(), "users")
+	if sub.Table != "users" {
+		t.Errorf("sub.Table = %q; want %q", sub.Table, "users")
 	}
-	if sub.PK() != "42" {
-		t.Errorf("sub.PK = %q; want %q", sub.PK(), "42")
+	if sub.PK != "42" {
+		t.Errorf("sub.PK = %q; want %q", sub.PK, "42")
 	}
 	sub.Drop("test")
 
@@ -312,14 +312,14 @@ func TestHandler_WildcardRoute_Headers(t *testing.T) {
 	}
 
 	sub := kit.bc.waitSubs(t, 1)[0]
-	if sub.Kind() != router.KindWildcard {
-		t.Errorf("sub.Kind = %q; want %q", sub.Kind(), router.KindWildcard)
+	if sub.Kind != router.KindWildcard {
+		t.Errorf("sub.Kind = %q; want %q", sub.Kind, router.KindWildcard)
 	}
-	if sub.Table() != "users" {
-		t.Errorf("sub.Table = %q; want %q", sub.Table(), "users")
+	if sub.Table != "users" {
+		t.Errorf("sub.Table = %q; want %q", sub.Table, "users")
 	}
-	if sub.PK() != "" {
-		t.Errorf("sub.PK = %q; want empty (wildcard)", sub.PK())
+	if sub.PK != "" {
+		t.Errorf("sub.PK = %q; want empty (wildcard)", sub.PK)
 	}
 	sub.Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -427,7 +427,7 @@ func TestHandler_SinceLSN_ReachesSubscriber(t *testing.T) {
 	srv := newTestServer(t, kit.h)
 
 	openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42?since_lsn=16/B374D848")
-	if got := kit.bc.waitSubs(t, 1)[0].StartLSN().String(); got != "16/B374D848" {
+	if got := kit.bc.waitSubs(t, 1)[0].StartLSN.String(); got != "16/B374D848" {
 		t.Errorf("StartLSN = %s; want 16/B374D848", got)
 	}
 }

@@ -16,14 +16,6 @@ func validBroadcasterDeps() Deps {
 	}
 }
 
-func validBroadcasterConfig() Config {
-	return Config{
-		ExactBuffer:     16,
-		WildcardBuffer:  16,
-		MaxChangesPerTx: 10000,
-	}
-}
-
 func TestNewBroadcaster_PanicsOnNilDeps(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -48,7 +40,7 @@ func TestNewBroadcaster_PanicsOnNilDeps(t *testing.T) {
 			deps := validBroadcasterDeps()
 			tc.mutate(&deps)
 			assertPanicsWithValue(t, tc.wantMsg, func() {
-				_ = New(validBroadcasterConfig(), deps)
+				_ = New(Config{}, deps)
 			})
 		})
 	}

@@ -151,8 +151,8 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	releaseOpen()
 	h.writeSSEHeaders(w, r)
 	h.logger.Info().
-		Str("subscriber_id", sub.ID()).
-		Str("kind", sub.KindString()).
+		Str("subscriber_id", sub.ID).
+		Str("kind", string(sub.Kind)).
 		Str("channel", channel).
 		Str("table", sc.Table).
 		Str("pk", sc.PK).
@@ -187,7 +187,7 @@ func (h *Handler) newQueue(kind router.Kind) (queue chan []byte, send func(frame
 // nobody but itself and is dropped by the write deadline.
 func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Subscriber, queue chan []byte, snapshot []byte) {
 	rc := http.NewResponseController(w)
-	kind := sub.KindString()
+	kind := string(sub.Kind)
 
 	write := func(frames ...[]byte) error {
 		left := 0 // bytes still covered by the current deadline
@@ -220,7 +220,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 		sub.Drop("client_closed") // the first drop wins
 		reason := sub.Reason()
 		h.metrics.SubscriberDisconnects(reason).Inc()
-		h.logger.Info().Str("subscriber_id", sub.ID()).Str("reason", reason).Msg("sse subscriber disconnected")
+		h.logger.Info().Str("subscriber_id", sub.ID).Str("reason", reason).Msg("sse subscriber disconnected")
 	}()
 
 	if err := write(preludeFrame, snapshot); err != nil {

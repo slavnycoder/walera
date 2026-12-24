@@ -103,14 +103,14 @@ func NewSubscriber(cfg SubscriberConfig, deps SubscriberDeps) *Subscriber {
 	}
 }
 
-func (s *Subscriber) ID() string { return s.Sub.ID() }
+func (s *Subscriber) ID() string { return s.Sub.ID }
 
 // Recheck compares a fresh answer with the grant the stream was opened with.
 // A client cannot patch its state to a different grant, so any difference
 // drops the subscriber and the client reconnects for a new snapshot.
 func (s *Subscriber) Recheck(fresh *Whitelist) bool {
 	switch {
-	case fresh == nil || fresh.UserID != s.grant.UserID || fresh.Tables[s.Sub.Table()] == nil:
+	case fresh == nil || fresh.UserID != s.grant.UserID || fresh.Tables[s.Sub.Table] == nil:
 		s.Sub.Drop("auth_revoked")
 		return false
 	case !s.grant.SameTables(fresh):
@@ -207,7 +207,7 @@ func (s *Subscriber) logRefreshError(err error, attempt int) {
 	}
 	s.log.Warn().
 		Err(err).
-		Str("subscriber_id", s.Sub.ID()).
+		Str("subscriber_id", s.Sub.ID).
 		Str("user_id", s.grant.UserID).
 		Str("result", refreshResultLabel(err)).
 		Int("attempt", attempt).
