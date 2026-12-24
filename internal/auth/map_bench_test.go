@@ -23,11 +23,9 @@ func BenchmarkParseWhitelist(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				grant, err := ParseWhitelist(body)
-				if err != nil {
+				if _, err := ParseWhitelist(body); err != nil {
 					b.Fatal(err)
 				}
-				_ = grant.Grant.Key()
 			}
 		})
 	}

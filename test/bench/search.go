@@ -1,12 +1,12 @@
 package main
 
 // outcome is what one step says about the load it ran at.
-type outcome int
+type outcome string
 
 const (
-	passed outcome = iota
-	failed
-	invalid // the stand was the limit, not Walera
+	passed  outcome = "passed"
+	failed  outcome = "failed"
+	invalid outcome = "invalid" // the stand was the limit, not Walera
 )
 
 // ceiling is the highest load that passed. Exact is false when nothing failed
@@ -26,7 +26,7 @@ const (
 // When start itself fails, it goes down first. A failure is final only if twice
 // the load fails too: Walera batches writes, so more load can be easier.
 func findCeiling(start, limit float64, step func(load float64) outcome) ceiling {
-	good, bad := 0.0, 0.0
+	good, bad, exact := 0.0, 0.0, true
 	var dips []float64
 	for load, i := start, 0; good == 0; load, i = load/2, i+1 {
 		if i > maxHalving {
@@ -57,18 +57,9 @@ func findCeiling(start, limit float64, step func(load float64) outcome) ceiling 
 			}
 			bad = load
 		case invalid:
-			// Something between the two may still be measured.
-			c := bisect(good, load, false, step)
-			c.Dips = dips
-			return c
+			bad, exact = load, false // something between the two may still be measured
 		}
 	}
-	c := bisect(good, bad, true, step)
-	c.Dips = dips
-	return c
-}
-
-func bisect(good, bad float64, exact bool, step func(load float64) outcome) ceiling {
 	for bad/good > precision {
 		mid := (good + bad) / 2
 		switch step(mid) {
@@ -80,5 +71,5 @@ func bisect(good, bad float64, exact bool, step func(load float64) outcome) ceil
 			bad, exact = mid, false
 		}
 	}
-	return ceiling{Load: good, Exact: exact}
+	return ceiling{Load: good, Exact: exact, Dips: dips}
 }

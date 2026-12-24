@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net"
 	"net/http"
 	"strconv"
@@ -98,15 +98,11 @@ func (c *clients) problem(what string) {
 func (c *clients) snapshotProblems() map[string]int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make(map[string]int, len(c.problems))
-	for k, v := range c.problems {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(c.problems)
 }
 
 // open returns once the stream is accepted; it is read in the background until
-// close. A stream that ends earlier is a problem.
+// close. Cancelling its context closes the connection. A stream that ends earlier is a problem.
 func (c *clients) open(ctx context.Context, s *stream) error {
 	ctx, cancel := context.WithCancel(ctx)
 	start := time.Now()
@@ -114,7 +110,7 @@ func (c *clients) open(ctx context.Context, s *stream) error {
 	if s.h2 {
 		connect = c.connectH2
 	}
-	body, err := connect(ctx, s)
+	r, err := connect(ctx, s)
 	if err != nil {
 		cancel()
 		return err
@@ -123,12 +119,12 @@ func (c *clients) open(ctx context.Context, s *stream) error {
 	s.cancel, s.done = cancel, make(chan struct{})
 	go func() {
 		defer close(s.done)
-		defer body.Close()
+		defer cancel()
 		if s.slow {
 			<-ctx.Done()
 			return
 		}
-		err := c.read(body, s)
+		err := c.read(r, s)
 		if ctx.Err() == nil {
 			c.problem(fmt.Sprintf("stream ended: %v", err))
 		}
@@ -143,17 +139,9 @@ func (s *stream) close() {
 	}
 }
 
-type connBody struct {
-	io.Reader
-	conn net.Conn
-	stop func() bool
-}
-
-func (b *connBody) Close() error { b.stop(); return b.conn.Close() }
-
 // connect speaks HTTP/1.1 over a bare connection: net/http would need three
 // goroutines a stream, and the stand must stay cheaper than the server.
-func (c *clients) connect(ctx context.Context, s *stream) (io.ReadCloser, error) {
+func (c *clients) connect(ctx context.Context, s *stream) (*bufio.Reader, error) {
 	// One address has ports for only 28,000 connections.
 	ip := net.IPv4(127, 0, 0, byte(2+c.nextIP.Add(1)%8))
 	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: ip}, Timeout: 20 * time.Second}
@@ -161,33 +149,28 @@ func (c *clients) connect(ctx context.Context, s *stream) (io.ReadCloser, error)
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	fail := func(err error) (io.ReadCloser, error) {
-		stop()
-		conn.Close()
-		return nil, err
-	}
+	context.AfterFunc(ctx, func() { conn.Close() })
 	if s.slow {
 		_ = conn.(*net.TCPConn).SetReadBuffer(4 << 10)
 	}
 	_, err = fmt.Fprintf(conn, "GET /sse/v1/%s HTTP/1.1\r\nHost: bench\r\nAuthorization: Bearer %s\r\n\r\n", s.channel, s.user)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	r := bufio.NewReaderSize(conn, readBuffer)
 	resp, err := http.ReadResponse(r, nil)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fail(fmt.Errorf("status %d", resp.StatusCode))
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-	return &connBody{Reader: r, conn: conn, stop: stop}, nil
+	return r, nil
 }
 
-func (c *clients) connectH2(ctx context.Context, s *stream) (io.ReadCloser, error) {
+func (c *clients) connectH2(ctx context.Context, s *stream) (*bufio.Reader, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+c.addr+"/sse/v1/"+s.channel, nil)
 	if err != nil {
 		return nil, err
@@ -198,25 +181,17 @@ func (c *clients) connectH2(ctx context.Context, s *stream) (io.ReadCloser, erro
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	return resp.Body, nil
+	return bufio.NewReaderSize(resp.Body, readBuffer), nil
 }
 
 const readBuffer = 4 << 10
 
 // read returns the reason the stream ended.
-func (c *clients) read(body io.Reader, s *stream) error {
-	r, ok := body.(*connBody)
-	var br *bufio.Reader
-	if ok {
-		br = r.Reader.(*bufio.Reader)
-	} else {
-		br = bufio.NewReaderSize(body, readBuffer)
-	}
+func (c *clients) read(r *bufio.Reader, s *stream) error {
 	var end error
-	err := readFrames(br, func(event string, head []byte, size int) {
+	err := readFrames(r, func(event string, head []byte, size int) {
 		switch event {
 		case "error", "shutdown":
 			end = fmt.Errorf("%s %s", event, head)

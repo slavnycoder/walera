@@ -41,7 +41,7 @@ func TestJudge(t *testing.T) {
 		{"the load was not there", with(func(r *result) { r.LateMs = 600 }), false, invalid},
 	} {
 		if got, why := judge(tc.r, tc.anyLatency, 4, 4); got != tc.want {
-			t.Errorf("%s: got %d %v, want %d", tc.name, got, why, tc.want)
+			t.Errorf("%s: got %s %v, want %s", tc.name, got, why, tc.want)
 		}
 	}
 }

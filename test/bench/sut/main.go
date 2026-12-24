@@ -4,12 +4,10 @@ package main
 import (
 	"context"
 	"net/http"
-	_ "net/http/pprof" //nolint:gosec // on loopback, for the stand only
+	_ "net/http/pprof"
 	"os"
-	"os/signal"
 	"runtime"
 	"strconv"
-	"syscall"
 
 	"github.com/rs/zerolog"
 
@@ -36,20 +34,16 @@ func main() {
 	runtime.SetMutexProfileFraction(100)
 	runtime.SetBlockProfileRate(100_000) // ns
 	go func() {
-		err := http.ListenAndServe(os.Getenv("BENCH_PPROF_ADDR"), nil) //nolint:gosec // loopback
+		err := http.ListenAndServe(os.Getenv("BENCH_PPROF_ADDR"), nil)
 		logger.Fatal().Err(err).Msg("pprof")
 	}()
 
 	app.FitMemory(cfg, logger)
 	logger = logger.Level(cfg.LogLevel)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	ctx := context.Background() // the stand kills it
 	if err := app.PrepareDatabase(ctx, cfg.WAL, logger); err != nil {
 		logger.Fatal().Err(err).Msg("failed to prepare PostgreSQL")
 	}
-	a := app.InitializeApp(*cfg, logger)
-	if err := a.Run(ctx); err != nil {
-		logger.Fatal().Err(err).Msg("walera failed")
-	}
-	a.Shutdown()
+	err = app.InitializeApp(*cfg, logger).Run(ctx)
+	logger.Fatal().Err(err).Msg("walera failed")
 }

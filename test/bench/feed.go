@@ -77,7 +77,7 @@ func (f feed) run(ctx context.Context, dsn string) (late time.Duration, err erro
 		if pool[i], err = pgx.Connect(ctx, dsn); err != nil {
 			return 0, err
 		}
-		defer pool[i].Close(context.WithoutCancel(ctx)) //nolint:errcheck
+		defer pool[i].Close(context.WithoutCancel(ctx))
 		if f.async {
 			if _, err := pool[i].Exec(ctx, "SET synchronous_commit = off"); err != nil {
 				return 0, err

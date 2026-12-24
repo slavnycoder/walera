@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -41,13 +40,11 @@ CHECKPOINT`
 const grantAll = `{"orders":["id","customer_name","total_cents","status","version","updated_at"],` +
 	`"docs":["doc","bin","nums","tags","updated_at"],"bulk":["n","note"]}`
 
-const steady = 20 * time.Second
-
 // basic is what most scenarios share.
 func basic(streams []*stream, feeds ...feed) plan {
 	return plan{
 		streams: streams, feeds: feeds,
-		warm: 5 * time.Second, window: steady, drain: 10 * time.Second,
+		warm: 5 * time.Second, window: 20 * time.Second, drain: 10 * time.Second,
 		auth: backend{delay: time.Millisecond, tables: func(string) string { return grantAll }},
 	}
 }
@@ -66,10 +63,10 @@ func onTable(g *group) func(int, *stream) {
 	return func(_ int, s *stream) { s.channel, s.group = "orders/all", g }
 }
 
-// updateOrder changes one of the rows from first on, in turn.
-func updateOrder(first, rows int64, to func(row int64) []*group) func(i int64) change {
+// updateOrder changes the first rows in turn.
+func updateOrder(rows int64, to func(row int64) []*group) func(i int64) change {
 	return func(i int64) change {
-		row := first + i%rows
+		row := 1 + i%rows
 		return change{
 			sql:  "UPDATE orders SET version = version + 1, total_cents = total_cents + 1, updated_at = now() WHERE id = $1",
 			args: []any{row}, to: to(row),
@@ -85,18 +82,18 @@ func updateBulk(rows int) func(int64) change {
 	}
 }
 
-func sharedTable(streams int, h2 bool) func(load float64) plan {
+func sharedTable(h2 bool) func(load float64) plan {
 	return func(rate float64) plan {
 		g := &group{}
-		return basic(many(streams, func(i int, s *stream) { onTable(g)(i, s); s.h2 = h2 }),
-			feed{rate: rate, tx: updateOrder(1, 1000, always(g))})
+		return basic(many(1000, func(i int, s *stream) { onTable(g)(i, s); s.h2 = h2 }),
+			feed{rate: rate, tx: updateOrder(1000, always(g))})
 	}
 }
 
 // distinctGrants is shared-table with a grant of its own for each stream.
 func distinctGrants(tables func(user string) string) func(load float64) plan {
 	return func(rate float64) plan {
-		p := sharedTable(1000, false)(rate)
+		p := sharedTable(false)(rate)
 		for i, s := range p.streams {
 			s.user = "u" + strconv.Itoa(i)
 		}
@@ -109,7 +106,7 @@ func bulkUpdate(anyLatency bool) func(load float64) plan {
 	return func(rows float64) plan {
 		g := &group{}
 		p := basic(many(100, onTable(g)),
-			feed{rate: 10, tx: updateOrder(1, 1000, always(g))},
+			feed{rate: 10, tx: updateOrder(1000, always(g))},
 			feed{count: 1, after: 7 * time.Second, tx: updateBulk(int(rows))})
 		p.drain, p.anyLatency = time.Minute, anyLatency
 		return p
@@ -169,7 +166,7 @@ func mixed(load float64) plan {
 		}
 	})
 	p := basic(streams,
-		feed{rate: 50 * load, tx: updateOrder(1, changed, func(row int64) []*group { return []*group{table, rows[row]} })},
+		feed{rate: 50 * load, tx: updateOrder(changed, func(row int64) []*group { return []*group{table, rows[row]} })},
 		feed{count: 1, after: 10 * time.Second, tx: updateBulk(5000)})
 	p.churn = float64(len(streams)) * 0.01 / 60
 	p.auth.delay, p.auth.tables = 20*time.Millisecond, roleGrant
@@ -177,8 +174,8 @@ func mixed(load float64) plan {
 	return p
 }
 
-// snapshotDB is set once by main; the backend reads versions from it.
-var snapshotDB *pgxpool.Pool
+// db is set once by main.
+var db *pgxpool.Pool
 
 func orderSnapshot(channel string) []byte {
 	_, pk, _ := strings.Cut(channel, ":")
@@ -187,15 +184,15 @@ func orderSnapshot(channel string) []byte {
 		return []byte(`{"version":0}`) // a table stream
 	}
 	var version int64
-	if err := snapshotDB.QueryRow(context.Background(), "SELECT version FROM orders WHERE id = $1", id).Scan(&version); err != nil {
+	if err := db.QueryRow(context.Background(), "SELECT version FROM orders WHERE id = $1", id).Scan(&version); err != nil {
 		return nil
 	}
 	return fmt.Appendf(nil, `{"version":%d}`, version)
 }
 
 var scenarios = []scenario{
-	{"shared-table", "tx/s", 25, 5000, sharedTable(1000, false)},
-	{"shared-table-h2", "tx/s", 25, 5000, sharedTable(1000, true)},
+	{"shared-table", "tx/s", 25, 5000, sharedTable(false)},
+	{"shared-table-h2", "tx/s", 25, 5000, sharedTable(true)},
 	{"distinct-grants", "tx/s", 5, 5000, distinctGrants(func(user string) string {
 		return strings.Replace(grantAll, `{"orders":[`, `{"orders":["extra_`+user+`",`, 1)
 	})},
@@ -209,7 +206,7 @@ var scenarios = []scenario{
 			rows[i+1] = &group{}
 			s.channel, s.group = "orders/"+strconv.Itoa(i+1), rows[i+1]
 		})
-		return basic(streams, feed{rate: rate, tx: updateOrder(1, n, func(row int64) []*group { return rows[row : row+1] })})
+		return basic(streams, feed{rate: rate, tx: updateOrder(n, func(row int64) []*group { return rows[row : row+1] })})
 	}},
 	{"idle", "streams", 1000, 49_900, func(n float64) plan {
 		g := &group{}
@@ -221,7 +218,7 @@ var scenarios = []scenario{
 			onTable(g)(i, s)
 			streams = append(streams, s)
 		}
-		p := basic(streams, feed{rate: 100, tx: updateOrder(1, 1000, always(g))})
+		p := basic(streams, feed{rate: 100, tx: updateOrder(1000, always(g))})
 		p.window = 70 * time.Second // every grant is checked again once a minute
 		return p
 	}},
@@ -240,16 +237,15 @@ var scenarios = []scenario{
 	}},
 	{"burst", "tx at once", 50, 20_000, func(n float64) plan {
 		g := &group{}
-		p := basic(many(2000, func(i int, s *stream) {
+		return basic(many(2000, func(i int, s *stream) {
 			s.channel, s.group = "orders/all", g
 			if i%2 == 0 {
 				s.channel = "orders/1"
 			}
-		}), feed{count: int64(n), after: 10 * time.Second, async: true, tx: updateOrder(1, 1, always(g))})
-		return p
+		}), feed{count: int64(n), after: 10 * time.Second, async: true, tx: updateOrder(1, always(g))})
 	}},
 	{"slow-clients", "% of clients", 1, 50, func(percent float64) plan {
-		p := sharedTable(1000, false)(slowClientsRate)
+		p := sharedTable(false)(slowClientsRate)
 		for i := range int(math.Ceil(percent * 10)) {
 			p.streams[i].slow, p.streams[i].group = true, nil
 		}
@@ -262,7 +258,7 @@ var scenarios = []scenario{
 	{"churn", "reconnects/s", 5, 20_000, func(rate float64) plan {
 		const n = 2000
 		p := basic(many(n, func(i int, s *stream) { s.channel, s.row = "orders/"+strconv.Itoa(i+1), int64(i+1) }),
-			feed{rate: 100, tx: updateOrder(1, n, always())})
+			feed{rate: 100, tx: updateOrder(n, always())})
 		p.churn, p.auth.snapshot = rate, orderSnapshot
 		return p
 	}},
@@ -270,7 +266,7 @@ var scenarios = []scenario{
 		const ttl = 2 // whole seconds, so the number of streams sets the rate
 		streams := int(rate * ttl)
 		g := &group{}
-		p := basic(many(streams, onTable(g)), feed{rate: 1, tx: updateOrder(1, 1000, always(g))})
+		p := basic(many(streams, onTable(g)), feed{rate: 1, tx: updateOrder(1000, always(g))})
 		tables := map[string][]string{"orders": {"version"}}
 		for t := range 49 {
 			for c := range 30 {
@@ -287,7 +283,7 @@ var scenarios = []scenario{
 		g := &group{}
 		payload := strings.Repeat("x", 64<<10)
 		return basic(many(100, onTable(g)),
-			feed{rate: 10, tx: updateOrder(1, 1000, always(g))},
+			feed{rate: 10, tx: updateOrder(1000, always(g))},
 			feed{rate: mb * 16, tx: func(i int64) change {
 				return change{sql: "UPDATE foreign_log SET payload = $2 WHERE id = $1", args: []any{1 + i%1000, payload}}
 			}})
@@ -299,34 +295,19 @@ var scenarios = []scenario{
 var slowClientsRate = 50.0
 
 func prepareDatabase(ctx context.Context) error {
-	var conn *pgx.Conn
-	var err error
 	for range 300 { // the server restarts once while it is being initialized
-		if conn, err = pgx.Connect(ctx, pgDSN); err == nil {
+		if db.Ping(ctx) == nil {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if err != nil {
-		return err
-	}
-	defer conn.Close(ctx) //nolint:errcheck
-	return execAll(ctx, conn, schema)
-}
-
-func resetDatabase(ctx context.Context) error {
-	conn, err := pgx.Connect(ctx, pgDSN)
-	if err != nil {
-		return err
-	}
-	defer conn.Close(ctx) //nolint:errcheck
-	return execAll(ctx, conn, reset)
+	return execAll(ctx, schema)
 }
 
 // execAll runs the statements one by one: VACUUM refuses a transaction.
-func execAll(ctx context.Context, conn *pgx.Conn, statements string) error {
+func execAll(ctx context.Context, statements string) error {
 	for statement := range strings.SplitSeq(strings.TrimSuffix(statements, ";"), ";") {
-		if _, err := conn.Exec(ctx, statement); err != nil {
+		if _, err := db.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("%s: %w", strings.TrimSpace(statement), err)
 		}
 	}

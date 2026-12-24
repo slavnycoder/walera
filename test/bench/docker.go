@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -108,45 +107,29 @@ func ticks(s string) time.Duration {
 	return time.Duration(n) * 10 * time.Millisecond
 }
 
-// cpuNames turns "0,2-3" into the names of /proc/stat.
-func cpuNames(cpus string) (map[string]bool, error) {
+// cpuNames turns "0,2-3", which Docker has accepted, into the names of /proc/stat.
+func cpuNames(cpus string) map[string]bool {
 	want := make(map[string]bool)
 	for part := range strings.SplitSeq(cpus, ",") {
 		lo, hi, ok := strings.Cut(part, "-")
 		if !ok {
 			hi = lo
 		}
-		a, err1 := strconv.Atoi(lo)
-		b, err2 := strconv.Atoi(hi)
-		if err1 != nil || err2 != nil {
-			return nil, fmt.Errorf("CPU list %q", cpus)
-		}
+		a, _ := strconv.Atoi(lo)
+		b, _ := strconv.Atoi(hi)
 		for ; a <= b; a++ {
 			want["cpu"+strconv.Itoa(a)] = true
 		}
 	}
-	return want, nil
-}
-
-func countCPUs(cpus string) int {
-	names, _ := cpuNames(cpus)
-	return len(names)
+	return want
 }
 
 // busy is the time the given CPUs were not idle, whoever used them.
-func busy(cpus string) (time.Duration, error) {
-	want, err := cpuNames(cpus)
-	if err != nil {
-		return 0, err
-	}
-	f, err := os.Open("/proc/stat")
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	var total time.Duration
-	for lines := bufio.NewScanner(f); lines.Scan(); {
-		v := strings.Fields(lines.Text())
+func busy(cpus string) (total time.Duration) {
+	want := cpuNames(cpus)
+	raw, _ := os.ReadFile("/proc/stat")
+	for line := range strings.Lines(string(raw)) {
+		v := strings.Fields(line)
 		if len(v) < 9 || !want[v[0]] {
 			continue
 		}
@@ -154,5 +137,5 @@ func busy(cpus string) (time.Duration, error) {
 			total += ticks(v[i])
 		}
 	}
-	return total, nil
+	return total
 }

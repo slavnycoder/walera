@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -15,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -64,7 +65,7 @@ type options struct {
 // result is one step, as saved in result.json. CPU is in cores, over the window.
 type result struct {
 	Load     float64        `json:"load"`
-	Outcome  string         `json:"outcome"`
+	Outcome  outcome        `json:"outcome"`
 	Reasons  []string       `json:"reasons,omitempty"`
 	Streams  int            `json:"streams"`
 	FramesPS float64        `json:"frames_per_s"`
@@ -100,23 +101,13 @@ type usage struct {
 	waleraCPUs, pgCPUs                time.Duration // busy with anything
 }
 
-func readUsage(walera, postgres *container, opt options) (usage, error) {
-	waleraCPUs, err := busy(opt.cpus)
-	if err != nil {
-		return usage{}, err
-	}
-	pgCPUs, err := busy(opt.pgCPUs)
-	if err != nil {
-		return usage{}, err
-	}
+func readUsage(walera, postgres *container, opt options) usage {
 	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
-		return usage{}, err
-	}
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
 	return usage{
 		at: time.Now(), walera: walera.cpu(), postgres: postgres.cpu(), walsender: postgres.walsenderCPU(),
-		self: time.Duration(ru.Utime.Nano() + ru.Stime.Nano()), waleraCPUs: waleraCPUs, pgCPUs: pgCPUs,
-	}, nil
+		self: time.Duration(ru.Utime.Nano() + ru.Stime.Nano()), waleraCPUs: busy(opt.cpus), pgCPUs: busy(opt.pgCPUs),
+	}
 }
 
 // diskFree keeps the stand from filling the developer's disk.
@@ -181,7 +172,7 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	if err := diskFree("/", minDiskFree); err != nil {
 		return res, err
 	}
-	if err := resetDatabase(ctx); err != nil {
+	if err := execAll(ctx, reset); err != nil {
 		return res, err
 	}
 	ln, err := net.Listen("tcp", authAddr)
@@ -216,21 +207,19 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	stepCtx, stopFeeds := context.WithCancel(ctx)
 	defer stopFeeds()
 	var feeds, events sync.WaitGroup
+	var mu sync.Mutex // of the next two
 	var feedErr error
-	var lateNs atomic.Int64
-	var once sync.Once
+	var late time.Duration
 	for _, f := range p.feeds {
 		wg := &feeds
 		if f.count > 0 {
 			wg = &events
 		}
 		wg.Go(func() {
-			late, err := f.run(stepCtx, pgDSN)
-			if err != nil {
-				once.Do(func() { feedErr = err })
-			}
-			for old := lateNs.Load(); int64(late) > old && !lateNs.CompareAndSwap(old, int64(late)); old = lateNs.Load() {
-			}
+			l, err := f.run(stepCtx, pgDSN)
+			mu.Lock()
+			defer mu.Unlock()
+			late, feedErr = max(late, l), cmp.Or(feedErr, err)
 		})
 	}
 	if p.storm {
@@ -242,10 +231,7 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 
 	time.Sleep(p.warm)
 	cl.from.Store(time.Now().UnixNano())
-	before, err := readUsage(walera, postgres, opt)
-	if err != nil {
-		return res, err
-	}
+	before := readUsage(walera, postgres, opt)
 	var profiles sync.WaitGroup
 	if opt.image == "" {
 		profiles.Go(func() {
@@ -263,10 +249,7 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 		res.PeakMB = max(res.PeakMB, walera.peakMB()) // gone together with a dead container
 	}
 	events.Wait() // a bulk update may outlast the window
-	after, err := readUsage(walera, postgres, opt)
-	if err != nil {
-		return res, err
-	}
+	after := readUsage(walera, postgres, opt)
 	cl.to.Store(time.Now().UnixNano())
 	profiles.Wait()
 	stopLag()
@@ -279,7 +262,7 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	if feedErr != nil {
 		return res, fmt.Errorf("writer: %w", feedErr)
 	}
-	res.LateMs = ms(time.Duration(lateNs.Load()))
+	res.LateMs = ms(late)
 
 	for end := time.Now().Add(p.drain); time.Now().Before(end) && walera.state(ctx) == ""; time.Sleep(100 * time.Millisecond) {
 		if missing, err := undelivered(ctx, p.streams); err != nil {
@@ -322,9 +305,7 @@ func finish(ctx context.Context, res result, p plan, cl *clients, walera *contai
 	logs, _ := docker(ctx, "logs", "--tail", "200", walera.id)
 	_ = os.WriteFile(filepath.Join(dir, "walera.log"), []byte(logs), 0o600)
 
-	var out outcome
-	out, res.Reasons = judge(res, p.anyLatency, runtime.NumCPU(), countCPUs(opt.pgCPUs))
-	res.Outcome = [...]string{"passed", "failed", "invalid"}[out]
+	res.Outcome, res.Reasons = judge(res, p.anyLatency, runtime.NumCPU(), len(cpuNames(opt.pgCPUs)))
 	raw, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return res, err
@@ -392,10 +373,7 @@ func lagGrows(mb []int64) bool {
 
 func ms(d time.Duration) float64 { return round(float64(d) / float64(time.Millisecond)) }
 
-func round(v float64) float64 {
-	v, _ = strconv.ParseFloat(strconv.FormatFloat(v, 'f', 2, 64), 64)
-	return v
-}
+func round(v float64) float64 { return math.Round(v*100) / 100 }
 
 func openAll(ctx context.Context, cl *clients, streams []*stream, parallel int) {
 	var wg sync.WaitGroup
@@ -460,11 +438,11 @@ func undelivered(ctx context.Context, streams []*stream) (missing int, err error
 	if len(rows) == 0 {
 		return missing, nil
 	}
-	conn, err := pgx.Connect(ctx, pgDSN)
+	conn, err := pgx.Connect(ctx, pgDSN) // the pool may be busy with the snapshots of churn
 	if err != nil {
 		return 0, err
 	}
-	defer conn.Close(ctx) //nolint:errcheck
+	defer conn.Close(ctx)
 	found, err := conn.Query(ctx, "SELECT id, version FROM orders")
 	if err != nil {
 		return 0, err
@@ -489,7 +467,7 @@ func watchLag(ctx context.Context) (mb []int64) {
 	if err != nil {
 		return nil
 	}
-	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck
+	defer conn.Close(context.WithoutCancel(ctx))
 	for {
 		var lag *int64
 		err := conn.QueryRow(ctx, `SELECT max(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn))::bigint FROM pg_replication_slots`).Scan(&lag)

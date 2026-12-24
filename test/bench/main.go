@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -42,7 +43,6 @@ func main() {
 	list := flag.Bool("list", false, "print the scenarios and exit")
 	smoke := flag.Bool("smoke", false, "one step of each scenario at its smallest load")
 	runs := flag.Int("runs", 3, "how many times to look for the ceiling")
-	out := flag.String("out", "testbin/bench", "directory for the results")
 	env := flag.String("env", "", "comma-separated NAME=value for Walera, e.g. GOGC=400")
 	flag.Float64Var(&slowClientsRate, "slow-clients-rate", slowClientsRate, "tx/s of the slow-clients scenario")
 	flag.StringVar(&opt.image, "image", "", "a Walera image to run instead of the profiled binary")
@@ -67,7 +67,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, opt, *names, *smoke, *runs, *out); err != nil {
+	if err := run(ctx, opt, *names, *smoke, *runs); err != nil {
 		fmt.Fprintln(os.Stderr, "bench:", err)
 		os.Exit(1)
 	}
@@ -88,7 +88,7 @@ func choose(names string) ([]scenario, error) {
 	return chosen, nil
 }
 
-func run(ctx context.Context, opt options, names string, smoke bool, runs int, out string) (err error) {
+func run(ctx context.Context, opt options, names string, smoke bool, runs int) (err error) {
 	chosen, err := choose(names)
 	if err != nil {
 		return err
@@ -113,15 +113,15 @@ func run(ctx context.Context, opt options, names string, smoke bool, runs int, o
 		return err
 	}
 	defer postgres.remove()
+	if db, err = pgxpool.New(ctx, pgDSN); err != nil {
+		return err
+	}
+	defer db.Close()
 	if err := prepareDatabase(ctx); err != nil {
 		return err
 	}
-	if snapshotDB, err = pgxpool.New(ctx, pgDSN); err != nil {
-		return err
-	}
-	defer snapshotDB.Close()
 
-	root := filepath.Join(out, time.Now().Format("2006-01-02T15-04-05"))
+	root := filepath.Join("testbin/bench", time.Now().Format("2006-01-02T15-04-05"))
 	bad := 0
 	for _, sc := range chosen {
 		if smoke {
@@ -132,7 +132,7 @@ func run(ctx context.Context, opt options, names string, smoke bool, runs int, o
 				return fmt.Errorf("%s: %w", sc.name, err)
 			}
 			printStep(sc, r)
-			if r.Outcome != "passed" {
+			if r.Outcome != passed {
 				bad++
 			}
 			continue
@@ -185,18 +185,19 @@ func measure(ctx context.Context, opt options, postgres *container, sc scenario,
 			}
 			printStep(sc, r)
 			switch r.Outcome {
-			case "passed":
+			case passed:
 				if s.LastGood == nil || load > s.LastGood.Load {
 					s.LastGood = &r
 				}
 				return passed
-			case "failed":
+			case failed:
 				if s.FirstBad == nil || load < s.FirstBad.Load {
 					s.FirstBad = &r
 				}
 				return failed
+			case invalid:
 			}
-			if len(noise(r, countCPUs(opt.pgCPUs))) == 0 || try == 3 {
+			if len(noise(r, len(cpuNames(opt.pgCPUs)))) == 0 || try == 3 {
 				return invalid
 			}
 		}
@@ -217,15 +218,7 @@ func measure(ctx context.Context, opt options, postgres *container, sc scenario,
 }
 
 func summarize(runs []ceiling) (median float64, exact, unstable bool) {
-	sorted := slices.SortedFunc(slices.Values(runs), func(a, b ceiling) int {
-		switch {
-		case a.Load < b.Load:
-			return -1
-		case a.Load > b.Load:
-			return 1
-		}
-		return 0
-	})
+	sorted := slices.SortedFunc(slices.Values(runs), func(a, b ceiling) int { return cmp.Compare(a.Load, b.Load) })
 	m := sorted[len(sorted)/2]
 	spread := sorted[len(sorted)-1].Load - sorted[0].Load
 	return m.Load, m.Exact, spread > 0.15*m.Load

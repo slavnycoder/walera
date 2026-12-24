@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const authSecret = "bench-secret-bench-secret-bench-secret" //nolint:gosec // not a secret
+const authSecret = "bench-secret-bench-secret-bench-secret"
 
 // backend is the operator's auth backend; the token is the user's id.
 type backend struct {
