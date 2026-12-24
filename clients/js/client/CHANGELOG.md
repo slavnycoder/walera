@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The README no longer names server versions that do not exist.
+
 ## 0.2.0
 
 - **Breaking:** `tables` is a list of names; `parse` and `key` stand beside it, by table.

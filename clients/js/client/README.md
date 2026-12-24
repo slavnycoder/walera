@@ -132,8 +132,8 @@ function Items({ store }: { store: Store<Tables> }) {
 
 After `close()` the store keeps its rows and last status.
 
-On logout call `close()` on every store, in every open tab, and drop it. Walera 6 does
-not learn of a logout: an open stream
+On logout call `close()` on every store, in every open tab, and drop it. Walera does not
+learn of a logout: an open stream
 [goes on](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#which-credentials-to-give).
 
 After a login call `refresh()` once to leave `stopped`. Do not call it on every
@@ -228,11 +228,10 @@ const connection = connect<Tables>({
   `headers: { ...init?.headers, "X-Tenant": "a" }`. Walera must be told to
   [forward them](https://github.com/slavnycoder/walera/blob/master/docs/auth.md#forwarding-cookies-and-headers).
 - **Limits:** every store is one stream, in every tab, and a user may have 100
-  (`WALERA_MAX_STREAMS_PER_USER` on the server; 10 before Walera 5.1).
-  The next one gets `429` and keeps retrying, asking your backend for a snapshot
-  each time. Over HTTP/1.1 browsers also allow only 6 connections per host; once
-  they are taken, your app's own requests to that host wait too. For HTTP/2 they
-  need TLS, which Walera leaves to a
+  (`WALERA_MAX_STREAMS_PER_USER` on the server). The next one gets `429` and keeps
+  retrying, asking your backend for a snapshot each time. Over HTTP/1.1 browsers
+  also allow only 6 connections per host; once they are taken, your app's own
+  requests to that host wait too. For HTTP/2 they need TLS, which Walera leaves to a
   [reverse proxy](https://github.com/slavnycoder/walera/blob/master/docs/operations.md#running).
 - **Proxy errors:** while Walera is down, a proxy in front of it should answer
   `502` or `503`. A `404` stops the client.

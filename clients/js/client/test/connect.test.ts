@@ -346,6 +346,7 @@ test("synced(id) without its transaction takes one snapshot after 5 s", async (t
   await tick(1_000); // the second one also times out; the open attempt serves it
   await server.live(row);
   assert.equal(done, 2);
+  await tick(0); // an extra attempt would start on a timer
   assert.equal(server.requests.length, 2);
 });
 
