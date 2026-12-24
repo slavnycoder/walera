@@ -81,7 +81,8 @@ A `tx` frame:
   `numeric`, to keep precision) is a string. Dates and intervals are ISO 8601
   strings (`"2026-02-01"`, `"P1DT2H"`), whatever the settings of the database.
   Dates, timestamps and, from PostgreSQL 17, intervals can also be `"infinity"`
-  and `"-infinity"`.
+  and `"-infinity"`. RFC 3339 has no years BC or after 9999: such timestamps come as
+  PostgreSQL prints them, `"0044-03-15 00:00:00 BC"`.
 - An `update` that leaves no allowed column besides the primary key is not
   sent.
 
@@ -120,7 +121,7 @@ itself, **every time a stream opens, automatic reconnects included**:
 | `auth_unavailable` | A permission refresh kept failing after retries. |
 | `slow_consumer` | The client did not keep up (its queue filled up). |
 | `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |
-| `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. While the connection is down, open streams stay and carry only heartbeats; new ones get `503`. |
+| `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. Also when a change this subscriber may see could not be decoded. While the connection is down, open streams stay and carry only heartbeats; new ones get `503`. |
 | `multi_root` | A transaction changed two rows of the subscribed table (row streams only). |
 | `grants_changed` | A permission refresh returned a different set of tables or columns. |
 
@@ -157,12 +158,11 @@ fetch-based client.
   opens](#applying-frames).
 - **No silent gaps.** Walera stores nothing and has no `Last-Event-ID`
   replay. When it knows a stream missed something, it closes it with
-  `replication_gap` or `multi_root`. Not reported:
+  `replication_gap` or `multi_root`. A change with a value Walera cannot decode counts
+  as missed. Not reported:
   - `TRUNCATE`;
   - a changed primary key: the stream of the old row gets nothing, and a
     table stream gets an `update` with the new key but no `delete` of the old;
-  - a change that cannot be decoded, such as a timestamp BC or after the year
-    9999 (logged as `change skipped`);
   - with synchronous replication, a transaction streamed just before it
     became visible to the query that read the snapshot.
 

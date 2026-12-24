@@ -41,17 +41,18 @@ func (b *txBuilder) addRow(caller string, op Op, relID uint32, oldTuple, newTupl
 		return fmt.Errorf("wal: %s: unknown relation OID %d", caller, relID)
 	}
 	data, err := decodeRow(newTuple, rel)
+	b.inFlight.Changes = append(b.inFlight.Changes, Change{
+		Schema:    rel.Schema,
+		Table:     rel.Name,
+		Op:        op,
+		PK:        cmp.Or(primaryKey(newTuple, rel), primaryKey(oldTuple, rel)),
+		PKCol:     rel.PKCol,
+		Data:      data,
+		Undecoded: err != nil,
+	})
 	if err != nil {
 		return fmt.Errorf("wal: %s %s.%s: %w", caller, rel.Schema, rel.Table, err)
 	}
-	b.inFlight.Changes = append(b.inFlight.Changes, Change{
-		Schema: rel.Schema,
-		Table:  rel.Name,
-		Op:     op,
-		PK:     cmp.Or(primaryKey(newTuple, rel), primaryKey(oldTuple, rel)),
-		PKCol:  rel.PKCol,
-		Data:   data,
-	})
 	return nil
 }
 

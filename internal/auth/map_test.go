@@ -108,3 +108,19 @@ func TestWhitelist_Key(t *testing.T) {
 		seen[k] = tables
 	}
 }
+
+// The router must learn of it even when nothing is left to show.
+func TestWhitelist_Filter_Undecoded(t *testing.T) {
+	t.Parallel()
+	grant := &Whitelist{Tables: map[string]map[string]struct{}{"users": {}}}
+	for _, op := range []wal.Op{wal.OpInsert, wal.OpUpdate} {
+		c := wal.Change{Schema: "public", Table: "users", Op: op, PK: "42", PKCol: "id", Undecoded: true}
+		if out, drop := grant.Filter(c); drop || !reflect.DeepEqual(out, c) {
+			t.Errorf("%s: Filter = %+v, %v; want the change", op, out, drop)
+		}
+		c.Table = "orders"
+		if out, drop := grant.Filter(c); !drop || !reflect.DeepEqual(out, wal.Change{}) {
+			t.Errorf("%s, table not granted: Filter = %+v, %v; want it hidden", op, out, drop)
+		}
+	}
+}

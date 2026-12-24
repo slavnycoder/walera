@@ -862,3 +862,37 @@ func TestRouteTx_DroppedWhileFiltering(t *testing.T) {
 
 	expectNoFrame(t, sub)
 }
+
+func TestRouteTx_UndecodedChange(t *testing.T) {
+	t.Parallel()
+	undecoded := func(table, pk string) wal.Change {
+		return wal.Change{Schema: "public", Table: table, Op: wal.OpUpdate, PK: pk, PKCol: "id", Undecoded: true}
+	}
+	own, item := mkChange(wal.OpUpdate, "public", "orders", "1"), mkChange(wal.OpInsert, "public", "items", "9")
+	hideItems := func(c wal.Change) (wal.Change, bool) { return c, c.Table == "items" }
+	for _, tc := range []struct {
+		name    string
+		filter  func(wal.Change) (wal.Change, bool)
+		changes []wal.Change
+		reason  string
+		frames  int
+	}{
+		{"a second root", allowAll, []wal.Change{own, undecoded("orders", "2"), item}, "multi_root", 0},
+		{"its own row", allowAll, []wal.Change{undecoded("orders", "1")}, "replication_gap", 0},
+		{"a child", allowAll, []wal.Change{own, undecoded("items", "9")}, "replication_gap", 0},
+		{"a hidden table", hideItems, []wal.Change{own, undecoded("items", "9")}, "", 1},
+		{"another row", allowAll, []wal.Change{undecoded("orders", "2")}, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b, _ := mkBroadcaster(10000)
+			sub := mkExactSub("orders", "1")
+			sub.Activate(testGrant{tc.name, tc.filter})
+			b.Register(sub.Subscriber)
+			b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, tc.changes...))
+			if got := sub.Reason(); got != tc.reason || len(sub.frames) != tc.frames {
+				t.Errorf("reason %q, %d frames; want %q, %d", got, len(sub.frames), tc.reason, tc.frames)
+			}
+		})
+	}
+}

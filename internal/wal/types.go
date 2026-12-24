@@ -25,6 +25,9 @@ type Change struct {
 	// Data is the whole row for an insert, the sent columns for an update (a
 	// TOAST value that did not change is not sent) and nil for a delete.
 	Data map[string]any
+	// Undecoded marks a row with a value that could not be read. Data is nil then,
+	// but the router must still see whose row it was.
+	Undecoded bool
 }
 
 func (c Change) Key() string {

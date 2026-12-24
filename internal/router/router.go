@@ -210,6 +210,10 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if !slices.ContainsFunc(changes, func(ch wal.Change) bool { return matchesAnchor(sub, ch) }) {
 			continue // silent drop — no Drop()
 		}
+		if slices.ContainsFunc(changes, func(ch wal.Change) bool { return ch.Undecoded }) {
+			b.drop(sub, tx, "replication_gap").Msg("subscriber dropped: replication_gap (a change could not be decoded)")
+			continue
+		}
 		// Cap is post-filter, not pre-filter: pre-filter would falsely drop
 		// narrow-whitelist subscribers on large txs.
 		if len(changes) > b.cfg.MaxChangesPerTx {

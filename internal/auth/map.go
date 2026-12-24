@@ -53,6 +53,9 @@ func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {
 
 	out := c
 	out.Data = nil
+	if c.Undecoded {
+		return out, false // which columns changed is unknown; the router closes the stream
+	}
 
 	switch c.Op {
 	case wal.OpInsert, wal.OpUpdate:

@@ -115,10 +115,10 @@ func mapValue(oid uint32, raw []byte, isNull bool) (any, error) {
 	}
 }
 
-// parseTimestamp passes the infinities through: they have no calendar value, and
-// to_json sends them as strings too. It drops the parse error: it quotes the value.
+// parseTimestamp passes on as text what RFC 3339 cannot express: the infinities,
+// years BC and years after 9999. It drops the parse error: it quotes the value.
 func parseTimestamp(layout, s string) (any, error) {
-	if s == "infinity" || s == "-infinity" {
+	if s == "infinity" || s == "-infinity" || strings.HasSuffix(s, " BC") || strings.IndexByte(s, '-') > len("9999") {
 		return s, nil
 	}
 	t, err := time.Parse(layout, s)

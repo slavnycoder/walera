@@ -115,10 +115,14 @@ func TestReader_Aliases(t *testing.T) {
 	}
 	var got []string
 	for _, ch := range (<-r.txCh).Changes {
-		got = append(got, string(ch.Op)+" "+ch.Key())
+		s := string(ch.Op) + " " + ch.Key()
+		if ch.Undecoded {
+			s += " (undecoded)"
+		}
+		got = append(got, s)
 	}
 	want := "insert public.orders:1, update public.orders:1, delete public.orders:1, insert public.tags:5, " +
-		"insert billing.orders:6, insert public.b:7, insert public.a:8"
+		"insert billing.orders:6, insert public.b:7, insert public.a:8, insert public.orders:secret (undecoded)"
 	if s := strings.Join(got, ", "); s != want {
 		t.Errorf("changes: %s\nwant:    %s", s, want)
 	}

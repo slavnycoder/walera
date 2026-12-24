@@ -1,6 +1,8 @@
 package wal
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pglogrepl"
@@ -278,5 +280,34 @@ func TestHandleInsertWithoutBegin(t *testing.T) {
 	}
 	if err := b.HandleInsert(insMsg, cache); err != nil {
 		t.Errorf("HandleInsert without Begin should return nil, got %v", err)
+	}
+}
+
+// The router needs to know whose row it was, or it cannot tell a second root.
+func TestUndecodableRowKeepsItsIdentity(t *testing.T) {
+	t.Parallel()
+	cache := newRelationCache(nil)
+	if err := cache.Update(makeRelMsg(42, "public", "events",
+		testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID}, testColumn{name: "data", dataType: pgtype.JSONBOID},
+	)); err != nil {
+		t.Fatal(err)
+	}
+	row := fakeTupleData([]fakeCol{textCol("7"), textCol("{s3cret")})
+	b := &txBuilder{}
+	b.HandleBegin(fakeBeginMsg(1, 0x100))
+	for _, err := range []error{
+		b.HandleInsert(&pglogrepl.InsertMessage{RelationID: 42, Tuple: row}, cache),
+		b.HandleUpdate(&pglogrepl.UpdateMessage{RelationID: 42, NewTuple: row}, cache),
+	} {
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("err = %v; want one without the value", err)
+		}
+	}
+	want := []Change{
+		{Schema: "public", Table: "events", Op: OpInsert, PK: "7", PKCol: "id", Undecoded: true},
+		{Schema: "public", Table: "events", Op: OpUpdate, PK: "7", PKCol: "id", Undecoded: true},
+	}
+	if got := b.HandleCommit(fakeCommitMsg(0x100)).Changes; !reflect.DeepEqual(got, want) {
+		t.Errorf("changes = %+v; want %+v", got, want)
 	}
 }

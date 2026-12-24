@@ -77,6 +77,11 @@ func TestMapValue(t *testing.T) {
 		{name: "timestamptz_infinity", oid: pgtype.TimestamptzOID, raw: []byte("infinity"), want: "infinity"},
 		{name: "timestamptz_neg_infinity", oid: pgtype.TimestamptzOID, raw: []byte("-infinity"), want: "-infinity"},
 
+		{name: "timestamp_bc", oid: pgtype.TimestampOID, raw: []byte("0044-03-15 00:00:00 BC"), want: "0044-03-15 00:00:00 BC"},
+		{name: "timestamptz_bc", oid: pgtype.TimestamptzOID, raw: []byte("0044-03-15 00:00:00+00 BC"), want: "0044-03-15 00:00:00+00 BC"},
+		{name: "timestamp_year_10000", oid: pgtype.TimestampOID, raw: []byte("10000-01-01 00:00:00"), want: "10000-01-01 00:00:00"},
+		{name: "timestamptz_year_294276", oid: pgtype.TimestamptzOID, raw: []byte("294276-12-31 23:59:59+00"), want: "294276-12-31 23:59:59+00"},
+
 		{name: "date", oid: pgtype.DateOID, raw: []byte("2026-05-14"), want: "2026-05-14"},
 		{name: "date_infinity", oid: pgtype.DateOID, raw: []byte("infinity"), want: "infinity"},
 		{name: "interval_neg_infinity", oid: pgtype.IntervalOID, raw: []byte("-infinity"), want: "-infinity"},
