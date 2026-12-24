@@ -73,9 +73,6 @@ cors_origins = ["https://app.example"]
 "public.shop_orderitem" = "items"
 `)))
 	bin.WaitForReplication(t, 15*time.Second)
-	if ready, _ := openRaw(ctx, t, bin.BaseURL()+"/readyz"); ready.Header.Get("Access-Control-Allow-Origin") == "" {
-		t.Error("/readyz does not allow an origin of cors_origins")
-	}
 
 	row, rowGot := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/purchases/42")
 	all, allGot := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/purchases/all")

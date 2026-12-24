@@ -129,10 +129,9 @@ Keep in mind:
 
 | Endpoint | `200` | `503` |
 | --- | --- | --- |
-| `GET /healthz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
-| `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` |
+| `GET /healthz`, `GET /readyz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
 
-Both answer from the same check on each request, and it covers PostgreSQL
+Both are the same check, made on each request, and it covers PostgreSQL
 only. Neither calls the auth backend, so an auth outage does not take Walera
 out of rotation — it refuses new streams with `503` instead.
 

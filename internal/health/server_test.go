@@ -1,58 +1,33 @@
 package health
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/walera/walera/internal/metrics"
 )
 
-func get(connected bool, path, origin string, corsOrigins ...string) *httptest.ResponseRecorder {
-	mux := http.NewServeMux()
-	Routes(mux, func() bool { return connected }, metrics.New(), corsOrigins)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, path, nil)
-	req.Header.Set("Origin", origin)
-	mux.ServeHTTP(rr, req)
-	return rr
-}
-
-func TestHealthz(t *testing.T) {
+func TestHealth(t *testing.T) {
 	t.Parallel()
-	if rr := get(true, "/healthz", ""); rr.Code != http.StatusOK || rr.Body.Len() != 0 {
-		t.Errorf("connected: %d %q; want 200 and no body", rr.Code, rr.Body)
-	}
-	rr := get(false, "/healthz", "")
-	if rr.Code != http.StatusServiceUnavailable || rr.Body.String() != "pg disconnected" {
-		t.Errorf("disconnected: %d %q; want 503 %q", rr.Code, rr.Body, "pg disconnected")
-	}
-	if ct := rr.Header().Get("Content-Type"); ct != "text/plain" {
-		t.Errorf("Content-Type = %q", ct)
-	}
-}
-
-func TestReadyz(t *testing.T) {
-	t.Parallel()
-	if rr := get(true, "/readyz", ""); rr.Code != http.StatusOK || rr.Body.String() != `{"status":"ok"}` {
-		t.Errorf("connected: %d %q; want 200 and status ok", rr.Code, rr.Body)
-	}
-	rr := get(false, "/readyz", "")
-	var body struct {
-		Reason    string
-		CheckedAt time.Time `json:"checked_at"`
-	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-		t.Fatalf("%v: %s", err, rr.Body)
-	}
-	if rr.Code != http.StatusServiceUnavailable || body.Reason != "pg disconnected" || time.Since(body.CheckedAt) > time.Minute {
-		t.Errorf("disconnected: %d %+v; want 503, pg disconnected, now", rr.Code, body)
-	}
-	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("Content-Type = %q", ct)
+	for _, path := range []string{"/healthz", "/readyz"} {
+		for _, tc := range []struct {
+			connected bool
+			code      int
+			body      string
+		}{
+			{true, http.StatusOK, ""},
+			{false, http.StatusServiceUnavailable, "pg disconnected\n"},
+		} {
+			mux := http.NewServeMux()
+			Routes(mux, func() bool { return tc.connected }, metrics.New())
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+			if rr.Code != tc.code || rr.Body.String() != tc.body {
+				t.Errorf("%s, connected = %v: %d %q; want %d %q", path, tc.connected, rr.Code, rr.Body, tc.code, tc.body)
+			}
+		}
 	}
 }
 
@@ -60,7 +35,7 @@ func TestStateIsReadOnEveryRequest(t *testing.T) {
 	t.Parallel()
 	var connected bool
 	mux := http.NewServeMux()
-	Routes(mux, func() bool { return connected }, metrics.New(), nil)
+	Routes(mux, func() bool { return connected }, metrics.New())
 	for _, tc := range []struct {
 		connected bool
 		code      int
@@ -79,29 +54,6 @@ func TestStateIsReadOnEveryRequest(t *testing.T) {
 		}
 		if !strings.Contains(scrape.Body.String(), tc.metric) {
 			t.Errorf("connected = %v: /metrics has no %q", connected, tc.metric)
-		}
-	}
-}
-
-func TestCORS(t *testing.T) {
-	t.Parallel()
-	const app = "http://localhost:8081"
-	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
-		for _, tc := range []struct {
-			name, origin         string
-			allowed              []string
-			wantOrigin, wantVary string
-		}{
-			{"match", app, []string{app}, app, "Origin"},
-			{"unknown origin", "http://evil.example", []string{app}, "", "Origin"},
-			{"no origin", "", []string{app}, "", "Origin"},
-			{"not configured", app, nil, "", ""},
-		} {
-			h := get(true, path, tc.origin, tc.allowed...).Header()
-			if h.Get("Access-Control-Allow-Origin") != tc.wantOrigin || h.Get("Timing-Allow-Origin") != tc.wantOrigin ||
-				(h.Get("Access-Control-Allow-Credentials") == "true") != (tc.wantOrigin != "") || h.Get("Vary") != tc.wantVary {
-				t.Errorf("%s, %s: headers %v", path, tc.name, h)
-			}
 		}
 	}
 }

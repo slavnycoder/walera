@@ -38,7 +38,7 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	})
 
 	mux := http.NewServeMux()
-	health.Routes(mux, reader.Connected, registry, cfg.SSE.CORSOrigins)
+	health.Routes(mux, reader.Connected, registry)
 	sse.NewHandler(cfg.SSE, sse.Deps{
 		Broadcaster: broadcaster,
 		WAL:         reader,

@@ -286,7 +286,7 @@ Details: [docs/postgres.md](docs/postgres.md).
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | `200` while Walera has a replication slot in PostgreSQL, otherwise `503`. |
-| `GET /readyz` | Same check, with a JSON body. Does not call the auth backend. |
+| `GET /readyz` | The same. Neither calls the auth backend. |
 | `GET /metrics` | Prometheus metrics. |
 
 Metrics: `walera_subscribers_active`, `walera_events_sent_total`,
