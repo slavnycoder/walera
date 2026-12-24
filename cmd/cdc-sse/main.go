@@ -10,8 +10,6 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"go.uber.org/automaxprocs/maxprocs"
-
 	"github.com/walera/walera/internal/app"
 )
 
@@ -32,14 +30,6 @@ func main() {
 		out = zerolog.ConsoleWriter{Out: os.Stderr}
 	}
 	logger := zerolog.New(out).With().Timestamp().Caller().Logger()
-
-	undo, err := maxprocs.Set(maxprocs.Logger(func(format string, args ...interface{}) {
-		logger.Info().Msgf("maxprocs: "+format, args...)
-	}))
-	if err != nil {
-		logger.Warn().Err(err).Msg("automaxprocs.Set failed")
-	}
-	defer undo()
 	logger.Info().Str("version", version).Msg("starting walera")
 
 	cfg, err := app.LoadFromEnv(os.Environ())

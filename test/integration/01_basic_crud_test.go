@@ -5,7 +5,6 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 )
@@ -83,9 +82,5 @@ func Test01BasicCRUD(t *testing.T) {
 	}
 	if _, present := c0.Data["name"]; present {
 		t.Errorf("data.name unexpectedly present (whitelist excludes it): %v", c0.Data["name"])
-	}
-
-	if !strings.Contains(h.Binary.Stderr(), "maxprocs") {
-		t.Errorf("binary stderr missing automaxprocs marker (Pitfall G9); stderr=\n%s", h.Binary.Stderr())
 	}
 }

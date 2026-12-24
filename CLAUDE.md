@@ -46,7 +46,6 @@ User-facing docs: `README.md`, `docs/auth.md`, `docs/postgres.md`,
 | `github.com/pelletier/go-toml/v2` | Configuration file |
 | `github.com/prometheus/client_golang` | Metrics |
 | `github.com/rs/zerolog` | JSON logging |
-| `go.uber.org/automaxprocs` | `GOMAXPROCS` from the container CPU quota |
 | `github.com/testcontainers/testcontainers-go` (+ `modules/postgres`) | Integration tests |
 | `go.uber.org/goleak`, `github.com/prometheus/client_model` | Tests |
 
