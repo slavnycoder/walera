@@ -18,6 +18,7 @@ func TestFindCeiling(t *testing.T) {
 		{"the scenario ends first", 10, 500, 1e9, 1e9, 500, 500, false},
 		{"the stand ends first", 10, 1e6, 1e9, 700, 700 / precision, 700, false},
 		{"the stand is weak at first, the server fails lower", 10, 1e6, 650, 1200, 650 / precision, 650, true},
+		{"the stand is too weak to confirm the failure", 25, 1e6, 650, 1200, 650 / precision, 650, false},
 		{"nothing works", 100, 1e6, 0, 1e9, 0, 0, false},
 		{"the stand cannot start", 100, 1e6, 1e9, 1, 0, 0, false},
 	} {

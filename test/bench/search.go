@@ -11,8 +11,8 @@ const (
 	invalid outcome = "invalid" // the stand was the limit, not Walera
 )
 
-// ceiling is the highest load that passed. Exact is false when nothing failed
-// above it: the stand or the scenario ended first.
+// ceiling is the highest load that passed. Exact is false when no final failure
+// is above it: the stand or the scenario ended first.
 type ceiling struct {
 	Load  float64   `json:"load"`
 	Exact bool      `json:"exact"`
@@ -28,7 +28,7 @@ const (
 // When start itself fails, it goes down first. A failure is final only if twice
 // the load fails too: Walera batches writes, so more load can be easier.
 func findCeiling(start, limit float64, step func(load float64) outcome) ceiling {
-	good, bad, exact := 0.0, 0.0, true
+	good, bad, exact, confirmed := 0.0, 0.0, true, true
 	var dips []float64
 	for load, i := start, 0; good == 0; load, i = load/2, i+1 {
 		if i > maxHalving {
@@ -52,10 +52,14 @@ func findCeiling(start, limit float64, step func(load float64) outcome) ceiling 
 		case passed:
 			good = load
 		case failed:
-			if load*2 <= limit && step(load*2) == passed {
-				dips = append(dips, load)
-				good = load * 2
-				continue
+			if load*2 <= limit {
+				check := step(load * 2)
+				if check == passed {
+					dips = append(dips, load)
+					good = load * 2
+					continue
+				}
+				confirmed = check == failed
 			}
 			bad = load
 		case invalid:
@@ -73,5 +77,5 @@ func findCeiling(start, limit float64, step func(load float64) outcome) ceiling 
 			bad, exact = mid, false
 		}
 	}
-	return ceiling{Load: good, Exact: exact, Dips: dips}
+	return ceiling{Load: good, Exact: exact && confirmed, Dips: dips}
 }
