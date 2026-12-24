@@ -87,7 +87,7 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 		}
 	}
 	u.RawQuery = query.Encode()
-	if u.Host == "" && u.Path == "" && query.Get("host") == "" {
+	if u.Host == "" && u.Path == "" && u.User.Username() == "" && query.Get("host") == "" {
 		return "", "", invalid // an empty template must not mean the local socket
 	}
 	if u.Path == "" {

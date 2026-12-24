@@ -63,8 +63,10 @@ func TestDeriveDSNs(t *testing.T) {
 				t.Errorf("%s: err = %v; want the URL refused", url, err)
 			}
 		}
-		if _, _, err := wal.DeriveDSNs("postgres:///db"); err != nil {
-			t.Errorf("a database on the local socket: %v", err)
+		for _, url := range []string{"postgres:///db", "postgres://u@"} {
+			if _, _, err := wal.DeriveDSNs(url); err != nil {
+				t.Errorf("%s, on the local socket: %v", url, err)
+			}
 		}
 	})
 
