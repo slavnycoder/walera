@@ -130,11 +130,11 @@ itself, **every time a stream opens, automatic reconnects included**:
 After any of these, or when the connection drops without one, reconnect: a
 new stream starts with a fresh snapshot, or, if your backend sends none, the
 client [loads the state again](#applying-frames). A `503` is normal at that
-point, and so is a `429` while the old streams are still closing; try again
-after a few seconds. `EventSource` reconnects by itself only until it
-gets an answer other than `200`: then create a new one. It does not show the
-status either, so telling `503` or `429` from `401`, `403` or `404` takes a
-fetch-based client.
+point, and so is a `429` while the old streams are still closing or while many
+clients reconnect at the same time; try again after a few seconds.
+`EventSource` reconnects by itself only until it gets an answer other than
+`200`: then create a new one. It does not show the status either, so telling
+`503` or `429` from `401`, `403` or `404` takes a fetch-based client.
 
 ## Handshake errors
 

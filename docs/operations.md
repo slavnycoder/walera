@@ -24,9 +24,11 @@ Every other unknown `WALERA_*` variable stops startup.
 The listener speaks HTTP/1.1 and unencrypted HTTP/2 (h2c) and has no TLS.
 Put a reverse proxy in front for TLS, and disable response buffering for
 `/sse/` there (Walera sends `X-Accel-Buffering: no` for nginx). The proxy must
-not add a body to `GET` requests: Walera refuses them. Keep its read timeout
-above 30 s: a stream can wait 10 s for [its turn to open](#fixed-limits) and
-then take two auth backend calls of up to 10 s each.
+not add a body to `GET` requests: Walera refuses them. Over HTTP/1.1 a `GET` with
+`Transfer-Encoding: chunked` counts as one with a body, even if the body is empty.
+Keep the proxy's read timeout above 30 s: a stream can wait 10 s for
+[its turn to open](#fixed-limits) and then take two auth backend calls of up to
+10 s each.
 
 Browsers send all streams of a page, and often of several tabs, over one HTTP/2
 connection. If a user may have more than about 100 streams, raise the proxy's limit
@@ -154,7 +156,10 @@ check restart Walera during it.
 Walera closes every stream with `replication_gap` each time it creates a slot,
 on every reconnect attempt, even if replication then fails to start. All clients
 then reconnect at once, and the auth backend has to serve a snapshot for each
-stream.
+stream. At most 200 streams per instance open at the same time; the others wait up
+to 10 s and then get `429`. Clients must retry with a growing, random pause, as
+`@walera/client` does. Until all are back it takes at least streams × answer time
+of the backend / 200: about two minutes for 50,000 streams on one instance at 0.5 s.
 
 ## Metrics
 
@@ -253,9 +258,10 @@ A stream that misses the write limit, or is closed in the middle of a large
 frame, ends without a final `error` or `shutdown` frame.
 
 Memory peaks at about three copies of a snapshot per stream being opened, for at most
-200 streams at a time: plan for 600 times your usual snapshot. An open
-stream holds one copy until its client has taken it, which a slow client can draw
-out for minutes; nothing of it stays after that. So one user can hold up to
+200 streams at a time. An open stream holds one copy until its client has taken it,
+which a slow client can draw out for minutes; nothing of it stays after that. Plan for
+600 times your usual snapshot for the openings, plus one for each open stream whose
+client is still receiving its snapshot. One user can hold up to
 `WALERA_MAX_STREAMS_PER_USER` snapshots: lower the limit if yours are large.
 
 ## Logs
