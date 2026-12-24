@@ -40,35 +40,36 @@ func answer(status int, body string) *http.Response {
 }
 
 // newFakeClient calls backend instead of the network.
-func newFakeClient(backend roundTripFunc) *Client {
-	cfg := Defaults()
+func newFakeClient(cfg Config, backend roundTripFunc) *Client {
 	cfg.BackendURL = "http://backend"
 	c := New(cfg, Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
 	c.open.Transport, c.refresh.Transport = backend, backend
 	return c
 }
 
-// newServerClient starts a backend that records its requests.
-func newServerClient(t *testing.T, cfg Config, h http.HandlerFunc) (*Client, <-chan *http.Request) {
+func assertPanicsWithValue(t *testing.T, want any, fn func()) {
 	t.Helper()
-	requests := make(chan *http.Request, 10)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		requests <- r
-		h(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	cfg.BackendURL = srv.URL
-	cfg.OpenTimeout, cfg.RequestTimeout = 10*time.Second, 10*time.Second
-	return New(cfg, Deps{Logger: zerolog.Nop(), Metrics: metrics.New()}), requests
+	defer func() {
+		t.Helper()
+		if r := recover(); r != want {
+			t.Errorf("panic value = %v; want %v", r, want)
+		}
+	}()
+	fn()
 }
 
-func writeValid(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, validBody) }
+func TestNew_PanicsOnNilDeps(t *testing.T) {
+	t.Parallel()
+	assertPanicsWithValue(t, "auth.New: Deps.Metrics is required", func() { New(Config{}, Deps{}) })
+}
 
 func TestClient_Request(t *testing.T) {
 	t.Parallel()
-	c, requests := newServerClient(t, Config{}, writeValid)
+	var r *http.Request
+	c := newFakeClient(Config{}, func(req *http.Request) (*http.Response, error) {
+		r = req
+		return answer(200, validBody), nil
+	})
 	for _, tc := range []struct {
 		name     string
 		call     func(context.Context, string, ForwardedAuth, string, string) (*Whitelist, error)
@@ -82,9 +83,8 @@ func TestClient_Request(t *testing.T) {
 			if err != nil || grant.UserID != "u1" {
 				t.Fatalf("grant = %+v, %v; want u1's", grant, err)
 			}
-			r := <-requests
-			if r.Method != http.MethodPost || r.URL.Path != "/auth/sessions" {
-				t.Errorf("request = %s %s; want POST /auth/sessions", r.Method, r.URL.Path)
+			if r.Method != http.MethodPost || r.URL.String() != "http://backend/auth/sessions" {
+				t.Errorf("request = %s %s; want POST /auth/sessions", r.Method, r.URL)
 			}
 			for name, want := range map[string]string{
 				"Authorization": "Bearer the-token", "Content-Type": "application/json",
@@ -109,7 +109,7 @@ func TestClient_Refused(t *testing.T) {
 	for status, label := range map[int]string{401: "unauthorized", 403: "forbidden", 404: "not_found"} {
 		t.Run(label, func(t *testing.T) {
 			t.Parallel()
-			c := newFakeClient(func(*http.Request) (*http.Response, error) { return answer(status, "secret"), nil })
+			c := newFakeClient(Config{}, func(*http.Request) (*http.Response, error) { return answer(status, "secret"), nil })
 			_, err := c.OpenSession(t.Context(), "tok", ForwardedAuth{}, "users:1", "req")
 			var refused *RefusedError
 			if !errors.As(err, &refused) || refused.Status != status || string(refused.Body) != "secret" {
@@ -140,7 +140,7 @@ func TestClient_Unavailable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := newFakeClient(func(*http.Request) (*http.Response, error) { return answer(tc.status, tc.body), nil })
+			c := newFakeClient(Config{}, func(*http.Request) (*http.Response, error) { return answer(tc.status, tc.body), nil })
 			_, err := c.OpenSession(t.Context(), "tok", ForwardedAuth{}, "users:1", "req")
 			var unavailable *UnavailableError
 			if !errors.As(err, &unavailable) {
@@ -172,7 +172,7 @@ func TestClient_BrokenCall(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			c := newFakeClient(func(*http.Request) (*http.Response, error) {
+			c := newFakeClient(Config{}, func(*http.Request) (*http.Response, error) {
 				if tc.callerLeft {
 					cancel()
 				}
@@ -196,7 +196,7 @@ func TestClient_BrokenCall(t *testing.T) {
 func TestClient_SeparateTimeouts(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		c := newFakeClient(func(r *http.Request) (*http.Response, error) {
+		c := newFakeClient(Defaults(), func(r *http.Request) (*http.Response, error) {
 			select {
 			case <-time.After(5 * time.Second): // between the two timeouts
 				return answer(200, validBody), nil
@@ -227,7 +227,7 @@ func TestClient_ResponseSizeLimit(t *testing.T) {
 	}{{"5MiB", 5 << 20, true}, {"over_10MiB", 10 << 20, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := newFakeClient(func(*http.Request) (*http.Response, error) {
+			c := newFakeClient(Config{}, func(*http.Request) (*http.Response, error) {
 				return answer(200, `{"user_id":"u1","initial_data":"`+strings.Repeat("x", tc.size)+`"}`), nil
 			})
 			var log bytes.Buffer
@@ -269,11 +269,14 @@ func TestClient_ForwardsOnlyAllowlisted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, requests := newServerClient(t, tc.cfg, writeValid)
+			var h http.Header
+			c := newFakeClient(tc.cfg, func(r *http.Request) (*http.Response, error) {
+				h = r.Header
+				return answer(200, validBody), nil
+			})
 			if _, err := c.OpenSession(t.Context(), "", c.ForwardedFromRequest(handshake()), "users:42", "req"); err != nil {
 				t.Fatal(err)
 			}
-			h := (<-requests).Header
 			if got := h.Get("Cookie"); got != tc.wantCookie {
 				t.Errorf("Cookie = %q; want %q", got, tc.wantCookie)
 			}
@@ -292,7 +295,7 @@ func TestClient_ForwardsOnlyAllowlisted(t *testing.T) {
 // With no allowlist the handshake's cookies and headers are not credentials.
 func TestClient_MissingCredentials(t *testing.T) {
 	t.Parallel()
-	c := newFakeClient(func(*http.Request) (*http.Response, error) {
+	c := newFakeClient(Config{}, func(*http.Request) (*http.Response, error) {
 		t.Error("backend called without credentials")
 		return answer(200, validBody), nil
 	})
@@ -309,20 +312,24 @@ func TestClient_MissingCredentials(t *testing.T) {
 // Go keeps custom headers on redirects to another host.
 func TestClient_DoesNotFollowRedirects(t *testing.T) {
 	t.Parallel()
-	c, requests := newServerClient(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/elsewhere" {
-			writeValid(w, r)
-			return
-		}
-		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
-	})
-	_, err := c.OpenSession(t.Context(), "tok", ForwardedAuth{}, "users:42", "req")
+	var urls []string
+	c := newFakeClient(Config{ForwardedCookies: []string{"session"}, ForwardedHeaders: []string{"X-Tenant-Id"}},
+		func(r *http.Request) (*http.Response, error) {
+			urls = append(urls, r.URL.String())
+			if r.URL.Host != "backend" {
+				return answer(200, validBody), nil
+			}
+			resp := answer(http.StatusTemporaryRedirect, "")
+			resp.Header = http.Header{"Location": {"http://other.example/auth/sessions"}}
+			return resp, nil
+		})
+	_, err := c.OpenSession(t.Context(), "tok", c.ForwardedFromRequest(handshake()), "users:42", "req")
 	var unavailable *UnavailableError
 	if !errors.As(err, &unavailable) {
 		t.Errorf("err = %#v; want *UnavailableError", err)
 	}
-	if n := len(requests); n != 1 {
-		t.Errorf("requests = %d; want 1", n)
+	if len(urls) != 1 {
+		t.Errorf("requests = %v; want only the first", urls)
 	}
 }
 

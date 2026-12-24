@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,17 +21,13 @@ import (
 const sessionBody = `{"user_id":"user-1","tables":{"orders":["id","email"]}}`
 
 // newTestSession opens a stream of orders with the grant in sessionBody. log may be nil.
-func newTestSession(t *testing.T, ttlSeconds int, log *bytes.Buffer, backend roundTripFunc) *Session {
+func newTestSession(t *testing.T, ttlSeconds int, log io.Writer, backend roundTripFunc) *Session {
 	t.Helper()
 	grant, err := ParseWhitelist([]byte(sessionBody))
 	if err != nil {
 		t.Fatal(err)
 	}
 	grant.TTLSeconds = ttlSeconds
-	logger := zerolog.Nop()
-	if log != nil {
-		logger = zerolog.New(log)
-	}
 	return NewSession(SessionConfig{
 		InitialMap: grant,
 		Channel:    "orders:42",
@@ -38,9 +36,17 @@ func newTestSession(t *testing.T, ttlSeconds int, log *bytes.Buffer, backend rou
 		Forwarded:  ForwardedAuth{Cookies: []*http.Cookie{{Name: "session_id", Value: "sess-1"}}},
 	}, SessionDeps{
 		Sub:    router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Table: "orders", PK: "42"}),
-		Client: newFakeClient(backend),
-		Logger: logger,
+		Client: newFakeClient(Defaults(), backend),
+		Logger: zerolog.New(log), // discards if log is nil
 	})
+}
+
+func TestNewSession_PanicsOnNilDeps(t *testing.T) {
+	t.Parallel()
+	assertPanicsWithValue(t, "auth.NewSession: Deps.Sub is required",
+		func() { NewSession(SessionConfig{}, SessionDeps{Client: &Client{}}) })
+	assertPanicsWithValue(t, "auth.NewSession: Deps.Client is required",
+		func() { NewSession(SessionConfig{}, SessionDeps{Sub: &router.Subscriber{}}) })
 }
 
 func TestSession_Recheck(t *testing.T) {
@@ -222,26 +228,39 @@ func TestSession_JitterSpreadsRefreshes(t *testing.T) {
 
 func TestSession_RefreshSendsClientCredentials(t *testing.T) {
 	t.Parallel()
-	ids := map[string]bool{}
-	s := newTestSession(t, 0, nil, func(r *http.Request) (*http.Response, error) {
-		if got := r.Header.Get("Authorization"); got != "Bearer tok-1" {
-			t.Errorf("Authorization = %q; want the client's", got)
-		}
-		if got := r.Header.Get("Cookie"); got != "session_id=sess-1" {
-			t.Errorf("Cookie = %q; want the client's", got)
-		}
-		var body bytes.Buffer
-		_, _ = body.ReadFrom(r.Body)
-		if got := body.String(); got != `{"channel":"orders:42","snapshot":false}` {
-			t.Errorf("body = %s; want the stream's channel, no snapshot", got)
-		}
-		ids[r.Header.Get("X-Request-ID")] = true
-		return answer(200, sessionBody), nil
-	})
-	s.tryRefresh(t.Context())
-	s.tryRefresh(t.Context())
-	if len(ids) != 2 || ids[""] {
-		t.Errorf("request IDs = %v; want a new one for each refresh", ids)
+	for _, tc := range []struct {
+		name, bearer string
+		want         []string // Authorization
+	}{
+		{"bearer_and_cookie", "tok-1", []string{"Bearer tok-1"}},
+		{"cookie_only", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ids := map[string]bool{}
+			s := newTestSession(t, 0, nil, func(r *http.Request) (*http.Response, error) {
+				if got := r.Header.Values("Authorization"); !slices.Equal(got, tc.want) {
+					t.Errorf("Authorization = %q; want %q", got, tc.want)
+				}
+				if got := r.Header.Get("Cookie"); got != "session_id=sess-1" {
+					t.Errorf("Cookie = %q; want the client's", got)
+				}
+				if body, _ := io.ReadAll(r.Body); string(body) != `{"channel":"orders:42","snapshot":false}` {
+					t.Errorf("body = %s; want the stream's channel, no snapshot", body)
+				}
+				ids[r.Header.Get("X-Request-ID")] = true
+				return answer(200, sessionBody), nil
+			})
+			s.cfg.Bearer = tc.bearer
+			s.tryRefresh(t.Context())
+			s.tryRefresh(t.Context())
+			if len(ids) != 2 || ids[""] {
+				t.Errorf("request IDs = %v; want a new one for each refresh", ids)
+			}
+			if got := s.deps.Sub.Reason(); got != "" {
+				t.Errorf("Reason = %q; want the stream alive", got)
+			}
+		})
 	}
 }
 

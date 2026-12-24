@@ -21,69 +21,6 @@ func TestValidate_RejectsZeroTTL(t *testing.T) {
 	}
 }
 
-func TestValidate_RequiresBackendURL(t *testing.T) {
-	cfg := validCfg()
-	cfg.BackendURL = ""
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "WALERA_AUTH_URL is required") {
-		t.Fatalf("Validate: err = %v; want WALERA_AUTH_URL required", err)
-	}
-}
-
-func TestValidate_RequiresHTTPS(t *testing.T) {
-	cfg := validCfg()
-	cfg.BackendURL = "http://insecure.example"
-	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "must use https://") || !strings.Contains(err.Error(), "WALERA_AUTH_ALLOW_PLAINTEXT=1") {
-		t.Fatalf("Validate: err = %v; want https required with the override named", err)
-	}
-}
-
-func TestValidate_AllowPlaintextAcceptsHTTP(t *testing.T) {
-	cfg := validCfg()
-	cfg.BackendURL = "http://insecure.example"
-	cfg.AllowPlaintext = true
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate with AllowPlaintext: %v", err)
-	}
-}
-
-func TestValidate_ForwardedAllowlists_Valid(t *testing.T) {
-	cfg := validCfg()
-	cfg.ForwardedCookies = []string{"session", "csrf_token"}
-	cfg.ForwardedHeaders = []string{"X-Tenant-Id", "X-Trace"}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate: %v", err)
-	}
-}
-
-func TestValidate_ForwardedCookies_RejectsInvalidName(t *testing.T) {
-	for _, val := range []string{"bad name", "bad:name", "", "a;b"} {
-		t.Run(val, func(t *testing.T) {
-			cfg := validCfg()
-			cfg.ForwardedCookies = []string{val}
-			err := cfg.Validate()
-			if err == nil {
-				t.Fatalf("Validate: err = nil; want invalid cookie-name error")
-			}
-			if !strings.Contains(err.Error(), "WALERA_AUTH_FORWARD_COOKIES entry 1") || !strings.Contains(err.Error(), "RFC 6265") {
-				t.Errorf("err = %q; want variable entry and RFC 6265 token message", err.Error())
-			}
-		})
-	}
-}
-
-func TestValidate_ForwardedHeaders_RejectsInvalidName(t *testing.T) {
-	cfg := validCfg()
-	cfg.ForwardedHeaders = []string{"bad header"}
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate: err = nil; want invalid header-name error")
-	}
-	if !strings.Contains(err.Error(), "WALERA_AUTH_FORWARD_HEADERS entry 1") || !strings.Contains(err.Error(), "field-name token") {
-		t.Errorf("err = %q; want variable entry and field-name token message", err.Error())
-	}
-}
-
 func TestValidate_ForwardedHeaders_RejectsReserved(t *testing.T) {
 	for _, name := range []string{
 		"Authorization", "Host", "Content-Length", "Content-Type", "Accept",

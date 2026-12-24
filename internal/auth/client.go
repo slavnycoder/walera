@@ -20,8 +20,6 @@ import (
 
 const maxResponseBytes = 10 << 20
 
-var errResponseTooLarge = errors.New("response too large")
-
 // ForwardedAuth carries the client-supplied cookies and headers selected by
 // the configured allowlists. Values are never logged (PII/secret).
 type ForwardedAuth struct {
@@ -58,15 +56,12 @@ func validateDeps(d Deps) {
 func New(cfg Config, deps Deps) *Client {
 	validateDeps(deps)
 	t := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
+		// A custom dialer also keeps HTTP/2 to the backend off.
+		DialContext:         (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 100,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
 	}
 	c := &Client{
 		base:       cfg.BackendURL,
@@ -148,63 +143,44 @@ func (c *Client) session(ctx context.Context, hc *http.Client, snapshot bool, be
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Request-ID", requestID)
 
-	return c.doAndDecode(hc, req, requestID)
-}
+	fail := func(ev *zerolog.Event, msg string, cause error) (*Whitelist, error) {
+		c.mc.AuthRequests("unavailable").Inc()
+		ev.Str("auth_request_id", requestID).Msg(msg)
+		return nil, &UnavailableError{Cause: cause}
+	}
 
-func (c *Client) doAndDecode(hc *http.Client, req *http.Request, requestID string) (*Whitelist, error) {
 	resp, err := hc.Do(req)
 	if err != nil {
-		// The backend timeout is http.Client.Timeout, which leaves the request
-		// context alone: a done context means the caller left, not an outage.
-		if req.Context().Err() != nil {
+		// The backend timeout is http.Client.Timeout, which leaves ctx alone:
+		// a done context means the caller left, not an outage.
+		if ctx.Err() != nil {
 			return nil, &UnavailableError{Cause: err}
 		}
-		c.mc.AuthRequests("unavailable").Inc()
-		c.log.Warn().
-			Str("auth_request_id", requestID).
-			Err(err).
-			Msg("auth: HTTP dispatch failed")
-		return nil, &UnavailableError{Cause: err}
+		return fail(c.log.Warn().Err(err), "auth: HTTP dispatch failed", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if readErr != nil {
-		if req.Context().Err() != nil { // the caller left, as above
-			return nil, &UnavailableError{Cause: readErr}
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		if ctx.Err() != nil { // the caller left, as above
+			return nil, &UnavailableError{Cause: err}
 		}
-		c.mc.AuthRequests("unavailable").Inc()
-		c.log.Warn().
-			Str("auth_request_id", requestID).
-			Int("status", resp.StatusCode).
-			Err(readErr).
-			Msg("auth: response body read failed")
-		return nil, &UnavailableError{Cause: readErr}
+		return fail(c.log.Warn().Int("status", resp.StatusCode).Err(err), "auth: response body read failed", err)
 	}
 	if len(body) > maxResponseBytes {
-		c.mc.AuthRequests("unavailable").Inc()
-		c.log.Warn().
-			Str("auth_request_id", requestID).
-			Int("status", resp.StatusCode).
-			Int("limit_bytes", maxResponseBytes).
-			Msg("auth: response too large")
-		return nil, &UnavailableError{Cause: errResponseTooLarge}
+		return fail(c.log.Warn().Int("status", resp.StatusCode).Int("limit_bytes", maxResponseBytes),
+			"auth: response too large", errors.New("response too large"))
 	}
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		m, perr := ParseWhitelist(body)
-		if perr != nil {
-			c.mc.AuthRequests("unavailable").Inc()
-			c.log.Warn().
-				Str("auth_request_id", requestID).
-				Int("status", resp.StatusCode).
-				Err(perr).
-				Msg("auth: response parse failed")
-			return nil, &UnavailableError{Cause: fmt.Errorf("decode: %w", perr)}
+		grant, err := ParseWhitelist(body)
+		if err != nil {
+			return fail(c.log.Warn().Int("status", resp.StatusCode).Err(err),
+				"auth: response parse failed", fmt.Errorf("decode: %w", err))
 		}
 		c.mc.AuthRequests("ok").Inc()
-		return m, nil
+		return grant, nil
 
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		err := &RefusedError{Status: resp.StatusCode, Body: body}
@@ -212,13 +188,7 @@ func (c *Client) doAndDecode(hc *http.Client, req *http.Request, requestID strin
 		return nil, err
 
 	default:
-		c.mc.AuthRequests("unavailable").Inc()
-		c.log.Warn().
-			Str("auth_request_id", requestID).
-			Int("status", resp.StatusCode).
-			Msg("auth: unexpected backend status")
-		return nil, &UnavailableError{
-			Cause: fmt.Errorf("auth backend returned %d", resp.StatusCode),
-		}
+		return fail(c.log.Warn().Int("status", resp.StatusCode),
+			"auth: unexpected backend status", fmt.Errorf("auth backend returned %d", resp.StatusCode))
 	}
 }

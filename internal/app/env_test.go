@@ -59,7 +59,7 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 
 func TestLoadFromEnv_RequiredVars(t *testing.T) {
 	_, err := LoadFromEnv([]string{"PATH=/usr/bin"})
-	if err == nil || !strings.Contains(err.Error(), "WALERA_DATABASE_URL") || !strings.Contains(err.Error(), "WALERA_AUTH_URL") {
+	if err == nil || !strings.Contains(err.Error(), "WALERA_DATABASE_URL") || !strings.Contains(err.Error(), "WALERA_AUTH_URL is required") {
 		t.Fatalf("err = %v; want both required vars named", err)
 	}
 }
@@ -150,6 +150,16 @@ func TestLoadFromEnv_InvalidValues(t *testing.T) {
 				t.Fatalf("%s: err = nil; want validation error", kv)
 			}
 		})
+	}
+}
+
+func TestLoadFromEnv_NamesInvalidListEntry(t *testing.T) {
+	_, err := LoadFromEnv(append(baseEnv(),
+		"WALERA_AUTH_FORWARD_COOKIES=session_id,bad name", "WALERA_AUTH_FORWARD_HEADERS=X-Trace,bad name"))
+	for _, want := range []string{"WALERA_AUTH_FORWARD_COOKIES entry 2", "WALERA_AUTH_FORWARD_HEADERS entry 2"} {
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "entry 1") {
+			t.Errorf("err = %v; want %q, the valid entry accepted", err, want)
+		}
 	}
 }
 
