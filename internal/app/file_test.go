@@ -198,15 +198,10 @@ func TestConfigFile_Default(t *testing.T) {
 	}
 }
 
-func TestConfigFile_Unreadable(t *testing.T) {
-	dir := t.TempDir()
-	for path, want := range map[string]string{
-		filepath.Join(dir, "absent"): "no such file",
-	} {
-		_, err := LoadConfig(baseEnv(), path)
-		if err == nil || !strings.Contains(err.Error(), path+": "+want) {
-			t.Errorf("err = %v; want %q and the path", err, want)
-		}
+func TestConfigFile_NamedMustExist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent")
+	if _, err := LoadConfig(baseEnv(), path); err == nil || !strings.Contains(err.Error(), path+": no such file") {
+		t.Errorf("err = %v; want a refusal that names the file", err)
 	}
 }
 

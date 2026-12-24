@@ -32,7 +32,8 @@ func main() {
 	})
 	flag.Parse()
 	if flag.NArg() > 0 { // the flags after it would be ignored, --config among them
-		fmt.Fprintf(os.Stderr, "unexpected argument %q\n", flag.Arg(0))
+		// Not printed: it can be a variable with a password, given without -e.
+		fmt.Fprintln(os.Stderr, "unexpected argument: only flags are accepted")
 		os.Exit(2)
 	}
 

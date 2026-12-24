@@ -27,7 +27,7 @@ func Test29ConfigFlag(t *testing.T) {
 		"named file":        {[]string{"--config", named}, true, `"path":"` + named + `"`, true},
 		"named, absent":     {[]string{"--config", "absent.toml"}, true, "absent.toml: no such file", false},
 		"empty path":        {[]string{"--config", ""}, true, "the path is empty", false},
-		"argument in front": {[]string{"/cdc-sse", "--config", "absent.toml"}, true, `unexpected argument "/cdc-sse"`, false},
+		"argument in front": {[]string{"WALERA_DATABASE_URL=postgres://u:hunter2@db/x", "--config", "absent.toml"}, true, "unexpected argument", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -43,7 +43,7 @@ func Test29ConfigFlag(t *testing.T) {
 				}
 			}
 			out, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), tc.want) || strings.Contains(string(out), connect) != tc.connect {
+			if err == nil || !strings.Contains(string(out), tc.want) || strings.Contains(string(out), connect) != tc.connect || strings.Contains(string(out), "hunter2") {
 				t.Errorf("err = %v; want %q, connecting: %v; output:\n%s", err, tc.want, tc.connect, out)
 			}
 		})
