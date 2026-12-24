@@ -93,6 +93,18 @@ func sharedTable(streams int, h2 bool) func(load float64) plan {
 	}
 }
 
+// distinctGrants is shared-table with a grant of its own for each stream.
+func distinctGrants(tables func(user string) string) func(load float64) plan {
+	return func(rate float64) plan {
+		p := sharedTable(1000, false)(rate)
+		for i, s := range p.streams {
+			s.user = "u" + strconv.Itoa(i)
+		}
+		p.auth.tables = tables
+		return p
+	}
+}
+
 func bulkUpdate(anyLatency bool) func(load float64) plan {
 	return func(rows float64) plan {
 		g := &group{}
@@ -184,16 +196,12 @@ func orderSnapshot(channel string) []byte {
 var scenarios = []scenario{
 	{"shared-table", "tx/s", 25, 5000, sharedTable(1000, false)},
 	{"shared-table-h2", "tx/s", 25, 5000, sharedTable(1000, true)},
-	{"distinct-grants", "tx/s", 5, 5000, func(rate float64) plan {
-		p := sharedTable(1000, false)(rate)
-		for i, s := range p.streams {
-			s.user = "u" + strconv.Itoa(i)
-		}
-		p.auth.tables = func(user string) string {
-			return strings.TrimSuffix(grantAll, "}") + `,"grant_` + user + `":["id"]}`
-		}
-		return p
-	}},
+	{"distinct-grants", "tx/s", 5, 5000, distinctGrants(func(user string) string {
+		return strings.Replace(grantAll, `{"orders":[`, `{"orders":["extra_`+user+`",`, 1)
+	})},
+	{"distinct-elsewhere", "tx/s", 5, 5000, distinctGrants(func(user string) string {
+		return strings.TrimSuffix(grantAll, "}") + `,"grant_` + user + `":["id"]}`
+	})},
 	{"own-row", "tx/s", 500, 50_000, func(rate float64) plan {
 		const n = 3000 // with 256 MB Walera allows 3686 streams; idle looks for that limit
 		rows := make([]*group, n+1)
