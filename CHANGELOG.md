@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-24
+
 Moving from 5.x takes a change in your auth backend first:
 [Upgrading from 5.x](docs/auth.md#upgrading-from-5x).
 
