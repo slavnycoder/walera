@@ -188,9 +188,9 @@ func (w *streamWriter) Flush() { w.flushes++ }
 
 func TestStream_Writes(t *testing.T) {
 	t.Parallel()
-	var small [][]byte
+	var small [][]byte // each below a chunk, or a renewal per frame would not show
 	for i := range 8 {
-		small = append(small, bytes.Repeat([]byte{byte('a' + i)}, 100<<10))
+		small = append(small, bytes.Repeat([]byte{byte('a' + i)}, 30<<10))
 	}
 	for _, tc := range []struct {
 		name     string

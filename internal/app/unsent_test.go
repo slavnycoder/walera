@@ -23,7 +23,11 @@ func TestHTTPServer_StalledClientHoldsLittleMemory(t *testing.T) {
 		w.Header().Set("Transfer-Encoding", "identity")
 		frame, n := make([]byte, 1<<10), 0
 		for {
-			_ = rc.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+			timeout := 500 * time.Millisecond
+			if n < read { // the client still reads, though perhaps on a busy machine
+				timeout = 10 * time.Second
+			}
+			_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 			if _, err := w.Write(frame); err != nil {
 				break
 			}
