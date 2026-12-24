@@ -4,15 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/config"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
+	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -60,14 +59,6 @@ func defaultHTTP() HTTPConfig {
 	}
 }
 
-func canonicalOrigin(s string) (string, bool) {
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", false
-	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
-}
-
 // validateHTTP checks Addr and CORSOrigins and, when valid, rewrites
 // CORSOrigins to canonical scheme://host form. Errors never echo values.
 func validateHTTP(c *HTTPConfig) error {
@@ -81,7 +72,7 @@ func validateHTTP(c *HTTPConfig) error {
 	}
 	canon := make([]string, 0, len(c.CORSOrigins))
 	for i, raw := range c.CORSOrigins {
-		o, ok := canonicalOrigin(raw)
+		o, ok := sse.CanonicalOrigin(raw)
 		if !ok {
 			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_CORS_ORIGINS entry %d", i+1), "", "is not a valid URL with scheme and host", "e.g. https://app.example"))
 			continue

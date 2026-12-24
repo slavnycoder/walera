@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -17,31 +16,10 @@ import (
 	"github.com/walera/walera/internal/auth"
 )
 
-type reasonBody struct {
-	Reason string `json:"reason"`
-}
-
-var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-
-func validRequestID(s string) bool {
-	if s == "" || len(s) > 128 {
-		return false
-	}
-	return requestIDRe.MatchString(s)
-}
-
-// clientIP is the TCP peer; it only feeds the client_ip log field.
-func (h *Handler) clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 func (h *Handler) writeStatusOnlyError(w http.ResponseWriter, r *http.Request, status, retryAfterSeconds int) {
-	handleCORS(w, r, h.cfg.CORSOrigins)
-	writeNoSniff(w)
+	h.setCommonHeaders(w, r)
 	if retryAfterSeconds > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	}
@@ -50,30 +28,25 @@ func (h *Handler) writeStatusOnlyError(w http.ResponseWriter, r *http.Request, s
 
 func (h *Handler) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	var refused *auth.RefusedError
-	if errors.As(err, &refused) {
-		h.relayRefusal(w, r, refused.Status, refused.Body)
+	if !errors.As(err, &refused) {
+		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
-	h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
-}
-
-// relayRefusal bounds the write: the body may be large, and the request holds a
-// global slot meanwhile. net/http clears the deadline once the response is flushed.
-func (h *Handler) relayRefusal(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	// The body may be large, and the request holds a global slot while it is
+	// written. net/http clears the deadline once the response is flushed.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(h.cfg.WriteTimeout))
-	handleCORS(w, r, h.cfg.CORSOrigins)
-	writeNoSniff(w)
+	h.setCommonHeaders(w, r)
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	w.WriteHeader(refused.Status)
+	_, _ = w.Write(refused.Body)
 }
 
-func (h *Handler) writeJSONReason(w http.ResponseWriter, r *http.Request, status int, reason string) {
-	handleCORS(w, r, h.cfg.CORSOrigins)
-	writeNoSniff(w)
+// writeJSON answers {"key":"value"}.
+func (h *Handler) writeJSON(w http.ResponseWriter, r *http.Request, status int, key, value string) {
+	h.setCommonHeaders(w, r)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(reasonBody{Reason: reason})
+	_ = json.NewEncoder(w).Encode(map[string]string{key: value})
 }
 
 // credentials are the client's own; they are replayed on every refresh.
@@ -113,8 +86,8 @@ func (h *Handler) readCredentials(w http.ResponseWriter, r *http.Request) (crede
 	cr.requestID = r.Header.Get("X-Request-ID")
 	if cr.requestID == "" {
 		cr.requestID = rand.Text()
-	} else if !validRequestID(cr.requestID) {
-		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_request_id")
+	} else if !requestIDRe.MatchString(cr.requestID) {
+		h.writeJSON(w, r, http.StatusBadRequest, "error", "invalid_request_id")
 		return cr, false
 	}
 	return cr, true

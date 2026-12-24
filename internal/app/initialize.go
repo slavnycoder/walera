@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -86,23 +87,22 @@ func wireAuth(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry) 
 func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Registry, aw authWiring, encoder *sse.Encoder, broadcaster *router.Broadcaster, walReader *wal.Reader) dataPlaneWiring {
 	handler := sse.NewHandler(
 		sse.Config{
-			Addr:              cfg.HTTP.Addr,
 			CORSOrigins:       cfg.HTTP.CORSOrigins,
 			HeartbeatInterval: cfg.Router.HeartbeatInterval,
 			WriteTimeout:      cfg.HTTP.WriteTimeout,
-			Router:            cfg.Router,
-			Auth:              cfg.Auth,
+			ExactBuffer:       cfg.Router.ExactBuffer,
+			WildcardBuffer:    cfg.Router.WildcardBuffer,
+			DefaultTTL:        time.Duration(cfg.Auth.DefaultTTLSeconds) * time.Second,
+			ForwardedHeaders:  cfg.Auth.ForwardedHeaders,
 			Aliases:           cfg.WAL.Aliases,
 		},
 		sse.Deps{
 			Broadcaster: broadcaster,
 			WAL:         walReader,
-			Auth: sse.AuthDeps{
-				Client: aw.AuthClient,
-			},
-			Limits:  aw.Limits,
-			Logger:  logger,
-			Metrics: registry,
+			Auth:        aw.AuthClient,
+			Limits:      aw.Limits,
+			Logger:      logger,
+			Metrics:     registry,
 		},
 	)
 

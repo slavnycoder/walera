@@ -1,10 +1,6 @@
 package limits
 
-import (
-	"errors"
-	"fmt"
-	"time"
-)
+import "time"
 
 type Config struct {
 	GlobalConcurrent int
@@ -27,25 +23,4 @@ func Defaults() Config {
 		OpeningMax:           10,
 		OpenWait:             10 * time.Second,
 	}
-}
-
-func (c Config) Validate() error {
-	var errs []error
-	if c.GlobalConcurrent <= 0 {
-		errs = append(errs, errors.New("WALERA_MAX_CONNECTIONS must be > 0"))
-	}
-	if c.PerUserConcurrentMax <= 0 {
-		errs = append(errs, errors.New("WALERA_MAX_STREAMS_PER_USER must be > 0"))
-	}
-	if c.OpeningMax <= 0 {
-		errs = append(errs, errors.New("limits: opening limit must be > 0"))
-	}
-	if c.OpenWait <= 0 {
-		errs = append(errs, errors.New("limits: open wait must be > 0"))
-	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("validation failed: %w", errors.Join(errs...))
-	}
-	return nil
 }

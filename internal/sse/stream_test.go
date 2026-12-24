@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,8 +10,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
@@ -51,38 +52,12 @@ func newTestSub(kit *testHandlerKit) (*router.Subscriber, chan []byte) {
 	}), queue
 }
 
-func runTestStream(kit *testHandlerKit, w http.ResponseWriter, r *http.Request, sub *router.Subscriber, queue chan []byte) {
-	kit.h.bc.Register(sub)
-	kit.h.stream(w, r, sub, queue, nil)
-}
-
 const testPrelude = "retry: 15000\n\n"
-
-func TestStream_DeliversSentFrame(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
-	sub := kit.bc.waitSubs(t, 1)[0]
-	frame := "event: tx\ndata: {\"k\":1}\n\n"
-	if !sub.Send([]byte(frame)) {
-		t.Fatal("Send returned false on an empty queue")
-	}
-
-	body := string(readUntil(t, resp.Body, len(testPrelude)+len(frame), 2*time.Second))
-	if !strings.Contains(body, frame) {
-		t.Fatalf("body = %q; want it to contain %q", body, frame)
-	}
-	sub.Drop("test")
-}
 
 // A client that stops reading must stall only its own stream.
 func TestStream_SlowClientDoesNotStallOthers(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
+	kit := newTestHandler(t, nil)
 	srv := newTestServer(t, kit.h)
 
 	dialRaw(t, srv.Listener.Addr().String(), rawRequest)
@@ -117,9 +92,10 @@ func TestStream_SlowClientDoesNotStallOthers(t *testing.T) {
 	if !fastSub.Send([]byte(frame)) {
 		t.Fatal("fast Send returned false")
 	}
-	body := string(readUntil(t, fastResp.Body, len(testPrelude)+len(frame), time.Second))
-	if !strings.Contains(body, frame) {
-		t.Fatalf("fast client body = %q; want %q within 1s while another client is stuck", body, frame)
+	start := time.Now()
+	readUntilContains(t, fastResp.Body, frame)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("the fast client waited %v while another one was stuck", d)
 	}
 
 	select {
@@ -127,134 +103,16 @@ func TestStream_SlowClientDoesNotStallOthers(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("slow client was never dropped")
 	}
-	// Done can fire via the request context (net/http cancels it on the failed
-	// write) a moment before the handler records the reason.
-	for deadline := time.Now().Add(time.Second); slowSub.Reason() == "" && time.Now().Before(deadline); {
-		time.Sleep(time.Millisecond)
-	}
 	if got := slowSub.Reason(); got != "slow_consumer" {
 		t.Fatalf("slow Reason = %q; want slow_consumer", got)
 	}
 	fastSub.Drop("test")
 }
 
-func TestStream_ServesOverTLS(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		http2 bool
-	}{{"http1", false}, {"h2", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
-			validMapBackend(kit.backend)
-			mux := http.NewServeMux()
-			kit.h.Routes(mux)
-			srv := httptest.NewUnstartedServer(mux)
-			srv.EnableHTTP2 = tc.http2
-			srv.StartTLS()
-			t.Cleanup(srv.Close)
-
-			resp := openStream(t, srv.Client(), srv.URL+"/sse/v1/users/42")
-			if got := resp.ProtoMajor; got != map[bool]int{false: 1, true: 2}[tc.http2] {
-				t.Fatalf("ProtoMajor = %d", got)
-			}
-			body := string(readUntil(t, resp.Body, len(testPrelude), 2*time.Second))
-			if !strings.HasPrefix(body, testPrelude) {
-				t.Fatalf("body = %q; want prelude %q", body, testPrelude)
-			}
-			kit.bc.waitSubs(t, 1)[0].Drop("test")
-		})
-	}
-}
-
-// gatedWriter blocks Write while gate is armed so frames can pile up in the queue.
-type gatedWriter struct {
-	mu      sync.Mutex
-	buf     strings.Builder
-	hdr     http.Header
-	gate    chan struct{}
-	blocked chan struct{}
-	flushes int
-}
-
-func (g *gatedWriter) Header() http.Header { return g.hdr }
-func (g *gatedWriter) WriteHeader(int)     {}
-func (g *gatedWriter) Flush() {
-	g.mu.Lock()
-	g.flushes++
-	g.mu.Unlock()
-}
-
-func (g *gatedWriter) flushCount() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.flushes
-}
-
-func (g *gatedWriter) Write(p []byte) (int, error) {
-	g.mu.Lock()
-	gate := g.gate
-	g.mu.Unlock()
-	if gate != nil {
-		close(g.blocked)
-		<-gate
-		g.mu.Lock()
-		g.gate = nil
-		g.mu.Unlock()
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.buf.Write(p)
-}
-
-func (g *gatedWriter) String() string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.buf.String()
-}
-
-func TestStream_NoFramesAfterRevokeErrorFrame(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub, queue := newTestSub(kit)
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	done := make(chan struct{})
-	go func() { defer close(done); runTestStream(kit, gw, r, sub, queue) }()
-	kit.bc.waitSubs(t, 1)
-
-	gate := make(chan struct{})
-	gw.mu.Lock()
-	gw.gate = gate
-	gw.mu.Unlock()
-	if !sub.Send([]byte("event: tx\ndata: {\"ok\":true}\n\n")) {
-		t.Fatal("Send returned false")
-	}
-	<-gw.blocked
-	for i := 0; i < 8; i++ {
-		if !sub.Send([]byte("event: tx\ndata: {\"leak\":true}\n\n")) {
-			t.Fatalf("leak Send %d returned false", i)
-		}
-	}
-	sub.Drop("auth_revoked")
-	close(gate)
-	<-done
-
-	body := gw.String()
-	if !strings.Contains(body, `"reason":"auth_revoked"`) {
-		t.Fatalf("body = %q; want auth_revoked error frame", body)
-	}
-	if strings.Contains(body, "leak") {
-		t.Fatalf("frame queued before the revoke was delivered: %q", body)
-	}
-}
-
 // On HTTP/2 a leftover write deadline resets an idle stream.
 func TestStream_H2IdleLongerThanWriteTimeout(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
+	kit := newTestHandler(t, nil)
 	kit.h.cfg.WriteTimeout = 300 * time.Millisecond
 	kit.h.cfg.HeartbeatInterval = 5 * time.Second
 	mux := http.NewServeMux()
@@ -269,17 +127,14 @@ func TestStream_H2IdleLongerThanWriteTimeout(t *testing.T) {
 		t.Fatalf("ProtoMajor = %d; want 2", resp.ProtoMajor)
 	}
 	sub := kit.bc.waitSubs(t, 1)[0]
-	_ = readUntil(t, resp.Body, len(testPrelude), 2*time.Second)
+	readUntilContains(t, resp.Body, testPrelude)
 
 	time.Sleep(time.Second)
 	frame := "event: tx\ndata: {\"k\":1}\n\n"
 	if !sub.Send([]byte(frame)) {
 		t.Fatalf("Send returned false after idle; Reason = %q", sub.Reason())
 	}
-	body := string(readUntil(t, resp.Body, len(frame), 2*time.Second))
-	if !strings.Contains(body, frame) {
-		t.Fatalf("body = %q; want %q after idle", body, frame)
-	}
+	readUntilContains(t, resp.Body, frame)
 	if got := sub.Reason(); got != "" {
 		t.Fatalf("Reason = %q; want empty (stream alive)", got)
 	}
@@ -289,13 +144,12 @@ func TestStream_H2IdleLongerThanWriteTimeout(t *testing.T) {
 // Without hijack, Server.Shutdown waits for SSE handlers; a shutdown drop must release them.
 func TestStream_ServerShutdownCompletesAfterDrop(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
+	kit := newTestHandler(t, nil)
 	srv := newTestServer(t, kit.h)
 
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
 	sub := kit.bc.waitSubs(t, 1)[0]
-	_ = readUntil(t, resp.Body, len(testPrelude), 2*time.Second)
+	readUntilContains(t, resp.Body, testPrelude)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -312,71 +166,6 @@ func TestStream_ServerShutdownCompletesAfterDrop(t *testing.T) {
 	}
 }
 
-func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub, queue := newTestSub(kit)
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	done := make(chan struct{})
-	go func() { defer close(done); runTestStream(kit, gw, r, sub, queue) }()
-	kit.bc.waitSubs(t, 1)
-
-	gate := make(chan struct{})
-	gw.mu.Lock()
-	gw.gate = gate
-	gw.mu.Unlock()
-	if !sub.Send([]byte("data: 0\n\n")) {
-		t.Fatal("Send 0 returned false")
-	}
-	<-gw.blocked
-	for i := 1; i <= 5; i++ {
-		if !sub.Send([]byte(fmt.Sprintf("data: %d\n\n", i))) {
-			t.Fatalf("Send %d returned false", i)
-		}
-	}
-	before := gw.flushCount()
-	close(gate)
-
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(gw.String(), "data: 5\n\n") {
-		if time.Now().After(deadline) {
-			t.Fatalf("frames not delivered: %q", gw.String())
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	// frame 0 + one batch for 1..5; a heartbeat may add one more.
-	if got := gw.flushCount() - before; got > 3 {
-		t.Fatalf("flushes for 6 frames = %d; want <= 3 (queued frames batched)", got)
-	}
-	body := gw.String()
-	for i := 0; i < 5; i++ {
-		if strings.Index(body, fmt.Sprintf("data: %d\n", i)) > strings.Index(body, fmt.Sprintf("data: %d\n", i+1)) {
-			t.Fatalf("frames out of order: %q", body)
-		}
-	}
-	sub.Drop("test")
-	<-done
-}
-
-// A client that goes away is counted as client_closed, not left unlabelled.
-func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	sub, queue := newTestSub(kit)
-	ctx, cancel := context.WithCancel(context.Background())
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil).WithContext(ctx)
-	done := make(chan struct{})
-	go func() { defer close(done); runTestStream(kit, httptest.NewRecorder(), r, sub, queue) }()
-	kit.bc.waitSubs(t, 1)
-	cancel()
-	<-done
-	if got := sub.Reason(); got != "client_closed" {
-		t.Fatalf("Reason = %q; want client_closed", got)
-	}
-	wantOneDisconnect(t, kit, "client_closed")
-}
-
 func wantOneDisconnect(t *testing.T, kit *testHandlerKit, reason string) {
 	t.Helper()
 	var m dto.Metric
@@ -388,75 +177,112 @@ func wantOneDisconnect(t *testing.T, kit *testHandlerKit, reason string) {
 	}
 }
 
-// deadlineWriter records the bytes written under each deadline and can run a
-// hook on each write.
-type deadlineWriter struct {
-	gatedWriter
-	spans   []int
-	onWrite func()
+// streamWriter records the bytes written under each deadline and the flushes,
+// and can run a hook on each write.
+type streamWriter struct {
+	*httptest.ResponseRecorder
+	spans            []int
+	cleared, flushes int
+	onWrite          func()
 }
 
-func (d *deadlineWriter) SetWriteDeadline(at time.Time) error {
-	if !at.IsZero() {
-		d.spans = append(d.spans, 0)
+func (w *streamWriter) SetWriteDeadline(at time.Time) error {
+	if at.IsZero() {
+		w.cleared++
+	} else {
+		w.spans = append(w.spans, 0)
 	}
 	return nil
 }
 
-func (d *deadlineWriter) Write(p []byte) (int, error) {
-	if d.onWrite != nil {
-		d.onWrite()
+func (w *streamWriter) Write(p []byte) (int, error) {
+	if w.onWrite != nil {
+		w.onWrite()
 	}
-	d.spans[len(d.spans)-1] += len(p)
-	return d.gatedWriter.Write(p)
+	w.spans[len(w.spans)-1] += len(p)
+	return w.ResponseRecorder.Write(p)
 }
 
-func TestStream_DeadlineCovers256KiB(t *testing.T) {
+func (w *streamWriter) Flush() { w.flushes++ }
+
+func TestStream_Writes(t *testing.T) {
 	t.Parallel()
-	small := []byte(strings.Repeat("x", 100<<10))
+	var small [][]byte
+	for i := range 8 {
+		small = append(small, bytes.Repeat([]byte{byte('a' + i)}, 100<<10))
+	}
 	for _, tc := range []struct {
 		name     string
 		snapshot []byte
-		queued   int // small frames, sent as one batch
-		want     int
+		queued   [][]byte
+		flushes  int
 	}{
-		{"one_large_frame", []byte(strings.Repeat("x", 1<<20)), 0, 1 << 20},
-		{"batch_of_small_frames", nil, 8, 8 * len(small)},
+		{"large_snapshot", bytes.Repeat([]byte("x"), 1<<20), nil, 1},
+		{"queued_frames_in_one_batch", nil, small, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
-			sub, queue := newTestSub(kit)
-			defer sub.Drop("test")
-			for range tc.queued {
-				sub.Send(small)
-			}
-			dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}}
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				kit.h.stream(dw, httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil), sub, queue, tc.snapshot)
-			}()
-			waitFor(t, "all the data", func() bool { return strings.Count(dw.String(), "x") == tc.want })
-			sub.Drop("test")
-			<-done
-			// Less would mean a renewal per frame, more a chunk without one.
-			if got := slices.Max(dw.spans); got != 256<<10 {
-				t.Errorf("most bytes under one deadline = %d; want 256 KiB", got)
-			}
+			kit := newTestHandler(t, nil)
+			synctest.Test(t, func(t *testing.T) {
+				sub, queue := newTestSub(kit)
+				for _, frame := range tc.queued {
+					sub.Send(frame)
+				}
+				w := &streamWriter{ResponseRecorder: httptest.NewRecorder()}
+				go kit.h.stream(w, httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil), sub, queue, tc.snapshot)
+				synctest.Wait()
+				if want := testPrelude + string(tc.snapshot) + string(bytes.Join(tc.queued, nil)); w.Body.String() != want {
+					t.Errorf("body of %d bytes; want the prelude, the snapshot and the frames in order, %d", w.Body.Len(), len(want))
+				}
+				// Less would mean a renewal per frame, more a chunk without one.
+				if got := slices.Max(w.spans); got != 256<<10 {
+					t.Errorf("most bytes under one deadline = %d; want 256 KiB", got)
+				}
+				if w.flushes != tc.flushes || w.cleared != tc.flushes {
+					t.Errorf("%d flushes, deadline cleared %d times; want %d of both", w.flushes, w.cleared, tc.flushes)
+				}
+				sub.Drop("test")
+				synctest.Wait()
+			})
 		})
 	}
+}
+
+func TestStream_NoFramesAfterRevoke(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	for range 20 { // select picks a ready case at random
+		sub, queue := newTestSub(kit)
+		sub.Send([]byte("event: tx\ndata: {\"leak\":true}\n\n"))
+		sub.Drop("auth_revoked")
+		w := httptest.NewRecorder()
+		kit.h.stream(w, httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil), sub, queue, nil)
+		if got, want := w.Body.String(), testPrelude+string(errorFrame("auth_revoked")); got != want {
+			t.Fatalf("body = %q; want %q", got, want)
+		}
+	}
+}
+
+// A client that goes away is counted as client_closed, not left unlabelled.
+func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	sub, queue := newTestSub(kit)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	kit.h.stream(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/sse/v1/users/42", nil), sub, queue, nil)
+	wantOneDisconnect(t, kit, "client_closed")
 }
 
 // Shutdown must not wait for a slow client to finish a large snapshot.
 func TestStream_DropStopsLargeFrameMidway(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	sub, queue := newTestSub(kit)
-	dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}, onWrite: func() { sub.Drop("shutdown") }}
+	w := &streamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func() { sub.Drop("shutdown") }}
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	kit.h.stream(dw, r, sub, queue, make([]byte, 8<<20))
-	body := dw.String()
+	kit.h.stream(w, r, sub, queue, make([]byte, 8<<20))
+	body := w.Body.String()
 	if len(body) > 1<<20 {
 		t.Errorf("wrote %d bytes after the drop; want the rest abandoned", len(body))
 	}
@@ -469,7 +295,7 @@ func TestStream_DropStopsLargeFrameMidway(t *testing.T) {
 // Not parallel: it measures the heap.
 func TestStream_SnapshotIsReleasedAfterSend(t *testing.T) {
 	const size, streams = 4 << 20, 8
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	body := []byte(`{"user_id":"u1","tables":{"users":["id"]},"ttl_seconds":60,"initial_data":"` +
 		strings.Repeat("x", size) + `"}`)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })

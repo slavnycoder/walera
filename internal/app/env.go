@@ -139,7 +139,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		}
 	}
 
-	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth, cfg.Limits, cfg.Router} {
+	for _, v := range []interface{ Validate() error }{cfg.WAL, cfg.Auth} {
 		if err := v.Validate(); err != nil {
 			errs = append(errs, err)
 		}

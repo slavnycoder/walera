@@ -14,7 +14,7 @@ type Limits struct {
 	globalSem chan struct{}
 
 	mu      sync.Mutex
-	perUser map[string]int64    // no zero entries
+	perUser map[string]int      // no zero entries
 	opening map[string]*opening // no idle entries: clients choose the keys
 }
 
@@ -33,7 +33,7 @@ func New(cfg Config, deps Deps) *Limits {
 		cfg:       cfg,
 		log:       deps.Logger,
 		globalSem: make(chan struct{}, cfg.GlobalConcurrent),
-		perUser:   make(map[string]int64),
+		perUser:   make(map[string]int),
 		opening:   make(map[string]*opening),
 	}
 }
@@ -55,15 +55,15 @@ func (l *Limits) ReleaseGlobal() {
 	}
 }
 
-func (l *Limits) AcquirePerUser(key string) (bool, int64) {
+func (l *Limits) AcquirePerUser(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := l.perUser[key]
-	if n >= int64(l.cfg.PerUserConcurrentMax) {
-		return false, n
+	if n >= l.cfg.PerUserConcurrentMax {
+		return false
 	}
 	l.perUser[key] = n + 1
-	return true, n + 1
+	return true
 }
 
 func (l *Limits) ReleasePerUser(key string) {

@@ -3,25 +3,25 @@ package sse
 import (
 	"time"
 
-	"github.com/walera/walera/internal/auth"
-	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
 )
 
 type Config struct {
-	Addr string
-
-	CORSOrigins []string
+	CORSOrigins []string // in the form CanonicalOrigin returns
 
 	HeartbeatInterval time.Duration
 
 	WriteTimeout time.Duration
 
-	Router router.Config
+	// ExactBuffer and WildcardBuffer are how many frames a stream may queue.
+	ExactBuffer    int
+	WildcardBuffer int
 
-	Auth auth.Config
+	// DefaultTTL is how often a grant is checked again unless the
+	// backend sends a TTL.
+	DefaultTTL time.Duration
+
+	ForwardedHeaders []string
 
 	Aliases wal.Aliases
-
-	MaxHeaderBytes int
 }

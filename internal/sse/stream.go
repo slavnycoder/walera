@@ -14,16 +14,12 @@ import (
 )
 
 func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
-
-	handleCORS(w, r, h.cfg.CORSOrigins)
-	writeNoSniff(w)
-
+	h.setCommonHeaders(w, r)
 	hdr := w.Header()
 	hdr.Set("Content-Type", "text/event-stream")
 	hdr.Set("Cache-Control", "no-cache")
 	hdr.Set("X-Accel-Buffering", "no")
 	hdr.Set("Transfer-Encoding", "identity")
-
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -90,7 +86,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		h.writeAuthError(w, r, err)
 		return
 	}
-	if ok, _ := h.limits.AcquirePerUser(grant.UserID); !ok {
+	if !h.limits.AcquirePerUser(grant.UserID) {
 		h.writeStatusOnlyError(w, r, http.StatusTooManyRequests, 0)
 		return
 	}
@@ -111,7 +107,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}
 	// No change carries a hidden name: the stream would open and stay silent.
 	if _, ok := grant.Tables[sc.Table]; !ok || h.cfg.Aliases.Hides(sc.Table) {
-		h.writeJSONReason(w, r, http.StatusForbidden, "not_allowed")
+		h.writeJSON(w, r, http.StatusForbidden, "reason", "not_allowed")
 		return
 	}
 
@@ -119,7 +115,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		auth.SessionConfig{
 			InitialMap: grant,
 			Channel:    channel,
-			DefaultTTL: time.Duration(h.authCfg.DefaultTTLSeconds) * time.Second,
+			DefaultTTL: h.cfg.DefaultTTL,
 			Bearer:     cr.bearer,
 			Forwarded:  cr.fwd,
 		},
@@ -159,7 +155,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		Str("start_lsn", sc.StartLSN.String()).
 		Str("user_id", grant.UserID).
 		Str("auth_request_id", cr.requestID).
-		Str("client_ip", h.clientIP(r)).
+		Str("client_ip", clientIP(r)).
 		Msg("sse subscriber connected")
 
 	h.stream(w, r, sub, queue, snapshot)
@@ -167,9 +163,9 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 
 // newQueue returns a stream's queue and the function the router fills it with.
 func (h *Handler) newQueue(kind router.Kind) (queue chan []byte, send func(frame []byte) bool) {
-	size := h.routerCfg.ExactBuffer
+	size := h.cfg.ExactBuffer
 	if kind == router.KindWildcard {
-		size = h.routerCfg.WildcardBuffer
+		size = h.cfg.WildcardBuffer
 	}
 	queue = make(chan []byte, size)
 	return queue, func(frame []byte) bool {
@@ -278,6 +274,12 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 			return
 		}
 	}
+}
+
+// clientIP is the TCP peer; it only feeds the client_ip log field.
+func clientIP(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr) // net/http always sets host:port
+	return host
 }
 
 func writeFailureReason(err error) string {

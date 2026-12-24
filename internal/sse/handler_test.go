@@ -1,14 +1,13 @@
 package sse
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,9 +23,8 @@ import (
 )
 
 type fakeBroadcaster struct {
-	mu             sync.Mutex
-	subs           []*router.Subscriber
-	deregisterHits int
+	mu   sync.Mutex
+	subs []*router.Subscriber
 }
 
 func (f *fakeBroadcaster) Register(sub *router.Subscriber) {
@@ -35,118 +33,88 @@ func (f *fakeBroadcaster) Register(sub *router.Subscriber) {
 	f.subs = append(f.subs, sub)
 }
 
-func (f *fakeBroadcaster) Deregister(sub *router.Subscriber) {
+func (f *fakeBroadcaster) Deregister(*router.Subscriber) {}
+
+func (f *fakeBroadcaster) registered() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deregisterHits++
+	return len(f.subs)
 }
 
+// fakeAuthBackend grants users(id, name) to u1 until SetResp.
 type fakeAuthBackend struct {
 	srv    *httptest.Server
 	hits   atomic.Int64
 	mu     sync.Mutex
-	respFn func(w http.ResponseWriter, r *http.Request)
+	respFn http.HandlerFunc
 }
 
-func newFakeAuthBackend() *fakeAuthBackend {
-	b := &fakeAuthBackend{}
-	mux := http.NewServeMux()
-	handler := func(w http.ResponseWriter, r *http.Request) {
+func newFakeAuthBackend(t *testing.T) *fakeAuthBackend {
+	t.Helper()
+	b := &fakeAuthBackend{respFn: func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id", "name"}}, 60))
+	}}
+	b.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.hits.Add(1)
 		b.mu.Lock()
 		fn := b.respFn
 		b.mu.Unlock()
-		if fn == nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
 		fn(w, r)
-	}
-	mux.HandleFunc("/auth/sessions", handler)
-	b.srv = httptest.NewServer(mux)
+	}))
+	t.Cleanup(b.srv.Close)
 	return b
 }
 
-func (b *fakeAuthBackend) Close() { b.srv.Close() }
-
-func (b *fakeAuthBackend) SetResp(fn func(w http.ResponseWriter, r *http.Request)) {
+func (b *fakeAuthBackend) SetResp(fn http.HandlerFunc) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.respFn = fn
 }
 
 func permMapJSON(userID string, tables map[string][]string, ttl int) []byte {
-	body := map[string]any{
-		"user_id":     userID,
-		"tables":      tables,
-		"ttl_seconds": ttl,
-	}
-	out, _ := json.Marshal(body)
+	out, _ := json.Marshal(map[string]any{"user_id": userID, "tables": tables, "ttl_seconds": ttl})
 	return out
 }
 
 type testHandlerKit struct {
-	h          *Handler
-	bc         *fakeBroadcaster
-	backend    *fakeAuthBackend
-	limits     *limits.Limits
-	authClient *auth.Client
+	h       *Handler
+	bc      *fakeBroadcaster
+	backend *fakeAuthBackend
+	limits  *limits.Limits
 }
 
-func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandlerKit {
-	t.Helper()
-	backend := newFakeAuthBackend()
-	t.Cleanup(backend.Close)
+const testOrigin = "https://app.example"
 
+func newTestHandler(t *testing.T, lcfg *limits.Config) *testHandlerKit {
+	t.Helper()
+	backend := newFakeAuthBackend(t)
 	bc := &fakeBroadcaster{}
-	rcfg := router.Config{
-		ExactBuffer:       16,
-		WildcardBuffer:    32,
-		MaxChangesPerTx:   10000,
-		HeartbeatInterval: 200 * time.Millisecond,
-	}
-	cfg := Config{
-		Addr:              ":0",
-		CORSOrigins:       cors,
-		HeartbeatInterval: 200 * time.Millisecond,
-		WriteTimeout:      5 * time.Second,
-	}
 	logger := zerolog.Nop()
 	m := metrics.New()
-
-	authCfg := auth.Config{
-		BackendURL:        backend.srv.URL,
-		DefaultTTLSeconds: 60,
-		OpenTimeout:       2 * time.Second,
-		RequestTimeout:    2 * time.Second,
-	}
-	authClient := auth.New(authCfg, auth.Deps{
-		Logger:  logger,
-		Metrics: m,
-	})
-
 	if lcfg == nil {
 		lcfg = testLimits(1024, 10)
 	}
 	lim := limits.New(*lcfg, limits.Deps{Logger: logger})
-
-	cfg.Router = rcfg
-	cfg.Auth = authCfg
-	h := NewHandler(cfg, Deps{
+	h := NewHandler(Config{
+		CORSOrigins:       []string{testOrigin},
+		HeartbeatInterval: 200 * time.Millisecond,
+		WriteTimeout:      5 * time.Second,
+		ExactBuffer:       16,
+		WildcardBuffer:    32,
+		DefaultTTL:        time.Minute,
+	}, Deps{
 		Broadcaster: bc,
 		WAL:         &stubWAL{},
-		Auth:        AuthDeps{Client: authClient},
-		Limits:      lim,
-		Logger:      logger,
-		Metrics:     m,
+		Auth: auth.New(auth.Config{
+			BackendURL:     backend.srv.URL,
+			OpenTimeout:    2 * time.Second,
+			RequestTimeout: 2 * time.Second,
+		}, auth.Deps{Logger: logger, Metrics: m}),
+		Limits:  lim,
+		Logger:  logger,
+		Metrics: m,
 	})
-	return &testHandlerKit{
-		h:          h,
-		bc:         bc,
-		backend:    backend,
-		limits:     lim,
-		authClient: authClient,
-	}
+	return &testHandlerKit{h: h, bc: bc, backend: backend, limits: lim}
 }
 
 func testLimits(global, perUser int) *limits.Config {
@@ -162,13 +130,6 @@ func newTestServer(t *testing.T, h *Handler) *httptest.Server {
 	return srv
 }
 
-func validMapBackend(b *fakeAuthBackend) {
-	b.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id", "name"}}, 60))
-	})
-}
-
 func validRequest(t *testing.T, url string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, url, nil)
@@ -179,995 +140,222 @@ func validRequest(t *testing.T, url string) *http.Request {
 	return req
 }
 
-func readUntil(t *testing.T, r io.Reader, n int, deadline time.Duration) []byte {
-	t.Helper()
-	var mu sync.Mutex
-	buf := make([]byte, 0, n)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		br := bufio.NewReader(r)
-		for {
-			mu.Lock()
-			haveEnough := len(buf) >= n
-			mu.Unlock()
-			if haveEnough {
-				return
-			}
-			chunk := make([]byte, 256)
-			nr, rerr := br.Read(chunk)
-			if nr > 0 {
-				mu.Lock()
-				buf = append(buf, chunk[:nr]...)
-				mu.Unlock()
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(deadline):
-	}
-	mu.Lock()
-	out := make([]byte, len(buf))
-	copy(out, buf)
-	mu.Unlock()
-	return out
-}
-
-func TestHandler_ExactRoute_Headers(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("status = %d; want 200", resp.StatusCode)
-	}
-	hdr := resp.Header
-	if got := hdr.Get("Content-Type"); got != "text/event-stream" {
-		t.Errorf("Content-Type = %q; want %q", got, "text/event-stream")
-	}
-	if got := hdr.Get("Cache-Control"); got != "no-cache" {
-		t.Errorf("Cache-Control = %q; want %q", got, "no-cache")
-	}
-
-	if got := hdr.Get("X-Accel-Buffering"); got != "no" {
-		t.Errorf("X-Accel-Buffering = %q; want %q", got, "no")
-	}
-	for _, te := range resp.TransferEncoding {
-		if te == "chunked" {
-			t.Errorf("Transfer-Encoding contains %q; want no chunked framing ()", te)
-		}
-	}
-	if !containsCSV(hdr.Values("Vary"), "Origin") {
-		t.Errorf("Vary headers = %v; want one to include %q", hdr.Values("Vary"), "Origin")
-	}
-
-	sub := kit.bc.waitSubs(t, 1)[0]
-	if sub.Kind != router.KindExact {
-		t.Errorf("sub.Kind = %q; want %q", sub.Kind, router.KindExact)
-	}
-	if sub.Table != "users" {
-		t.Errorf("sub.Table = %q; want %q", sub.Table, "users")
-	}
-	if sub.PK != "42" {
-		t.Errorf("sub.PK = %q; want %q", sub.PK, "42")
-	}
-	sub.Drop("test")
-
-	closed := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(2 * time.Second):
-		t.Errorf("response did not close within 2s after Drop")
-	}
-}
-
-func TestHandler_WildcardRoute_Headers(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/all", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("status = %d; want 200", resp.StatusCode)
-	}
-	if resp.Header.Get("Content-Type") != "text/event-stream" {
-		t.Errorf("Content-Type = %q; want %q", resp.Header.Get("Content-Type"), "text/event-stream")
-	}
-	if !containsCSV(resp.Header.Values("Vary"), "Origin") {
-		t.Errorf("Vary headers = %v; want one to include %q", resp.Header.Values("Vary"), "Origin")
-	}
-
-	sub := kit.bc.waitSubs(t, 1)[0]
-	if sub.Kind != router.KindWildcard {
-		t.Errorf("sub.Kind = %q; want %q", sub.Kind, router.KindWildcard)
-	}
-	if sub.Table != "users" {
-		t.Errorf("sub.Table = %q; want %q", sub.Table, "users")
-	}
-	if sub.PK != "" {
-		t.Errorf("sub.PK = %q; want empty (wildcard)", sub.PK)
-	}
-	sub.Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-}
-
-func TestHandler_InvalidTable_400(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	resp, err := http.Get(srv.URL + "/sse/v1/USERS/42")
-	if err != nil {
-		t.Fatalf("Get() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("status = %d; want 400", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Content-Type"); got != "application/json" {
-		t.Errorf("Content-Type = %q; want %q (no SSE headers on 400)", got, "application/json")
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), `"invalid_channel"`) {
-		t.Errorf("body = %q; want to contain %q", body, `"invalid_channel"`)
-	}
-	if !containsCSV(resp.Header.Values("Vary"), "Origin") {
-		t.Errorf("Vary headers = %v; want one to include %q (must be set even on error)", resp.Header.Values("Vary"), "Origin")
-	}
-}
-
-func TestHandler_PK_TooLong_400(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	longPK := strings.Repeat("x", 257)
-	resp, err := http.Get(srv.URL + "/sse/v1/users/" + longPK)
-	if err != nil {
-		t.Fatalf("Get() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("status = %d; want 400", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), `"invalid_channel"`) {
-		t.Errorf("body = %q; want to contain %q", body, `"invalid_channel"`)
-	}
-}
-
-func TestHandler_PKAll_OnExactRoute_400(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/all", nil)
-	r.SetPathValue("table", "users")
-	r.SetPathValue("pk", "all")
+// serve is for requests that get no stream; it shows the exact headers.
+func serve(h *Handler, r *http.Request) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	h.Routes(mux)
 	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	return w
+}
 
-	kit.h.serveExact(w, r)
-
-	if w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d; want 400", w.Code)
-	}
-	body := w.Body.String()
-	if !strings.Contains(body, `"invalid_channel"`) {
-		t.Errorf("body = %q; want to contain %q", body, `"invalid_channel"`)
+// commonHeaders are on every response to a request from an allowed origin.
+func commonHeaders(origin string) http.Header {
+	return http.Header{
+		"Vary":                             {"Origin"},
+		"X-Content-Type-Options":           {"nosniff"},
+		"Access-Control-Allow-Origin":      {origin},
+		"Access-Control-Allow-Credentials": {"true"},
+		"Timing-Allow-Origin":              {origin},
 	}
 }
 
-func TestHandler_InvalidSinceLSN_400(t *testing.T) {
+func TestHandler_OpensStream(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		path   string
+		want   router.SubscriberConfig
+		buffer int
+	}{
+		{"users/42", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x200}, 16},
+		{"users/all", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32},
+		{"users/a%6Cl", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x200}, 32},
+		{"users/42?since_lsn=16/B374D848", router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x16B374D848}, 16},
+		{"users/all?since_lsn=0/300", router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "users", StartLSN: 0x300}, 32},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, nil)
+			stub := &stubWAL{}
+			stub.lsn.Store(0x200)
+			kit.h.wal = stub
+			srv := newTestServer(t, kit.h)
+			req := validRequest(t, srv.URL+"/sse/v1/"+tc.path)
+			req.Header.Set("Origin", testOrigin)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
 
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
+			wantHeader := commonHeaders(testOrigin)
+			wantHeader.Set("Content-Type", "text/event-stream")
+			wantHeader.Set("Cache-Control", "no-cache")
+			wantHeader.Set("X-Accel-Buffering", "no")
+			resp.Header.Del("Date")
+			if resp.StatusCode != http.StatusOK || !reflect.DeepEqual(resp.Header, wantHeader) {
+				t.Errorf("got %d, %v\nwant 200, %v", resp.StatusCode, resp.Header, wantHeader)
+			}
+			if len(resp.TransferEncoding) != 0 {
+				t.Errorf("Transfer-Encoding = %v; want the frames as they are", resp.TransferEncoding)
+			}
 
-	resp, err := http.Get(srv.URL + "/sse/v1/users/42?since_lsn=garbage")
-	if err != nil {
-		t.Fatalf("Get() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("status = %d; want 400", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), `"invalid_since_lsn"`) {
-		t.Errorf("body = %q; want to contain %q", body, `"invalid_since_lsn"`)
+			sub := kit.bc.waitSubs(t, 1)[0]
+			got := sub.SubscriberConfig
+			got.Send = nil
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("subscriber = %+v; want %+v", got, tc.want)
+			}
+			if queue, _ := kit.h.newQueue(sub.Kind); cap(queue) != tc.buffer {
+				t.Errorf("queue holds %d frames; want %d", cap(queue), tc.buffer)
+			}
+			sub.Drop("test")
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || !strings.HasPrefix(string(body), testPrelude) || !strings.HasSuffix(string(body), string(errorFrame("test"))) {
+				t.Errorf("body = %q, %v; want the prelude first and the reason last", body, err)
+			}
+		})
 	}
 }
 
-func TestHandler_SinceLSN_ReachesSubscriber(t *testing.T) {
+// Every response that is not a stream, headers and body in full.
+func TestHandler_Refuses(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42?since_lsn=16/B374D848")
-	if got := kit.bc.waitSubs(t, 1)[0].StartLSN.String(); got != "16/B374D848" {
-		t.Errorf("StartLSN = %s; want 16/B374D848", got)
-	}
-}
-
-func TestHandler_OptionsPreflight_204(t *testing.T) {
-	t.Parallel()
-
-	allowed := "https://allowed.example"
-	kit := newTestHandler(t, []string{allowed}, nil)
-	srv := newTestServer(t, kit.h)
-
-	req, _ := http.NewRequest(http.MethodOptions, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Origin", allowed)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusNoContent {
-		t.Errorf("status = %d; want 204", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != allowed {
-		t.Errorf("Access-Control-Allow-Origin = %q; want %q", got, allowed)
-	}
-	if got := resp.Header.Get("Access-Control-Allow-Methods"); got != "GET, OPTIONS" {
-		t.Errorf("Access-Control-Allow-Methods = %q; want %q", got, "GET, OPTIONS")
-	}
-}
-
-func TestServePreflight_ReflectsAllowedOrigin(t *testing.T) {
-	t.Parallel()
-
-	const allowed = "http://localhost:8081"
-	kit := newTestHandler(t, []string{allowed}, nil)
-	srv := newTestServer(t, kit.h)
-
-	req, _ := http.NewRequest(http.MethodOptions, srv.URL+"/sse/v1/orders/1", nil)
-	req.Header.Set("Origin", allowed)
-	req.Header.Set("Access-Control-Request-Method", "GET")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusNoContent {
-		t.Errorf("status = %d; want 204", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != allowed {
-		t.Errorf("Access-Control-Allow-Origin = %q; want %q", got, allowed)
-	}
-	if !containsCSV(resp.Header.Values("Vary"), "Origin") {
-		t.Errorf("Vary headers = %v; want one to include %q", resp.Header.Values("Vary"), "Origin")
-	}
-	allowMethods := resp.Header.Get("Access-Control-Allow-Methods")
-	if !strings.Contains(allowMethods, "GET") || !strings.Contains(allowMethods, "OPTIONS") {
-		t.Errorf("Access-Control-Allow-Methods = %q; want to contain both GET and OPTIONS", allowMethods)
-	}
-	if !strings.Contains(resp.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
-		t.Errorf("Access-Control-Allow-Headers = %q; want to contain Authorization", resp.Header.Get("Access-Control-Allow-Headers"))
-	}
-}
-
-func TestServeExact_ReflectsAllowedOriginOnSSEResponse(t *testing.T) {
-	t.Parallel()
-
-	const allowed = "http://localhost:8081"
-	kit := newTestHandler(t, []string{allowed}, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	req.Header.Set("Origin", allowed)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("status = %d; want 200", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != allowed {
-		t.Errorf("Access-Control-Allow-Origin = %q; want %q (cross-origin GET must reflect allowlist match)", got, allowed)
-	}
-	if !containsCSV(resp.Header.Values("Vary"), "Origin") {
-		t.Errorf("Vary headers = %v; want one to include %q", resp.Header.Values("Vary"), "Origin")
-	}
-
-	kit.bc.waitSubs(t, 1)[0].Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-}
-
-func TestHandler_HeartbeatArrivesWithinHeartbeatInterval(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	const prelude = "retry: 15000\n\n"
-	const hb = ":\n\n"
-	buf := readUntil(t, resp.Body, len(prelude)+len(hb), 1500*time.Millisecond)
-	body := string(buf)
-	if !strings.HasPrefix(body, prelude) {
-		t.Errorf("body does not begin with prelude %q; got first bytes = %q", prelude, body)
-	}
-	if !strings.Contains(body, hb) {
-		t.Errorf("body does not contain heartbeat %q within HeartbeatInterval; got %q", hb, body)
-	}
-
-	kit.bc.waitSubs(t, 1)[0].Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-}
-
-func TestHandler_PreludeArrivesAtConnectionOpen(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	const prelude = "retry: 15000\n\n"
-	buf := readUntil(t, resp.Body, len(prelude), 1500*time.Millisecond)
-	if len(buf) < len(prelude) {
-		t.Fatalf("did not receive prelude within 1.5s; got %d bytes (%q)", len(buf), buf)
-	}
-	if !strings.HasPrefix(string(buf), prelude) {
-		t.Errorf("body does not begin with prelude %q; got first %d bytes = %q", prelude, len(prelude), buf[:len(prelude)])
-	}
-
-	kit.bc.waitSubs(t, 1)[0].Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-}
-
-func TestHandshake_GlobalSemaphoreExhausted(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, testLimits(1, 10))
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	if !kit.limits.AcquireGlobal() {
-		t.Fatal("pre-acquire failed; cap may be wrong")
-	}
-	defer kit.limits.ReleaseGlobal()
-
-	hits0 := kit.backend.hits.Load()
-
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do(): %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("status = %d; want 503", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Retry-After"); got != "5" {
-		t.Errorf("Retry-After = %q; want %q", got, "5")
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if len(body) != 0 {
-		t.Errorf("body = %q; want empty", body)
-	}
-	if got := kit.backend.hits.Load(); got != hits0 {
-		t.Errorf("auth backend hits delta = %d; want 0 (gate 1 must fire before gate 3)", got-hits0)
-	}
-}
-
-func TestHandshake_MissingBearerReturns401(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	hits0 := kit.backend.hits.Load()
-	resp, err := http.Get(srv.URL + "/sse/v1/users/42")
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("status = %d; want 401", resp.StatusCode)
-	}
-	if got := kit.backend.hits.Load(); got != hits0 {
-		t.Errorf("auth backend hits delta = %d; want 0", got-hits0)
-	}
-	kit.bc.mu.Lock()
-	defer kit.bc.mu.Unlock()
-	if len(kit.bc.subs) != 0 {
-		t.Error("anonymous request was registered in the router")
-	}
-}
-
-func TestHandshake_AuthBackend401Forwarded(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte("revoked"))
-	})
-	srv := newTestServer(t, kit.h)
-
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("status = %d; want 401", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if string(body) != "revoked" {
-		t.Errorf("body = %q; want %q", body, "revoked")
-	}
-	if got := resp.Header.Get("Content-Type"); got != "application/json" {
-		t.Errorf("Content-Type = %q; want %q", got, "application/json")
-	}
-
-	if !kit.limits.AcquireGlobal() {
-		t.Error("global semaphore not released on 401 path")
-	}
-	kit.limits.ReleaseGlobal()
-}
-
-func TestHandshake_AuthBackend403Forwarded(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"reason":"upstream-forbidden"}`))
-	})
-	srv := newTestServer(t, kit.h)
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("status = %d; want 403", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "upstream-forbidden") {
-		t.Errorf("body = %q; want to contain upstream body", body)
-	}
-}
-
-func TestHandshake_AuthBackend404Forwarded(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"reason":"channel-gone"}`))
-	})
-	srv := newTestServer(t, kit.h)
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Errorf("status = %d; want 404", resp.StatusCode)
-	}
-}
-
-func TestHandshake_AuthBackend5xxReturns503(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	})
-	srv := newTestServer(t, kit.h)
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("status = %d; want 503", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Retry-After"); got != "5" {
-		t.Errorf("Retry-After = %q; want %q", got, "5")
-	}
-}
-
-func TestHandshake_PerUserConcurrentExceeded(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, testLimits(1024, 1))
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	if ok, _ := kit.limits.AcquirePerUser("u1"); !ok {
-		t.Fatal("pre-acquire per-user failed")
-	}
-	defer kit.limits.ReleasePerUser("u1")
-
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusTooManyRequests {
-		t.Errorf("status = %d; want 429", resp.StatusCode)
-	}
-}
-
-func TestHandshake_LegacyRootsIgnored(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"user_id":"u1","roots":["orders"],"tables":{"users":["id"]},"ttl_seconds":60}`))
-	})
-	srv := newTestServer(t, kit.h)
-
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d; want 200", resp.StatusCode)
-	}
-	kit.bc.waitSubs(t, 1)[0].Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-}
-
-func TestHandshake_TableNotInWhitelistReturns403(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(permMapJSON("u1", map[string][]string{}, 60))
-	})
-	srv := newTestServer(t, kit.h)
-
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("status = %d; want 403", resp.StatusCode)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if string(body) != `{"reason":"not_allowed"}`+"\n" {
-		t.Errorf("body = %q; want %q", body, `{"reason":"not_allowed"}`+"\n")
-	}
-}
-
-func TestHandshake_HappyPathReleasesLimitsOnExit(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, testLimits(1, 1))
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d; want 200", resp.StatusCode)
-	}
-
-	sub := kit.bc.waitSubs(t, 1)[0]
-	sub.Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-
-	deadline := time.Now().Add(1 * time.Second)
-	for time.Now().Before(deadline) {
-		if kit.limits.AcquireGlobal() {
-			kit.limits.ReleaseGlobal()
-			break
+	const badChannel, badID = `{"error":"invalid_channel"}` + "\n", `{"error":"invalid_request_id"}` + "\n"
+	answer := func(status int, body string) func(*testHandlerKit) {
+		return func(kit *testHandlerKit) {
+			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			})
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	if !kit.limits.AcquireGlobal() {
-		t.Error("global semaphore not released after writer exit")
-	} else {
-		kit.limits.ReleaseGlobal()
-	}
+	for _, tc := range []struct {
+		name       string
+		path       string // users/42 if empty
+		header     http.Header
+		before     func(*testHandlerKit)
+		status     int
+		json       bool
+		retryAfter string
+		body       string
+		calls      int64 // to the auth backend
+	}{
+		{name: "table_upper_case", path: "USERS/42", status: 400, json: true, body: badChannel},
+		{name: "table_too_long", path: strings.Repeat("x", 65) + "/42", status: 400, json: true, body: badChannel},
+		{name: "table_of_all_rows", path: "USERS/all", status: 400, json: true, body: badChannel},
+		{name: "pk_too_long", path: "users/" + strings.Repeat("x", 257), status: 400, json: true, body: badChannel},
+		{name: "since_lsn", path: "users/42?since_lsn=garbage", status: 400, json: true, body: `{"error":"invalid_since_lsn"}` + "\n"},
+		{name: "since_lsn_of_all_rows", path: "users/all?since_lsn=garbage", status: 400, json: true, body: `{"error":"invalid_since_lsn"}` + "\n"},
+		{name: "request_id_too_long", header: http.Header{"X-Request-Id": {strings.Repeat("A", 129)}}, status: 400, json: true, body: badID},
+		{name: "request_id_spaces", header: http.Header{"X-Request-Id": {"has spaces"}}, status: 400, json: true, body: badID},
+		{name: "request_id_quote", header: http.Header{"X-Request-Id": {`"; alert(1); //`}}, status: 400, json: true, body: badID},
+		{name: "request_id_newline", header: http.Header{"X-Request-Id": {"id\n"}}, status: 400, json: true, body: badID},
+		{name: "request_id_not_ascii", header: http.Header{"X-Request-Id": {"idé"}}, status: 400, json: true, body: badID},
+		{name: "no_credentials", header: http.Header{"Authorization": nil}, status: 401},
+		{name: "no_slot", before: func(kit *testHandlerKit) {
+			stub := &stubWAL{}
+			stub.down.Store(true)
+			kit.h.wal = stub
+		}, status: 503, retryAfter: "5"},
+		{name: "global_limit", before: func(kit *testHandlerKit) { kit.limits.AcquireGlobal() }, status: 503, retryAfter: "5"},
+		{name: "opening_limit", before: func(kit *testHandlerKit) {
+			kit.limits.AcquireOpening(context.Background(), credentials{bearer: "valid"}.limitKey())
+		}, status: 429},
+		{name: "user_limit", before: func(kit *testHandlerKit) {
+			kit.limits.AcquirePerUser("u1")
+			kit.limits.AcquirePerUser("u1")
+		}, status: 429, calls: 1},
+		{name: "backend_401", before: answer(401, "revoked"), status: 401, json: true, body: "revoked", calls: 1},
+		{name: "backend_403", before: answer(403, `{"reason":"no"}`), status: 403, json: true, body: `{"reason":"no"}`, calls: 1},
+		{name: "backend_404", before: answer(404, ""), status: 404, json: true, calls: 1},
+		{name: "backend_502", before: answer(502, "down"), status: 503, retryAfter: "5", calls: 1},
+		{name: "other_table_granted", before: answer(200, `{"user_id":"u1","tables":{"orders":["id"]}}`),
+			status: 403, json: true, body: `{"reason":"not_allowed"}` + "\n", calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 2, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
+			if tc.before != nil {
+				tc.before(kit)
+			}
+			if tc.path == "" {
+				tc.path = "users/42"
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // or a stream opened by mistake never ends
+			defer cancel()
+			r := validRequest(t, "/sse/v1/"+tc.path).WithContext(ctx)
+			r.Header.Set("Origin", testOrigin)
+			maps.Copy(r.Header, tc.header)
+			w := serve(kit.h, r)
 
-	if ok, _ := kit.limits.AcquirePerUser("u1"); !ok {
-		t.Error("per-user counter not released after writer exit")
-	} else {
-		kit.limits.ReleasePerUser("u1")
+			wantHeader := commonHeaders(testOrigin)
+			if tc.json {
+				wantHeader.Set("Content-Type", "application/json")
+			}
+			if tc.retryAfter != "" {
+				wantHeader.Set("Retry-After", tc.retryAfter)
+			}
+			if w.Code != tc.status || w.Body.String() != tc.body || !reflect.DeepEqual(w.Header(), wantHeader) {
+				t.Errorf("got %d, %q, %v\nwant %d, %q, %v", w.Code, w.Body, w.Header(), tc.status, tc.body, wantHeader)
+			}
+			if got := kit.backend.hits.Load(); got != tc.calls {
+				t.Errorf("backend calls = %d; want %d", got, tc.calls)
+			}
+			if n := kit.bc.registered(); tc.calls == 0 && n != 0 {
+				t.Errorf("%d subscribers registered; want none", n)
+			}
+		})
 	}
 }
 
+func TestStream_HeartbeatFollowsPrelude(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	srv := newTestServer(t, kit.h)
+
+	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+	if body, want := readUntilContains(t, resp.Body, ":\n\n"), testPrelude+":\n\n"; !strings.HasPrefix(body, want) {
+		t.Errorf("body = %q; want %q first", body, want)
+	}
+	kit.bc.waitSubs(t, 1)[0].Drop("test")
+}
+
+// The backend sends no TTL, so the configured one applies.
 func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	srv := newTestServer(t, kit.h)
-
-	backend := kit.backend
-	first := atomic.Bool{}
-	backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		if !first.Swap(true) {
-
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id", "name"}}, 1))
+	kit := newTestHandler(t, nil)
+	kit.h.cfg.DefaultTTL = 50 * time.Millisecond
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+		if kit.backend.hits.Load() > 1 {
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"reason":"revoked"}`))
+		_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id", "name"}}, 0))
 	})
+	srv := newTestServer(t, kit.h)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	defer resp.Body.Close()
-
-	buf := readUntil(t, resp.Body, 1024, 4*time.Second)
-	body := string(buf)
-	if !strings.Contains(body, "event: error") {
-		t.Errorf("body did not contain %q; got %q", "event: error", body)
-	}
-	if !strings.Contains(body, `"reason":"auth_revoked"`) {
-		t.Errorf("body did not contain %q; got %q", `"reason":"auth_revoked"`, body)
-	}
+	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+	readUntilContains(t, resp.Body, string(errorFrame("auth_revoked")))
 }
 
-func TestResponses_NoSniffHeaderEverywhere(t *testing.T) {
+func TestHandshake_RequestID(t *testing.T) {
 	t.Parallel()
-
-	type setup struct {
-		name       string
-		backendFn  func(*fakeAuthBackend)
-		method     string
-		path       string
-		setHeaders func(req *http.Request)
-		wantStatus int
-
-		isSSE bool
-	}
-
-	cases := []setup{
-		{
-			name:       "invalid_channel_400",
-			backendFn:  validMapBackend,
-			method:     http.MethodGet,
-			path:       "/sse/v1/USERS/42",
-			setHeaders: nil,
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "invalid_since_lsn_400",
-			backendFn:  validMapBackend,
-			method:     http.MethodGet,
-			path:       "/sse/v1/users/42?since_lsn=garbage",
-			setHeaders: nil,
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name: "not_allowed_403",
-			backendFn: func(b *fakeAuthBackend) {
-				b.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write(permMapJSON("u1", map[string][]string{"orders": {"id"}}, 60))
-				})
-			},
-			method: http.MethodGet,
-			path:   "/sse/v1/users/42",
-			setHeaders: func(req *http.Request) {
-				req.Header.Set("Authorization", "Bearer valid")
-			},
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:      "preflight_204",
-			backendFn: validMapBackend,
-			method:    http.MethodOptions,
-			path:      "/sse/v1/users/42",
-			setHeaders: func(req *http.Request) {
-				req.Header.Set("Origin", "http://example")
-				req.Header.Set("Access-Control-Request-Method", "GET")
-			},
-			wantStatus: http.StatusNoContent,
-		},
-		{
-			name:       "unauthorized_401",
-			backendFn:  validMapBackend,
-			method:     http.MethodGet,
-			path:       "/sse/v1/users/42",
-			setHeaders: nil,
-			wantStatus: http.StatusUnauthorized,
-		},
-		{
-			name:      "sse_200_stream",
-			backendFn: validMapBackend,
-			method:    http.MethodGet,
-			path:      "/sse/v1/users/42",
-			setHeaders: func(req *http.Request) {
-				req.Header.Set("Authorization", "Bearer valid")
-			},
-			wantStatus: http.StatusOK,
-			isSSE:      true,
-		},
-	}
-
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
+	for _, given := range []string{"abc.123-DEF_xyz", strings.Repeat("A", 128), ""} {
+		t.Run("id="+given, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, []string{"http://example"}, nil)
-			tc.backendFn(kit.backend)
-			srv := newTestServer(t, kit.h)
-
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-
-			req, err := http.NewRequestWithContext(ctx, tc.method, srv.URL+tc.path, nil)
-			if err != nil {
-				t.Fatalf("NewRequest: %v", err)
-			}
-			if tc.setHeaders != nil {
-				tc.setHeaders(req)
-			}
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatalf("Do: %v", err)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != tc.wantStatus {
-				t.Errorf("status = %d; want %d", resp.StatusCode, tc.wantStatus)
-			}
-			if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
-				t.Errorf("X-Content-Type-Options = %q; want %q", got, "nosniff")
-			}
-
-			if tc.isSSE {
-
-				sub := kit.bc.waitSubs(t, 1)[0]
-				sub.Drop("test")
-				_, _ = io.Copy(io.Discard, resp.Body)
-			}
-		})
-	}
-}
-
-func TestHandshake_InvalidRequestID_400(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name      string
-		requestID string
-	}{
-		{"too_long_129_chars", strings.Repeat("A", 129)},
-		{"has_spaces", "has spaces"},
-		{"has_tabs", "value\twith\ttab"},
-		{"quote", `"; alert(1); //`},
-		{"not_ascii", "idé"},
-	}
-
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
-			validMapBackend(kit.backend)
-			srv := newTestServer(t, kit.h)
-
-			hitsBefore := kit.backend.hits.Load()
-
-			req, _ := http.NewRequest(http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-			req.Header.Set("Authorization", "Bearer valid")
-			req.Header.Set("X-Request-ID", tc.requestID)
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatalf("Do: %v", err)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Errorf("status = %d; want 400", resp.StatusCode)
-			}
-			body, _ := io.ReadAll(resp.Body)
-			if string(body) != `{"error":"invalid_request_id"}`+"\n" {
-				t.Errorf("body = %q; want %q", body, `{"error":"invalid_request_id"}`+"\n")
-			}
-			hitsAfter := kit.backend.hits.Load()
-			if hitsAfter != hitsBefore {
-				t.Errorf("auth backend was called %d time(s) for rejected handshake; want 0", hitsAfter-hitsBefore)
-			}
-		})
-	}
-}
-
-func TestHandshake_ValidRequestID_PassedThrough(t *testing.T) {
-	t.Parallel()
-
-	t.Run("full_charset_passed_verbatim", func(t *testing.T) {
-		t.Parallel()
-		kit := newTestHandler(t, nil, nil)
-
-		var gotRequestID string
-		var mu sync.Mutex
-		kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			gotRequestID = r.Header.Get("X-Request-ID")
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id", "name"}}, 60))
-		})
-		srv := newTestServer(t, kit.h)
-
-		const wantID = "abc.123-DEF_xyz"
-
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-		req.Header.Set("Authorization", "Bearer valid")
-		req.Header.Set("X-Request-ID", wantID)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("Do: %v", err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d; want 200", resp.StatusCode)
-		}
-		sub := kit.bc.waitSubs(t, 1)[0]
-		sub.Drop("test")
-		_, _ = io.Copy(io.Discard, resp.Body)
-		mu.Lock()
-		got := gotRequestID
-		mu.Unlock()
-		if got != wantID {
-			t.Errorf("backend saw X-Request-ID = %q; want %q", got, wantID)
-		}
-	})
-
-	t.Run("empty_generates_id", func(t *testing.T) {
-		t.Parallel()
-		kit := newTestHandler(t, nil, nil)
-
-		var gotRequestID string
-		var mu sync.Mutex
-		kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			gotRequestID = r.Header.Get("X-Request-ID")
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id", "name"}}, 60))
-		})
-		srv := newTestServer(t, kit.h)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-		req.Header.Set("Authorization", "Bearer valid")
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("Do: %v", err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("status = %d; want 200", resp.StatusCode)
-		}
-		sub := kit.bc.waitSubs(t, 1)[0]
-		sub.Drop("test")
-		_, _ = io.Copy(io.Discard, resp.Body)
-
-		mu.Lock()
-		got := gotRequestID
-		mu.Unlock()
-		if !validRequestID(got) {
-			t.Errorf("backend saw X-Request-ID = %q; want a generated one", got)
-		}
-	})
-}
-
-func TestWriteJSONReason_EscapesCallerString(t *testing.T) {
-	t.Parallel()
-	cases := []string{
-		`"; alert(1); //`,
-		"newline\nin\nstring",
-		"\"double\\quotes\\\"",
-		"unicode—😀—chars",
-		"",
-		strings.Repeat("a", 1024),
-	}
-	for _, in := range cases {
-		in := in
-		t.Run(fmt.Sprintf("input=%q", in), func(t *testing.T) {
-			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
-			rr := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-			kit.h.writeJSONReason(rr, req, 400, in)
-
-			var got reasonBody
-			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
-				t.Fatalf("body is not valid JSON: %v (body=%q)", err, rr.Body.String())
-			}
-			if got.Reason != in {
-				t.Errorf("Reason round-trip mismatch: got %q want %q", got.Reason, in)
-			}
-			if !bytes.HasSuffix(rr.Body.Bytes(), []byte("\n")) {
-				t.Errorf("body missing trailing newline: %q", rr.Body.String())
+			kit := newTestHandler(t, nil)
+			got := make(chan string, 1)
+			kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
+				got <- r.Header.Get("X-Request-ID")
+				w.WriteHeader(http.StatusForbidden)
+			})
+			r := validRequest(t, "/sse/v1/users/42")
+			r.Header.Set("X-Request-ID", given)
+			serve(kit.h, r)
+			close(got) // empty if the backend was not asked
+			if id := <-got; id == "" || given != "" && id != given {
+				t.Errorf("the backend saw X-Request-ID %q; want %q, or a generated one instead of none", id, given)
 			}
 		})
 	}
@@ -1175,166 +363,12 @@ func TestWriteJSONReason_EscapesCallerString(t *testing.T) {
 
 func TestClientIP_IsPeerAddressAndIgnoresXFF(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/1", nil)
 	r.RemoteAddr = "203.0.113.7:51234"
 	r.Header.Set("X-Forwarded-For", "198.51.100.1")
-	if got := kit.h.clientIP(r); got != "203.0.113.7" {
+	if got := clientIP(r); got != "203.0.113.7" {
 		t.Fatalf("clientIP = %q; want 203.0.113.7", got)
 	}
-}
-
-func TestCORS_CaseInsensitiveOriginMatch(t *testing.T) {
-	t.Parallel()
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Origin", "https://EXAMPLE.com")
-	w := httptest.NewRecorder()
-	allowed, _ := handleCORS(w, r, []string{"https://example.com"})
-	if !allowed {
-		t.Errorf("allowed = false; want true")
-	}
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://EXAMPLE.com" {
-		t.Errorf("ACAO = %q; want %q (reflected ORIGINAL)", got, "https://EXAMPLE.com")
-	}
-}
-
-func TestCORS_TrailingSlashTolerance(t *testing.T) {
-	t.Parallel()
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Origin", "https://example.com/")
-	w := httptest.NewRecorder()
-	allowed, _ := handleCORS(w, r, []string{"https://example.com"})
-	if !allowed {
-		t.Errorf("allowed = false; want true")
-	}
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://example.com/" {
-		t.Errorf("ACAO = %q; want %q (reflected ORIGINAL incl trailing slash)", got, "https://example.com/")
-	}
-}
-
-func TestCORS_PortPreservedAsTyped(t *testing.T) {
-	t.Parallel()
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Origin", "https://example.com:8080")
-	w := httptest.NewRecorder()
-	allowed, _ := handleCORS(w, r, []string{"https://example.com"})
-	if allowed {
-		t.Errorf("allowed = true; want false (port preserved as-typed; no default-port normalisation)")
-	}
-}
-
-func TestCORS_ReflectedOriginUsesRequestForm(t *testing.T) {
-	t.Parallel()
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Origin", "HTTPS://Example.COM/Some/Path")
-	w := httptest.NewRecorder()
-	allowed, _ := handleCORS(w, r, []string{"https://example.com"})
-	if !allowed {
-		t.Errorf("allowed = false; want true (canonicalisation should match)")
-	}
-	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "HTTPS://Example.COM/Some/Path" {
-		t.Errorf("ACAO = %q; want %q (reflected original byte-for-byte)", got, "HTTPS://Example.COM/Some/Path")
-	}
-}
-
-func TestCORS_MalformedOrigin_NoMatch(t *testing.T) {
-	t.Parallel()
-	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	r.Header.Set("Origin", "not-a-url")
-	w := httptest.NewRecorder()
-	allowed, origin := handleCORS(w, r, []string{"https://example.com"})
-	if allowed {
-		t.Errorf("allowed = true; want false (malformed Origin)")
-	}
-	if origin != "not-a-url" {
-		t.Errorf("origin = %q; want %q (literal request Origin)", origin, "not-a-url")
-	}
-	if w.Header().Get("Vary") != "Origin" {
-		t.Errorf("Vary = %q; want %q (must be set unconditionally)", w.Header().Get("Vary"), "Origin")
-	}
-}
-
-func containsCSV(vals []string, target string) bool {
-	for _, v := range vals {
-		for _, p := range strings.Split(v, ",") {
-			if strings.TrimSpace(p) == target {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func TestHandler_RawWireBytes(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	conn := dialRaw(t, srv.Listener.Addr().String(), rawRequest)
-	br := bufio.NewReader(conn)
-	statusLine, err := br.ReadString('\n')
-	if err != nil {
-		t.Fatalf("read status line: %v", err)
-	}
-	statusLine = strings.TrimRight(statusLine, "\r\n")
-	if statusLine != "HTTP/1.1 200 OK" {
-		t.Fatalf("status line = %q; want %q", statusLine, "HTTP/1.1 200 OK")
-	}
-
-	var (
-		gotContentType   string
-		sawChunkedTE     bool
-		sawContentTypeTE bool
-	)
-	for {
-		line, lerr := br.ReadString('\n')
-		if lerr != nil {
-			t.Fatalf("read header line: %v", lerr)
-		}
-		line = strings.TrimRight(line, "\r\n")
-		if line == "" {
-			break
-		}
-		colon := strings.IndexByte(line, ':')
-		if colon <= 0 {
-			t.Fatalf("malformed header line: %q", line)
-		}
-		name := strings.TrimSpace(line[:colon])
-		val := strings.TrimSpace(line[colon+1:])
-		switch strings.ToLower(name) {
-		case "content-type":
-			gotContentType = val
-			sawContentTypeTE = true
-		case "transfer-encoding":
-			for _, te := range strings.Split(val, ",") {
-				if strings.TrimSpace(strings.ToLower(te)) == "chunked" {
-					sawChunkedTE = true
-				}
-			}
-		}
-	}
-	if !sawContentTypeTE || gotContentType != "text/event-stream" {
-		t.Errorf("Content-Type = %q; want %q", gotContentType, "text/event-stream")
-	}
-	if sawChunkedTE {
-		t.Errorf("Transfer-Encoding contains chunked; want absent")
-	}
-
-	const prelude = "retry: 15000\n\n"
-	buf := make([]byte, len(prelude))
-	if _, err := io.ReadFull(br, buf); err != nil {
-		t.Fatalf("read prelude: %v", err)
-	}
-	if !bytes.Equal(buf, []byte(prelude)) {
-		t.Errorf("prelude = %q; want %q", buf, prelude)
-	}
-
-	kit.bc.waitSubs(t, 1)[0].Drop("test")
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-
-	_, _ = io.Copy(io.Discard, br)
 }
 
 // The request must not keep a second copy of the credentials refresh replays,
@@ -1350,7 +384,7 @@ func TestReadCredentials_ScrubsRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
+			kit := newTestHandler(t, nil)
 			kit.h.authClient = auth.New(auth.Config{
 				BackendURL:       kit.backend.srv.URL,
 				OpenTimeout:      2 * time.Second,

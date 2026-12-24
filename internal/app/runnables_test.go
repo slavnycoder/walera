@@ -75,12 +75,13 @@ func streamServer(cfg AppConfig) (*http.Server, *limits.Limits) {
 	sse.NewHandler(sse.Config{
 		HeartbeatInterval: cfg.Router.HeartbeatInterval,
 		WriteTimeout:      cfg.HTTP.WriteTimeout,
-		Router:            cfg.Router,
-		Auth:              cfg.Auth,
+		ExactBuffer:       cfg.Router.ExactBuffer,
+		WildcardBuffer:    cfg.Router.WildcardBuffer,
+		DefaultTTL:        time.Minute,
 	}, sse.Deps{
 		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: enc}),
 		WAL:         connectedWAL{},
-		Auth:        sse.AuthDeps{Client: auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg})},
+		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
 		Limits:      lim,
 		Logger:      zerolog.Nop(),
 		Metrics:     reg,

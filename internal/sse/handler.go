@@ -1,7 +1,6 @@
 package sse
 
 import (
-	"encoding/json"
 	"net/http"
 	"regexp"
 
@@ -24,34 +23,17 @@ type walReader interface {
 	CurrentLSN() pglogrepl.LSN
 }
 
-var tableNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
-
-func validTableName(s string) bool {
-	if s == "" || len(s) > 64 {
-		return false
-	}
-	return tableNameRe.MatchString(s)
-}
-
-type errorBody struct {
-	Error string `json:"error"`
-}
+var tableNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,63}$`)
 
 type Handler struct {
 	bc               broadcaster
 	wal              walReader
-	routerCfg        router.Config
 	cfg              Config
 	authClient       *auth.Client
 	limits           *limits.Limits
-	authCfg          auth.Config
 	logger           zerolog.Logger
 	metrics          *metrics.Registry
 	corsAllowHeaders string
-}
-
-type AuthDeps struct {
-	Client *auth.Client
 }
 
 type Deps struct {
@@ -59,7 +41,7 @@ type Deps struct {
 
 	WAL walReader
 
-	Auth AuthDeps
+	Auth *auth.Client
 
 	Limits *limits.Limits
 
@@ -75,8 +57,8 @@ func validateDeps(deps Deps) {
 	if deps.WAL == nil {
 		panic("sse.NewHandler: Deps.WAL is required")
 	}
-	if deps.Auth.Client == nil {
-		panic("sse.NewHandler: Deps.Auth.Client is required")
+	if deps.Auth == nil {
+		panic("sse.NewHandler: Deps.Auth is required")
 	}
 	if deps.Limits == nil {
 		panic("sse.NewHandler: Deps.Limits is required")
@@ -88,17 +70,19 @@ func validateDeps(deps Deps) {
 
 func NewHandler(cfg Config, deps Deps) *Handler {
 	validateDeps(deps)
+	allowHeaders := "Authorization, X-Request-ID, Content-Type"
+	for _, name := range cfg.ForwardedHeaders { // never one of the above: auth.Config.Validate
+		allowHeaders += ", " + http.CanonicalHeaderKey(name)
+	}
 	return &Handler{
 		bc:               deps.Broadcaster,
 		wal:              deps.WAL,
-		routerCfg:        cfg.Router,
 		cfg:              cfg,
-		authClient:       deps.Auth.Client,
+		authClient:       deps.Auth,
 		limits:           deps.Limits,
-		authCfg:          cfg.Auth,
 		logger:           deps.Logger,
 		metrics:          deps.Metrics,
-		corsAllowHeaders: buildAllowHeaders(cfg.Auth.ForwardedHeaders),
+		corsAllowHeaders: allowHeaders,
 	}
 }
 
@@ -106,31 +90,14 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /sse/v1/{table}/{pk}", h.serveExact)
 	mux.HandleFunc("GET /sse/v1/{table}/all", h.serveWildcard)
 	mux.HandleFunc("OPTIONS /sse/v1/{table}/{pk}", h.servePreflight)
-	mux.HandleFunc("OPTIONS /sse/v1/{table}/all", h.servePreflight)
-}
-
-func (h *Handler) servePreflight(w http.ResponseWriter, r *http.Request) {
-	if !handlePreflight(w, r, h.cfg.CORSOrigins, "GET, OPTIONS", h.corsAllowHeaders) {
-
-		w.WriteHeader(http.StatusMethodNotAllowed)
-	}
 }
 
 func (h *Handler) serveExact(w http.ResponseWriter, r *http.Request) {
 	table := r.PathValue("table")
-	pk := r.PathValue("pk")
+	pk := r.PathValue("pk") // never empty or "all": the mux matches neither here
 
-	if !validTableName(table) {
-		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_channel")
-		return
-	}
-	if pk == "" || len(pk) > 256 {
-		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_channel")
-		return
-	}
-
-	if pk == "all" {
-		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_channel")
+	if !tableNameRe.MatchString(table) || len(pk) > 256 {
+		h.writeJSON(w, r, http.StatusBadRequest, "error", "invalid_channel")
 		return
 	}
 
@@ -147,8 +114,8 @@ func (h *Handler) serveExact(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) serveWildcard(w http.ResponseWriter, r *http.Request) {
 	table := r.PathValue("table")
 
-	if !validTableName(table) {
-		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_channel")
+	if !tableNameRe.MatchString(table) {
+		h.writeJSON(w, r, http.StatusBadRequest, "error", "invalid_channel")
 		return
 	}
 
@@ -170,16 +137,8 @@ func (h *Handler) parseSinceLSN(w http.ResponseWriter, r *http.Request) (pglogre
 	}
 	parsed, err := pglogrepl.ParseLSN(raw)
 	if err != nil {
-		h.writeJSONError(w, r, http.StatusBadRequest, "invalid_since_lsn")
+		h.writeJSON(w, r, http.StatusBadRequest, "error", "invalid_since_lsn")
 		return 0, false
 	}
 	return parsed, true
-}
-
-func (h *Handler) writeJSONError(w http.ResponseWriter, r *http.Request, status int, code string) {
-	handleCORS(w, r, h.cfg.CORSOrigins)
-	writeNoSniff(w)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(errorBody{Error: code})
 }

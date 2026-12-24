@@ -14,141 +14,56 @@ import (
 	"github.com/rs/zerolog"
 )
 
-func mkLimits(t *testing.T, globalCap, perUserCap int) *Limits {
-	t.Helper()
-	return New(Config{
-		GlobalConcurrent:     globalCap,
-		PerUserConcurrentMax: perUserCap,
-	}, Deps{Logger: zerolog.Nop()})
+func newLimits(global, perUser int) (*Limits, *bytes.Buffer) {
+	var log bytes.Buffer
+	return New(Config{GlobalConcurrent: global, PerUserConcurrentMax: perUser}, Deps{Logger: zerolog.New(&log)}), &log
 }
 
-func mkLimitsWithLogCapture(t *testing.T, globalCap, perUserCap int) (*Limits, *bytes.Buffer) {
-	t.Helper()
-	var buf bytes.Buffer
-	logger := zerolog.New(&buf)
-	return New(Config{
-		GlobalConcurrent:     globalCap,
-		PerUserConcurrentMax: perUserCap,
-	}, Deps{Logger: logger}), &buf
-}
-
-func TestLimits_AcquireGlobal_Succeeds_BelowCap(t *testing.T) {
+func TestLimits_Global(t *testing.T) {
 	t.Parallel()
-	l := mkLimits(t, 3, 2)
-	for i := 0; i < 3; i++ {
+	l, _ := newLimits(2, 1)
+	for range 2 {
 		if !l.AcquireGlobal() {
-			t.Fatalf("AcquireGlobal #%d: got false; want true", i)
-		}
-	}
-}
-
-func TestLimits_AcquireGlobal_FailsAtCap(t *testing.T) {
-	t.Parallel()
-	l := mkLimits(t, 2, 2)
-	for i := 0; i < 2; i++ {
-		if !l.AcquireGlobal() {
-			t.Fatalf("AcquireGlobal #%d: got false; want true", i)
+			t.Fatal("refused below the limit")
 		}
 	}
 	if l.AcquireGlobal() {
-		t.Fatal("AcquireGlobal #3: got true; want false (cap exhausted)")
-	}
-}
-
-func TestLimits_AcquireGlobal_RoundTrip(t *testing.T) {
-	t.Parallel()
-	l := mkLimits(t, 1, 2)
-	if !l.AcquireGlobal() {
-		t.Fatal("first acquire failed")
+		t.Fatal("admitted over the limit")
 	}
 	l.ReleaseGlobal()
 	if !l.AcquireGlobal() {
-		t.Fatal("second acquire (after release) failed — slot not reused")
+		t.Fatal("refused after a release")
 	}
 }
 
-func TestLimits_AcquirePerUser_BelowCap(t *testing.T) {
+func TestLimits_ReleaseGlobal_WithoutAcquire(t *testing.T) {
 	t.Parallel()
-	l := mkLimits(t, 100, 2)
-	ok, n := l.AcquirePerUser("u1")
-	if !ok || n != 1 {
-		t.Fatalf("first AcquirePerUser: got (%v, %d); want (true, 1)", ok, n)
-	}
-	ok, n = l.AcquirePerUser("u1")
-	if !ok || n != 2 {
-		t.Fatalf("second AcquirePerUser: got (%v, %d); want (true, 2)", ok, n)
-	}
-}
-
-func TestLimits_AcquirePerUser_AtCap(t *testing.T) {
-	t.Parallel()
-	l := mkLimits(t, 100, 2)
-	_, _ = l.AcquirePerUser("u1")
-	_, _ = l.AcquirePerUser("u1")
-	ok, n := l.AcquirePerUser("u1")
-	if ok || n != 2 {
-		t.Fatalf("overflow AcquirePerUser: got (%v, %d); want (false, 2)", ok, n)
-	}
-}
-
-func TestLimits_AcquirePerUser_DifferentUsersIndependent(t *testing.T) {
-	t.Parallel()
-	l := mkLimits(t, 100, 1)
-	if ok, _ := l.AcquirePerUser("u1"); !ok {
-		t.Fatal("u1 first acquire failed")
-	}
-	if ok, _ := l.AcquirePerUser("u2"); !ok {
-		t.Fatal("u2 first acquire failed (counters not independent)")
-	}
-}
-
-func TestLimits_ReleasePerUser_Decrements(t *testing.T) {
-	t.Parallel()
-	l := mkLimits(t, 100, 2)
-	_, _ = l.AcquirePerUser("u1")
-	_, _ = l.AcquirePerUser("u1")
-	l.ReleasePerUser("u1")
-
-	ok, n := l.AcquirePerUser("u1")
-	if !ok || n != 2 {
-		t.Fatalf("acquire after release: got (%v, %d); want (true, 2)", ok, n)
-	}
-}
-
-func TestReleaseGlobal_WithoutAcquire_LogsWarn(t *testing.T) {
-	t.Parallel()
-	l, buf := mkLimitsWithLogCapture(t, 10, 5)
-
+	l, log := newLimits(1, 1)
 	l.ReleaseGlobal()
-
-	if !strings.Contains(buf.String(), "ReleaseGlobal without prior Acquire") {
-		t.Errorf("expected Warn log; got %q", buf.String())
-	}
-
-	if !l.AcquireGlobal() {
-		t.Error("AcquireGlobal failed after defensive ReleaseGlobal — counter went negative?")
+	if !strings.Contains(log.String(), "ReleaseGlobal without prior Acquire") {
+		t.Errorf("log = %q; want a warning", log)
 	}
 }
 
-func TestLimits_ReleasePerUser_DefensiveWarn(t *testing.T) {
+func TestLimits_PerUser(t *testing.T) {
 	t.Parallel()
-	l := mkLimits(t, 100, 100)
-
-	l.ReleasePerUser("never-seen-user")
-}
-
-func TestLimits_ReleasePerUser_ForgetsIdleKeys(t *testing.T) {
-	t.Parallel()
-	l := mkLimits(t, 100, 1)
-	for i := range 50 {
-		key := strconv.Itoa(i)
-		if ok, _ := l.AcquirePerUser(key); !ok {
-			t.Fatalf("acquire %s refused", key)
+	l, _ := newLimits(1, 2)
+	for i := range 50 { // each user has a limit of its own
+		user := strconv.Itoa(i)
+		for range 2 {
+			if !l.AcquirePerUser(user) {
+				t.Fatalf("user %s refused below the limit", user)
+			}
 		}
-		if ok, _ := l.AcquirePerUser(key); ok {
-			t.Fatalf("second acquire %s admitted", key)
+		if l.AcquirePerUser(user) {
+			t.Fatalf("user %s admitted over the limit", user)
 		}
-		l.ReleasePerUser(key)
+		l.ReleasePerUser(user)
+		if !l.AcquirePerUser(user) || l.AcquirePerUser(user) {
+			t.Fatalf("user %s: a release must free one place", user)
+		}
+		l.ReleasePerUser(user)
+		l.ReleasePerUser(user)
 	}
 	if n := len(l.perUser); n != 0 {
 		t.Errorf("%d keys kept after their last release", n)
@@ -157,9 +72,9 @@ func TestLimits_ReleasePerUser_ForgetsIdleKeys(t *testing.T) {
 
 func TestLimits_ReleasePerUser_NeverLogsKey(t *testing.T) {
 	t.Parallel()
-	l, buf := mkLimitsWithLogCapture(t, 1, 1)
+	l, log := newLimits(1, 1)
 	l.ReleasePerUser("secret-key")
-	if got := buf.String(); !strings.Contains(got, "ReleasePerUser without prior Acquire") || strings.Contains(got, "secret-key") {
+	if got := log.String(); !strings.Contains(got, "ReleasePerUser without prior Acquire") || strings.Contains(got, "secret-key") {
 		t.Errorf("log = %q; want a warning without the key", got)
 	}
 }

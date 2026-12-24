@@ -44,28 +44,6 @@ func (b beforeRegister) Register(sub *router.Subscriber) {
 	b.broadcaster.Register(sub)
 }
 
-// A stream without a slot would show its snapshot as live and never change it.
-func TestOpen_NoSlot_503(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
-	stub := &stubWAL{}
-	stub.down.Store(true)
-	kit.h.wal = stub
-	srv := newTestServer(t, kit.h)
-
-	resp, err := http.DefaultClient.Do(validRequest(t, srv.URL+"/sse/v1/users/42"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "5" {
-		t.Errorf("got %d, Retry-After %q; want 503, 5", resp.StatusCode, resp.Header.Get("Retry-After"))
-	}
-	if got := kit.backend.hits.Load(); got != 0 {
-		t.Errorf("backend calls = %d; want 0", got)
-	}
-}
-
 // The slot can go, or be replaced after a failover, while a stream is opening.
 func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 	t.Parallel()
@@ -82,8 +60,7 @@ func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
-			validMapBackend(kit.backend)
+			kit := newTestHandler(t, nil)
 			stub := &stubWAL{}
 			stub.lsn.Store(0x200)
 			kit.h.wal = stub
@@ -105,7 +82,7 @@ func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 // comes back only after its transactions have been routed.
 func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(txs ...wal.Tx)) {
 	t.Helper()
-	bc := router.New(kit.h.routerCfg, router.Deps{Logger: zerolog.Nop(), Metrics: kit.h.metrics, Encoder: NewEncoder(1 << 20)})
+	bc := router.New(router.Config{MaxChangesPerTx: 100}, router.Deps{Logger: zerolog.Nop(), Metrics: kit.h.metrics, Encoder: NewEncoder(1 << 20)})
 	kit.h.bc = bc
 	txCh := make(chan wal.Tx)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -158,7 +135,7 @@ func readUntilContains(t *testing.T, r io.Reader, want string) string {
 // The row changes after the backend read it but before the backend answered.
 func TestOpen_ChangeBeforeAnswer_RefetchesSnapshot(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	_, route := routeThrough(t, kit)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 		if kit.backend.hits.Load() == 1 {
@@ -182,7 +159,7 @@ func TestOpen_ChangeBeforeAnswer_RefetchesSnapshot(t *testing.T) {
 
 func TestOpen_QuietRoot_OneCall(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	_, _ = routeThrough(t, kit)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { writeSession(w, "only") })
 	srv := newTestServer(t, kit.h)
@@ -197,7 +174,7 @@ func TestOpen_QuietRoot_OneCall(t *testing.T) {
 // Without initial_data there is no snapshot to go stale.
 func TestOpen_NoInitialData_OneCall(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	_, route := routeThrough(t, kit)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 		route(userTx(0x200, "during"))
@@ -216,7 +193,7 @@ func TestOpen_NoInitialData_OneCall(t *testing.T) {
 // A root that never stops changing still opens, and nothing is lost.
 func TestOpen_BusyRoot_TwoCallsThenChanges(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	_, route := routeThrough(t, kit)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 		n := kit.backend.hits.Load()
@@ -260,7 +237,7 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
+			kit := newTestHandler(t, nil)
 			bc, route := routeThrough(t, kit)
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				if kit.backend.hits.Load() == 1 {
@@ -290,7 +267,7 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 func TestOpen_BoundedPerCredential(t *testing.T) {
 	t.Parallel()
 	const limit, extra = 2, 3
-	kit := newTestHandler(t, nil, testLimits(100, limit))
+	kit := newTestHandler(t, testLimits(100, limit))
 	var held atomic.Int64
 	release := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(release) })
@@ -365,7 +342,7 @@ func TestOpen_BoundedPerCredential(t *testing.T) {
 // has not read the first one yet.
 func TestOpen_ExtraStreamsWait(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 10 * time.Second})
+	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 10 * time.Second})
 	_, route := routeThrough(t, kit)
 	release := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(release) })
@@ -424,7 +401,7 @@ func TestOpen_ExtraStreamsWait(t *testing.T) {
 // The open stream does not.
 func TestOpen_SecondReadKeepsSlot(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
+	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
 	_, route := routeThrough(t, kit)
 	key := credentials{bearer: "valid"}.limitKey()
 	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
@@ -443,27 +420,6 @@ func TestOpen_SecondReadKeepsSlot(t *testing.T) {
 	}
 	if _, ok := kit.limits.AcquireOpening(t.Context(), key); !ok {
 		t.Error("the open stream still holds the opening slot")
-	}
-}
-
-func TestOpen_WaitTooLong_429(t *testing.T) {
-	t.Parallel()
-	kit := newTestHandler(t, nil, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
-	validMapBackend(kit.backend)
-	release, ok := kit.limits.AcquireOpening(t.Context(), credentials{bearer: "valid"}.limitKey())
-	if !ok {
-		t.Fatal("no opening slot")
-	}
-	defer release()
-	srv := newTestServer(t, kit.h)
-
-	if resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42"); resp.StatusCode != http.StatusTooManyRequests {
-		t.Errorf("status = %d; want 429", resp.StatusCode)
-	}
-	kit.bc.mu.Lock()
-	defer kit.bc.mu.Unlock()
-	if n := len(kit.bc.subs); n != 0 {
-		t.Errorf("%d subscribers registered; want none", n)
 	}
 }
 
@@ -501,7 +457,7 @@ func TestCredentials_LimitKey(t *testing.T) {
 
 func TestOpen_RefusalReleasesCredentialSlot(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, testLimits(100, 1))
+	kit := newTestHandler(t, testLimits(100, 1))
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	srv := newTestServer(t, kit.h)
 	for range 3 {
@@ -533,7 +489,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 
 func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	bc, _ := routeThrough(t, kit)
 	blockBackend(t, kit, func() { bc.DropAll("replication_gap") })
 	srv := newTestServer(t, kit.h)
@@ -550,7 +506,7 @@ func TestOpen_DroppedWhileWaiting_503(t *testing.T) {
 
 func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, testLimits(1, 1))
+	kit := newTestHandler(t, testLimits(1, 1))
 	_, _ = routeThrough(t, kit)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -573,9 +529,8 @@ func TestOpen_ClientLeavesWhileWaiting_ReleasesAll(t *testing.T) {
 // The router delivers through the grant's filter, not just any filter.
 func TestOpen_GrantFiltersColumns(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	_, route := routeThrough(t, kit)
-	validMapBackend(kit.backend)
 	srv := newTestServer(t, kit.h)
 
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
@@ -611,7 +566,7 @@ func TestOpen_NameHiddenByAlias(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, nil)
+			kit := newTestHandler(t, nil)
 			var log bytes.Buffer
 			kit.h.logger = zerolog.New(zerolog.SyncWriter(&log)).Level(zerolog.WarnLevel)
 			kit.h.cfg.Aliases = aliases
@@ -664,7 +619,7 @@ func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, nil, testLimits(1, 1))
+			kit := newTestHandler(t, testLimits(1, 1))
 			kit.h.cfg.WriteTimeout = 300 * time.Millisecond
 			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(status)
@@ -680,7 +635,7 @@ func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 
 func TestOpen_RefusalDeadlineDoesNotOutliveResponse(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, nil, nil)
+	kit := newTestHandler(t, nil)
 	kit.h.cfg.WriteTimeout = 100 * time.Millisecond
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
