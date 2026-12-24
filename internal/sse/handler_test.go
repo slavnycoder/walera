@@ -106,9 +106,11 @@ func newTestHandler(t *testing.T, lcfg *limits.Config) *testHandlerKit {
 		Broadcaster: bc,
 		WAL:         &stubWAL{},
 		Auth: auth.New(auth.Config{
-			BackendURL:     backend.srv.URL,
-			OpenTimeout:    2 * time.Second,
-			RequestTimeout: 2 * time.Second,
+			BackendURL:       backend.srv.URL,
+			OpenTimeout:      2 * time.Second,
+			RequestTimeout:   2 * time.Second,
+			ForwardedCookies: []string{"session"},
+			ForwardedHeaders: []string{"X-Api-Key"},
 		}, auth.Deps{Logger: logger, Metrics: m}),
 		Limits:  lim,
 		Logger:  logger,
@@ -336,13 +338,18 @@ func TestStream_HeartbeatFollowsPrelude(t *testing.T) {
 	kit.bc.waitSubs(t, 1)[0].Drop("test")
 }
 
-// The backend sends no TTL, so the configured one applies.
+// The refresh repeats the client's own credentials. The backend sends no TTL, so
+// the configured one applies.
 func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil)
 	kit.h.cfg.DefaultTTL = 50 * time.Millisecond
-	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
-		if kit.backend.hits.Load() > 1 {
+	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
+		n := kit.backend.hits.Load()
+		if bearer, cookie := r.Header.Get("Authorization"), r.Header.Get("Cookie"); bearer != "Bearer valid" || cookie != "session=s1" {
+			t.Errorf("backend call %d has Authorization %q and Cookie %q; want the client's", n, bearer, cookie)
+		}
+		if n > 1 {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -350,7 +357,15 @@ func TestHandshake_AuthRevokedMidStream(t *testing.T) {
 	})
 	srv := newTestServer(t, kit.h)
 
-	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(ctx)
+	req.AddCookie(&http.Cookie{Name: "session", Value: "s1"})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
 	readUntilContains(t, resp.Body, string(errorFrame("auth_revoked")))
 }
 
@@ -400,13 +415,6 @@ func TestReadCredentials_ScrubsRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := newTestHandler(t, nil)
-			kit.h.deps.Auth = auth.New(auth.Config{
-				BackendURL:       kit.backend.srv.URL,
-				OpenTimeout:      2 * time.Second,
-				ForwardedCookies: []string{"session"},
-				ForwardedHeaders: []string{"X-Api-Key"},
-			}, auth.Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
-
 			r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 			r.Header.Set("Authorization", "Bearer valid")
 			r.AddCookie(&http.Cookie{Name: "session", Value: "sess-abc"})

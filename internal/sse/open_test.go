@@ -180,33 +180,29 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		second func(w http.ResponseWriter, bc *router.Broadcaster)
+		second http.HandlerFunc
 		status int
 	}{
-		{"denied", func(w http.ResponseWriter, _ *router.Broadcaster) { w.WriteHeader(http.StatusForbidden) }, http.StatusForbidden},
-		{"other_grant", func(w http.ResponseWriter, _ *router.Broadcaster) {
-			_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id"}}, 60))
+		{"denied", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }, http.StatusForbidden},
+		{"other_grant", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"user_id":"u1","tables":{"users":["id"]},"ttl_seconds":60,"initial_data":{"v":"new"}}`)
 		}, http.StatusServiceUnavailable},
 		// The row was deleted while the stream was opening.
-		{"same_grant_no_snapshot", func(w http.ResponseWriter, _ *router.Broadcaster) {
+		{"same_grant_no_snapshot", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"user_id":"u1","tables":{"users":["id","name"]},"ttl_seconds":60,"initial_data":null}`))
-		}, http.StatusServiceUnavailable},
-		{"dropped_meanwhile", func(w http.ResponseWriter, bc *router.Broadcaster) {
-			bc.DropAll("replication_gap")
-			writeSession(w, "new")
 		}, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := newTestHandler(t, nil)
-			bc, route := routeThrough(t, kit)
-			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+			_, route := routeThrough(t, kit)
+			kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
 				if kit.backend.hits.Load() == 1 {
 					route(userTx(0x200, "new"))
 					writeSession(w, "old")
 					return
 				}
-				tc.second(w, bc)
+				tc.second(w, r)
 			})
 			srv := newTestServer(t, kit.h)
 			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
@@ -221,6 +217,27 @@ func TestOpen_SecondAnswerWins(t *testing.T) {
 				t.Errorf("body = %q; want nothing from the first answer", body)
 			}
 		})
+	}
+}
+
+// Too late to cancel the backend call: the drop comes once the grant is there,
+// with the warning about a hidden name.
+func TestOpen_DroppedAfterAnswer_503(t *testing.T) {
+	t.Parallel()
+	kit := newTestHandler(t, nil)
+	bc, _ := routeThrough(t, kit)
+	kit.h.cfg.Aliases = wal.Aliases{"public.shop_order": "orders"}
+	kit.h.deps.Logger = zerolog.New(io.Discard).Hook(zerolog.HookFunc(func(*zerolog.Event, zerolog.Level, string) {
+		bc.DropAll("replication_gap")
+	}))
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(permMapJSON("u1", map[string][]string{"users": {"id"}, "shop_order": {"id"}}, 60))
+	})
+	srv := newTestServer(t, kit.h)
+
+	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "5" {
+		t.Errorf("status = %d, Retry-After = %q; want 503 and 5", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 }
 
