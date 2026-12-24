@@ -25,7 +25,7 @@ func (h *Handler) writeSSEHeaders(w http.ResponseWriter, r *http.Request) {
 var preludeFrame = []byte("retry: 15000\n\n")
 
 // writeChunk is how much a client must take per WriteTimeout.
-const writeChunk = 256 << 10
+const writeChunk = 64 << 10
 
 // serveStream runs one subscription end to end. The subscriber is registered
 // before the backend reads its snapshot, so no change can fall between the two.

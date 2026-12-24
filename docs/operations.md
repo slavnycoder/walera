@@ -245,7 +245,7 @@ All limits are per instance.
 | Streams being opened in all | 200 at once; the rest wait within the same 10 s | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
-| Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |
+| Time to write 64 KiB to a client | 5 s | stream ends with `slow_consumer` |
 | Time to take any other response, such as `/metrics` | 5 s | connection closed; over HTTP/2 the stream |
 | HTTP/2 connection accepting no bytes | 5 s | connection closed with all its streams |
 | Changes per transaction, per subscriber (after filtering) | 10,000 | stream ends with `tx_too_large` |
