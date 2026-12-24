@@ -251,15 +251,16 @@ var scenarios = []scenario{
 	{"reconnect-storm-10ms", "streams at once", 1000, 40_000, reconnectStorm(10 * time.Millisecond)},
 	{"reconnect-storm-100ms", "streams at once", 1000, 40_000, reconnectStorm(100 * time.Millisecond)},
 	{"reconnect-storm-500ms", "streams at once", 500, 40_000, reconnectStorm(500 * time.Millisecond)},
-	{"churn", "reconnects/s", 5, 2000, func(rate float64) plan {
+	{"churn", "reconnects/s", 5, 20_000, func(rate float64) plan {
 		const n = 2000
 		p := basic(many(n, func(i int, s *stream) { s.channel, s.row = "orders/"+strconv.Itoa(i+1), int64(i+1) }),
 			feed{rate: 100, tx: updateOrder(1, n, always())})
 		p.churn, p.auth.snapshot = rate, orderSnapshot
 		return p
 	}},
-	{"auth-refresh", "checks/s", 33, 2000, func(rate float64) plan {
-		const streams = 2000 // each keeps its own copy of the grant, about 200 KB
+	{"auth-refresh", "checks/s", 50, 2000, func(rate float64) plan {
+		const ttl = 2 // whole seconds, so the number of streams sets the rate
+		streams := int(rate * ttl)
 		g := &group{}
 		p := basic(many(streams, onTable(g)), feed{rate: 1, tx: updateOrder(1, 1000, always(g))})
 		tables := map[string][]string{"orders": {"version"}}
@@ -271,8 +272,7 @@ var scenarios = []scenario{
 		}
 		raw, _ := json.Marshal(tables)
 		p.auth.tables = func(string) string { return string(raw) }
-		p.auth.delay, p.auth.ttl = 50*time.Millisecond, max(1, int(math.Round(streams/rate)))
-		p.warm = time.Duration(p.auth.ttl)*time.Second*3/2 + time.Second // the first check comes within 1.5 TTL
+		p.auth.delay, p.auth.ttl = 50*time.Millisecond, ttl
 		return p
 	}},
 	{"foreign-wal", "MB/s", 5, 200, func(mb float64) plan {
