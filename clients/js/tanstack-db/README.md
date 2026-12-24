@@ -106,6 +106,10 @@ and `onDelete`; otherwise the old rows show again until the change arrives.
   collections the edit touched. Make `source.synced(tx_id)` the last thing it
   does, or the new row can show twice for a moment. If Walera is unreachable, the
   edit stays on the screen until the client is connected again.
+- When two writes to one collection overlap, a new row with a temporary id can
+  show twice: from the moment the other write finishes until its own API call
+  returns. To avoid that, create the row with its final key, for example a uuid
+  that you make in the browser and send to your API.
 
 ## States and errors
 
