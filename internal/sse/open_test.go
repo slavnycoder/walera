@@ -105,7 +105,7 @@ func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 // comes back only after its transactions have been routed.
 func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(txs ...wal.Tx)) {
 	t.Helper()
-	bc := router.New(kit.h.routerCfg, router.Deps{Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: kit.h.enc})
+	bc := router.New(kit.h.routerCfg, router.Deps{Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: NewEncoder(0)})
 	kit.h.bc = bc
 	txCh := make(chan wal.Tx)
 	ctx, cancel := context.WithCancel(context.Background())

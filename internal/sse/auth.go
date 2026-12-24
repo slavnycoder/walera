@@ -139,7 +139,7 @@ func (h *Handler) fetchSession(ctx context.Context, cr credentials, channel stri
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := h.enc.EncodeInitialData(grant.InitialData)
+	snapshot := initialDataFrame(grant.InitialData)
 	grant.InitialData = nil
 	return grant, snapshot, nil
 }

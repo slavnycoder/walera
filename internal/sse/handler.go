@@ -42,7 +42,6 @@ type Handler struct {
 	wal              walReader
 	routerCfg        router.Config
 	cfg              Config
-	enc              *Encoder
 	authClient       *auth.Client
 	limits           *limits.Limits
 	authCfg          auth.Config
@@ -94,7 +93,6 @@ func NewHandler(cfg Config, deps Deps) *Handler {
 		wal:              deps.WAL,
 		routerCfg:        cfg.Router,
 		cfg:              cfg,
-		enc:              NewEncoder(cfg.MaxPayloadBytes),
 		authClient:       deps.Auth.Client,
 		limits:           deps.Limits,
 		authCfg:          cfg.Auth,

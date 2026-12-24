@@ -29,7 +29,6 @@ func newHandlerPanicValidDeps(t *testing.T) (Config, Deps) {
 	cfg := Config{
 		Addr:              ":0",
 		HeartbeatInterval: 15 * time.Second,
-		MaxPayloadBytes:   10 * 1024 * 1024,
 		WriteTimeout:      5 * time.Second,
 		Router: router.Config{
 			ExactBuffer:    16,

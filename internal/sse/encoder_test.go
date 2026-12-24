@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -144,86 +143,26 @@ func TestEncoder_FrameBytes(t *testing.T) {
 	}
 }
 
-func TestEncoder_EncodeError(t *testing.T) {
+func TestErrorFrame(t *testing.T) {
 	t.Parallel()
-
-	enc := NewEncoder(0)
-	got := string(enc.EncodeError("slow_consumer"))
-	want := "event: error\ndata: {\"reason\":\"slow_consumer\"}\n\n"
-	if got != want {
-		t.Errorf("EncodeError = %q\nwant         %q", got, want)
+	for reason, want := range map[string]string{
+		"slow_consumer": "event: error\ndata: {\"reason\":\"slow_consumer\"}\n\n",
+		`a"b`:           "event: error\ndata: {\"reason\":\"a\\\"b\"}\n\n",
+	} {
+		if got := string(errorFrame(reason)); got != want {
+			t.Errorf("errorFrame(%q) = %q; want %q", reason, got, want)
+		}
 	}
 }
 
-func TestEncoder_EncodeError_QuotesEscaped(t *testing.T) {
+func TestConstantFrames(t *testing.T) {
 	t.Parallel()
-
-	enc := NewEncoder(0)
-	got := enc.EncodeError(`a"b`)
-
-	if !bytes.Contains(got, []byte(`{"reason":"a\"b"}`)) {
-		t.Errorf("escaped reason missing in frame: %q", got)
+	if got, want := string(heartbeatBytes), ":\n\n"; got != want {
+		t.Errorf("heartbeat = %q; want %q", got, want)
 	}
-}
-
-func TestEncoder_EncodeHeartbeat(t *testing.T) {
-	t.Parallel()
-
-	enc := NewEncoder(0)
-	got := enc.EncodeHeartbeat()
-	want := []byte(":\n\n")
-	if !bytes.Equal(got, want) {
-		t.Errorf("EncodeHeartbeat = %q; want %q", got, want)
+	if got, want := string(shutdownBytes), "event: shutdown\ndata: {\"reason\":\"service_restart\"}\n\n"; got != want {
+		t.Errorf("shutdown = %q; want %q", got, want)
 	}
-	if len(got) != 3 {
-		t.Errorf("len(EncodeHeartbeat()) = %d; want 3", len(got))
-	}
-}
-
-func TestEncoder_EncodeShutdown(t *testing.T) {
-	t.Parallel()
-
-	enc := NewEncoder(0)
-	got := enc.EncodeShutdown()
-	want := []byte("event: shutdown\ndata: {\"reason\":\"service_restart\"}\n\n")
-	if !bytes.Equal(got, want) {
-		t.Errorf("EncodeShutdown = %q\nwant            %q", got, want)
-	}
-
-	got2 := enc.EncodeShutdown()
-	if !bytes.Equal(got, got2) {
-		t.Errorf("EncodeShutdown not stable across calls")
-	}
-}
-
-func TestEncoder_PoolReuse(t *testing.T) {
-	t.Parallel()
-
-	enc := NewEncoder(0)
-	tx := buildTx(pglogrepl.LSN(0x1), 1, []wal.Change{
-		{Schema: "public", Table: "t", Op: wal.OpInsert, PK: "x", Data: map[string]any{"id": "x"}},
-	})
-
-	var wg sync.WaitGroup
-	const G = 16
-	wg.Add(G)
-	for g := 0; g < G; g++ {
-		go func() {
-			defer wg.Done()
-			for i := 0; i < 100; i++ {
-				out, overflow := enc.Encode(tx)
-				if overflow {
-					t.Errorf("frame %d: unexpected overflow=true", i)
-					return
-				}
-				if !bytes.HasPrefix(out, []byte("event: tx\n")) {
-					t.Errorf("frame %d corrupted: %q", i, out[:min(len(out), 32)])
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
 }
 
 func TestEncoder_RespectsPayloadCap(t *testing.T) {
@@ -281,26 +220,23 @@ func TestEncoder_BelowCapEncodesNormally(t *testing.T) {
 	}
 }
 
-func TestEncoder_EncodeInitialData(t *testing.T) {
+func TestInitialDataFrame(t *testing.T) {
 	t.Parallel()
 
-	enc := NewEncoder(0)
 	raw := json.RawMessage(`{"foo":1,"bar":"baz"}`)
-	out := enc.EncodeInitialData(raw)
+	out := initialDataFrame(raw)
 	got := string(out)
 	want := "event: initial_data\ndata: {\"foo\":1,\"bar\":\"baz\"}\n\n"
 	if got != want {
-		t.Errorf("EncodeInitialData = %q\nwant            %q", got, want)
+		t.Errorf("initialDataFrame = %q\nwant               %q", got, want)
 	}
 }
 
-func TestEncoder_EncodeInitialData_CompactsWhitespace(t *testing.T) {
+func TestInitialDataFrame_CompactsWhitespace(t *testing.T) {
 	t.Parallel()
 
-	enc := NewEncoder(0)
-
 	raw := json.RawMessage("{\n  \"k\": 1,\n  \"v\": [1, 2]\n}")
-	out := enc.EncodeInitialData(raw)
+	out := initialDataFrame(raw)
 	if bytes.Count(out, []byte("\n")) != 3 {
 		t.Errorf("frame must contain exactly 3 newlines (event LF + data LF + terminator LF); got %d in %q",
 			bytes.Count(out, []byte("\n")), out)
@@ -310,10 +246,8 @@ func TestEncoder_EncodeInitialData_CompactsWhitespace(t *testing.T) {
 	}
 }
 
-func TestEncoder_EncodeInitialData_EmptyAndNull(t *testing.T) {
+func TestInitialDataFrame_EmptyAndNull(t *testing.T) {
 	t.Parallel()
-
-	enc := NewEncoder(0)
 
 	for _, tc := range []struct {
 		name string
@@ -326,7 +260,7 @@ func TestEncoder_EncodeInitialData_EmptyAndNull(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out := enc.EncodeInitialData(tc.in)
+			out := initialDataFrame(tc.in)
 			if out != nil {
 				t.Errorf("frame = %q; want nil (absent payload)", out)
 			}
@@ -334,26 +268,12 @@ func TestEncoder_EncodeInitialData_EmptyAndNull(t *testing.T) {
 	}
 }
 
-func TestEncoder_EncodeInitialData_MalformedJSONReturnsNil(t *testing.T) {
+func TestInitialDataFrame_MalformedJSONReturnsNil(t *testing.T) {
 	t.Parallel()
 
-	enc := NewEncoder(0)
-	out := enc.EncodeInitialData(json.RawMessage(`{not json`))
+	out := initialDataFrame(json.RawMessage(`{not json`))
 	if out != nil {
 		t.Errorf("frame = %q; want nil on malformed JSON", out)
-	}
-}
-
-func TestEncoder_HeartbeatNotCapped(t *testing.T) {
-	t.Parallel()
-
-	enc := NewEncoder(1)
-	got := enc.EncodeHeartbeat()
-	if len(got) != 3 {
-		t.Errorf("len(heartbeat) = %d; want 3", len(got))
-	}
-	if !bytes.Equal(got, []byte(":\n\n")) {
-		t.Errorf("heartbeat = %q; want %q", got, ":\n\n")
 	}
 }
 

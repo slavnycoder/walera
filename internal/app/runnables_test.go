@@ -74,7 +74,6 @@ func streamServer(cfg AppConfig) (*http.Server, *limits.Limits) {
 	mux := http.NewServeMux()
 	sse.NewHandler(sse.Config{
 		HeartbeatInterval: cfg.Router.HeartbeatInterval,
-		MaxPayloadBytes:   cfg.HTTP.MaxPayloadBytes,
 		WriteTimeout:      cfg.HTTP.WriteTimeout,
 		Router:            cfg.Router,
 		Auth:              cfg.Auth,

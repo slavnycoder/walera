@@ -89,7 +89,6 @@ func wireDataPlane(cfg AppConfig, logger zerolog.Logger, registry *metrics.Regis
 			Addr:              cfg.HTTP.Addr,
 			CORSOrigins:       cfg.HTTP.CORSOrigins,
 			HeartbeatInterval: cfg.Router.HeartbeatInterval,
-			MaxPayloadBytes:   cfg.HTTP.MaxPayloadBytes,
 			WriteTimeout:      cfg.HTTP.WriteTimeout,
 			Router:            cfg.Router,
 			Auth:              cfg.Auth,

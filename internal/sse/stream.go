@@ -233,9 +233,9 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 		switch reason := sub.Reason(); reason {
 		case "client_closed": // nobody is left to tell
 		case "shutdown":
-			_ = write(h.enc.EncodeShutdown())
+			_ = write(shutdownBytes)
 		default:
-			_ = write(h.enc.EncodeError(reason))
+			_ = write(errorFrame(reason))
 		}
 	}
 
@@ -267,7 +267,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, sub *router.Sub
 			h.metrics.EventsSent(kind).Add(float64(len(frames)))
 			hb.Reset(h.cfg.HeartbeatInterval)
 		case <-hb.C:
-			if err := write(h.enc.EncodeHeartbeat()); err != nil {
+			if err := write(heartbeatBytes); err != nil {
 				sub.Drop(writeFailureReason(err))
 				return
 			}

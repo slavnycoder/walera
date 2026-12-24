@@ -3,8 +3,7 @@ package sse
 import (
 	"bytes"
 	"encoding/json"
-	"strconv"
-	"sync"
+	"fmt"
 	"time"
 
 	"github.com/walera/walera/internal/wal"
@@ -40,74 +39,36 @@ func txToEvent(tx wal.Tx) txEvent {
 }
 
 type Encoder struct {
-	bufPool         sync.Pool
 	maxPayloadBytes int
 }
 
 func NewEncoder(maxPayloadBytes int) *Encoder {
-	return &Encoder{
-		bufPool: sync.Pool{
-			New: func() any { return new(bytes.Buffer) },
-		},
-		maxPayloadBytes: maxPayloadBytes,
-	}
+	return &Encoder{maxPayloadBytes: maxPayloadBytes}
 }
 
 func (e *Encoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
-	buf := e.bufPool.Get().(*bytes.Buffer)
-	defer func() {
-		buf.Reset()
-		e.bufPool.Put(buf)
-	}()
-
-	buf.WriteString("event: tx\n")
-	buf.WriteString("id: ")
-	buf.WriteString(strconv.FormatUint(uint64(tx.ID), 10))
-	buf.WriteString("\ndata: ")
-
 	payload, err := json.Marshal(txToEvent(tx))
 	if err != nil {
 		return nil, true // no known input gets here; the caller closes the stream
 	}
-	buf.Write(payload)
-	buf.WriteString("\n\n")
-
-	if e.maxPayloadBytes > 0 && buf.Len() > e.maxPayloadBytes {
+	frame = make([]byte, 0, len(payload)+48)
+	frame = fmt.Appendf(frame, "event: tx\nid: %d\ndata: ", tx.ID)
+	frame = append(append(frame, payload...), "\n\n"...)
+	if e.maxPayloadBytes > 0 && len(frame) > e.maxPayloadBytes {
 		return nil, true
 	}
-
-	out := make([]byte, buf.Len())
-	copy(out, buf.Bytes())
-	return out, false
+	return frame, false
 }
 
-func (e *Encoder) EncodeError(reason string) []byte {
-	buf := e.bufPool.Get().(*bytes.Buffer)
-	defer func() {
-		buf.Reset()
-		e.bufPool.Put(buf)
-	}()
-
-	reasonJSON, err := json.Marshal(reason)
-	if err != nil {
-
-		reasonJSON = []byte(`"unknown"`)
-	}
-
-	buf.WriteString("event: error\ndata: {\"reason\":")
-	buf.Write(reasonJSON)
-	buf.WriteString("}\n\n")
-
-	out := make([]byte, buf.Len())
-	copy(out, buf.Bytes())
-	return out
+func errorFrame(reason string) []byte {
+	reasonJSON, _ := json.Marshal(reason) // a string always encodes
+	return fmt.Appendf(nil, "event: error\ndata: {\"reason\":%s}\n\n", reasonJSON)
 }
 
-// EncodeInitialData emits the backend's snapshot as one `event: initial_data`
-// frame, compacted because raw newlines would break SSE framing. It returns
-// nil when there is nothing to send. The auth client bounds the size; the
-// buffer stays out of the pool so a large snapshot is not kept alive there.
-func (e *Encoder) EncodeInitialData(raw json.RawMessage) []byte {
+// initialDataFrame is the backend's snapshot, compacted because raw newlines
+// would break SSE framing. It is nil when there is nothing to send. The auth
+// client bounds the size.
+func initialDataFrame(raw json.RawMessage) []byte {
 	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil
 	}
@@ -119,12 +80,4 @@ func (e *Encoder) EncodeInitialData(raw json.RawMessage) []byte {
 	}
 	buf.WriteString(suffix)
 	return buf.Bytes()
-}
-
-func (e *Encoder) EncodeHeartbeat() []byte {
-	return heartbeatBytes
-}
-
-func (e *Encoder) EncodeShutdown() []byte {
-	return shutdownBytes
 }

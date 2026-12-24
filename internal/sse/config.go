@@ -15,8 +15,6 @@ type Config struct {
 
 	HeartbeatInterval time.Duration
 
-	MaxPayloadBytes int
-
 	WriteTimeout time.Duration
 
 	Router router.Config

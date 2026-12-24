@@ -110,9 +110,7 @@ func newTestHandler(t *testing.T, cors []string, lcfg *limits.Config) *testHandl
 		Addr:              ":0",
 		CORSOrigins:       cors,
 		HeartbeatInterval: 200 * time.Millisecond,
-		MaxPayloadBytes:   10 * 1024 * 1024,
-
-		WriteTimeout: 5 * time.Second,
+		WriteTimeout:      5 * time.Second,
 	}
 	logger := zerolog.Nop()
 	m := metrics.New()
