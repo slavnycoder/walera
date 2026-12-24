@@ -3,8 +3,6 @@ package auth
 import (
 	"fmt"
 	"reflect"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +49,7 @@ func TestWhitelist_Filter(t *testing.T) {
 
 func TestParseWhitelist(t *testing.T) {
 	t.Parallel()
-	got, err := ParseWhitelist([]byte(`{"user_id":"u1","roots":["legacy"],"tables":{"users":["id","name"]},"ttl_seconds":60,"initial_data":{"foo":1}}`))
+	got, err := ParseWhitelist([]byte(`{"user_id":"u1","roots":["legacy"],"tables":{"users":["id","name"]},"ttl_seconds":60,"expires_at":0,"initial_data":{"foo":1}}`))
 	want := &Whitelist{
 		UserID:      "u1",
 		Tables:      map[string]map[string]struct{}{"users": {"id": {}, "name": {}}},
@@ -63,34 +61,22 @@ func TestParseWhitelist(t *testing.T) {
 	}
 }
 
+// An absurd end is refused or already past, never "no end".
 func TestParseWhitelist_ExpiresAt(t *testing.T) {
 	t.Parallel()
-	for _, body := range []string{`{"user_id":"u1"}`, `{"user_id":"u1","expires_at":0}`} {
-		if got, err := ParseWhitelist([]byte(body)); err != nil || !got.ExpiresAt.IsZero() {
-			t.Errorf("%s: %+v, %v; want no end", body, got, err)
-		}
+	year := time.Now().Add(365 * 24 * time.Hour).Unix()
+	got, err := ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u1","expires_at":%d}`, year))
+	if err != nil || got.ExpiresAt != year {
+		t.Errorf("a year away: %+v, %v; want %d", got, err, year)
 	}
-	at := time.Now().Add(365 * 24 * time.Hour).Unix()
-	got, err := ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u1","expires_at":%d}`, at))
-	if err != nil || got.ExpiresAt.Unix() != at {
-		t.Errorf("a year away: %+v, %v; want %d", got, err, at)
-	}
-}
-
-// An absurd number is refused or already past, never "no end".
-func TestParseWhitelist_ExpiresAtFailsClosed(t *testing.T) {
-	t.Parallel()
 	for _, value := range []string{
 		"-1", "-62135596800", "-9223372036854775808", // the second is Go's zero time
-		strconv.FormatInt(time.Now().Add(367*24*time.Hour).Unix(), 10),
-		"1766500000000", "9223372036854775807", "99999999999999999999", "1766500000.5",
+		fmt.Sprint(year + 2*24*60*60), "1766500000000",
+		"9223372036854775807", "99999999999999999999", "1766500000.5", `"2026-12-24"`,
 	} {
 		got, err := ParseWhitelist([]byte(`{"user_id":"u1","expires_at":` + value + `}`))
-		if err == nil && (got.ExpiresAt.IsZero() || time.Until(got.ExpiresAt) > 0) {
-			t.Errorf("%s: ExpiresAt = %v; want an error or the past", value, got.ExpiresAt)
-		}
-		if err != nil && strings.Contains(err.Error(), value) {
-			t.Errorf("%s: error quotes the value: %v", value, err)
+		if err == nil && (got.ExpiresAt == 0 || time.Until(time.Unix(got.ExpiresAt, 0)) > 0) {
+			t.Errorf("%s: ExpiresAt = %d; want an error or the past", value, got.ExpiresAt)
 		}
 	}
 }

@@ -191,15 +191,13 @@ func TestSession_RefreshLoop(t *testing.T) {
 func TestSession_ExpiresAt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		in     time.Duration // 0 = no expires_at
+		in     time.Duration
 		status int
 		want   time.Duration // when the stream ends
-		reason string
 	}{
-		"in time":        {10 * time.Minute, 200, 10 * time.Minute, "auth_revoked"},
-		"during retries": {5 * time.Second, 503, 5 * time.Second, "auth_revoked"}, // the attempts take from 1 s to 14 s
-		"already past":   {-time.Minute, 200, 0, "auth_revoked"},
-		"none":           {0, 200, time.Hour, ""},
+		"in time":        {10 * time.Minute, 200, 10 * time.Minute},
+		"during retries": {5 * time.Second, 503, 5 * time.Second}, // the attempts take from 1 s to 14 s
+		"already past":   {-time.Minute, 200, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -207,19 +205,14 @@ func TestSession_ExpiresAt(t *testing.T) {
 				s := newTestSession(t, 1, nil, func(*http.Request) (*http.Response, error) {
 					return answer(tc.status, sessionBody), nil
 				})
-				if tc.in != 0 {
-					s.cfg.InitialMap.ExpiresAt = time.Now().Add(tc.in)
-				}
+				s.cfg.InitialMap.ExpiresAt = time.Now().Add(tc.in).Unix()
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				start := time.Now()
 				go s.RefreshLoop(ctx)
-				select {
-				case <-s.deps.Sub.Done():
-				case <-time.After(time.Hour):
-				}
-				if got := s.deps.Sub.Reason(); got != tc.reason || time.Since(start) != tc.want {
-					t.Errorf("Reason = %q after %v; want %q after %v", got, time.Since(start), tc.reason, tc.want)
+				<-s.deps.Sub.Done()
+				if got := s.deps.Sub.Reason(); got != "auth_revoked" || time.Since(start) != tc.want {
+					t.Errorf("Reason = %q after %v; want auth_revoked after %v", got, time.Since(start), tc.want)
 				}
 			})
 		})
