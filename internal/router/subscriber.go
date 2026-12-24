@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pglogrepl"
@@ -51,7 +50,16 @@ type SubscriberConfig struct {
 	PK string
 
 	StartLSN pglogrepl.LSN
+
+	// Send queues a frame for the client. It must not block; false means the
+	// client is too slow.
+	Send func(frame []byte) bool
 }
+
+// dropReason is the context's cancellation cause; the first one wins.
+type dropReason string
+
+func (r dropReason) Error() string { return string(r) }
 
 type Subscriber struct {
 	id       string
@@ -60,15 +68,10 @@ type Subscriber struct {
 	table    string
 	pk       string
 	startLSN pglogrepl.LSN
-
-	sendFunc atomic.Value
+	send     func(frame []byte) bool
 
 	ctx    context.Context
-	cancel context.CancelFunc
-
-	reasonOnce sync.Once
-
-	reasonPtr atomic.Pointer[string]
+	cancel context.CancelCauseFunc
 
 	state atomic.Int32
 	// Written once, before state becomes stateLive.
@@ -85,7 +88,7 @@ func NewSubscriber(cfg SubscriberConfig) *Subscriber {
 		}
 		id = hex.EncodeToString(buf[:])
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	return &Subscriber{
 		id:       id,
 		kind:     cfg.Kind,
@@ -93,6 +96,7 @@ func NewSubscriber(cfg SubscriberConfig) *Subscriber {
 		table:    cfg.Table,
 		pk:       cfg.PK,
 		startLSN: cfg.StartLSN,
+		send:     cfg.Send,
 		ctx:      ctx,
 		cancel:   cancel,
 	}
@@ -130,32 +134,14 @@ func (s *Subscriber) PK() string { return s.pk }
 
 func (s *Subscriber) StartLSN() pglogrepl.LSN { return s.startLSN }
 
-func (s *Subscriber) WireSendFunc(fn func(frame []byte) bool) {
-	s.sendFunc.Store(fn)
-}
-
-func (s *Subscriber) Send(frame []byte) bool {
-	v := s.sendFunc.Load()
-	if v == nil {
-		return false
-	}
-	return v.(func([]byte) bool)(frame)
-}
+func (s *Subscriber) Send(frame []byte) bool { return s.send(frame) }
 
 func (s *Subscriber) Done() <-chan struct{} { return s.ctx.Done() }
 
-func (s *Subscriber) Reason() string {
-	p := s.reasonPtr.Load()
-	if p == nil {
-		return ""
-	}
-	return *p
-}
+func (s *Subscriber) Drop(reason string) { s.cancel(dropReason(reason)) }
 
-func (s *Subscriber) Drop(reason string) {
-	s.reasonOnce.Do(func() {
-		r := reason
-		s.reasonPtr.Store(&r)
-		s.cancel()
-	})
+// Reason is empty until the subscriber is dropped.
+func (s *Subscriber) Reason() string {
+	r, _ := context.Cause(s.ctx).(dropReason)
+	return string(r)
 }

@@ -13,7 +13,7 @@ import (
 )
 
 type encoderIface interface {
-	Encode(Event) ([]byte, bool)
+	Encode(tx wal.Tx) (frame []byte, tooLarge bool)
 }
 
 type Broadcaster struct {
@@ -22,7 +22,7 @@ type Broadcaster struct {
 	metrics  *metrics.Registry
 	enc      encoderIface
 	exact    *index
-	wildcard *wildcardIndex
+	wildcard *index
 	closed   atomic.Bool
 }
 
@@ -51,7 +51,7 @@ func New(cfg Config, deps Deps) *Broadcaster {
 		metrics:  deps.Metrics,
 		enc:      deps.Encoder,
 		exact:    newIndex(),
-		wildcard: newWildcardIndex(),
+		wildcard: newIndex(),
 	}
 }
 
@@ -132,23 +132,19 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 	}
 }
 
-func (b *Broadcaster) matchExact(key string) []*Subscriber {
-	return b.exact.Lookup(key)
-}
-
-func (b *Broadcaster) matchWildcard(key string) []*Subscriber {
-	return b.wildcard.Lookup(key)
-}
-
 // mergeMatches builds the per-tx eligibility set: a subscriber becomes eligible
 // once any change in the tx matches its exact or wildcard key. The set shape
 // inherently deduplicates multiple matches.
 func (b *Broadcaster) mergeMatches(tx wal.Tx, eligible map[*Subscriber]struct{}) {
+	tables := make(map[string]struct{}, 1) // each looked up once: it may have many subscribers
 	for _, ch := range tx.Changes {
-		for _, sub := range b.matchExact(ch.Key()) {
+		for _, sub := range b.exact.Lookup(ch.Key()) {
 			eligible[sub] = struct{}{}
 		}
-		for _, sub := range b.matchWildcard(ch.WildcardKey()) {
+		tables[ch.WildcardKey()] = struct{}{}
+	}
+	for table := range tables {
+		for _, sub := range b.wildcard.Lookup(table) {
 			eligible[sub] = struct{}{}
 		}
 	}
@@ -223,7 +219,7 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 	tx.Changes = changes
 
 	var frame []byte
-	encoded, overflow := false, false
+	encoded, tooLarge := false, false
 	for _, sub := range subs {
 		// It may have been dropped since accepts.
 		if sub.Context().Err() != nil {
@@ -240,14 +236,10 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		}
 
 		if !encoded { // only for a frame that somebody receives
-			indices := make([]int, len(changes))
-			for i := range indices {
-				indices[i] = i
-			}
-			frame, overflow = b.enc.Encode(Event{Tx: tx, MatchedIndices: indices})
+			frame, tooLarge = b.enc.Encode(tx)
 			encoded = true
 		}
-		if overflow {
+		if tooLarge {
 			sub.Drop("tx_too_large")
 			b.log.Warn().
 				Str("subscriber_id", sub.ID()).
@@ -299,8 +291,6 @@ func (b *Broadcaster) dropTxTooLarge(sub *Subscriber, commitLSN pglogrepl.LSN, c
 		Str("commit_lsn", commitLSN.String()).
 		Msg("subscriber dropped: tx_too_large")
 }
-
-func (b *Broadcaster) Metrics() *metrics.Registry { return b.metrics }
 
 func (b *Broadcaster) ExactLen() int { return b.exact.Len() }
 

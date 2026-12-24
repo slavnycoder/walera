@@ -2,7 +2,7 @@ package router
 
 import "sync"
 
-// index maps an exact channel key to its subscribers. One RWMutex is enough
+// index maps a channel key to its subscribers. One RWMutex is enough
 // at Walera's scale; lookups take the read lock and copy out.
 type index struct {
 	mu   sync.RWMutex

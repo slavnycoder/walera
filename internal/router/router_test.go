@@ -19,54 +19,35 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
+// stubEncoder's frame is the transaction itself, for drainOne to read back.
 type stubEncoder struct {
-	overflow bool
-	mu       sync.Mutex
-	last     Event
+	tooLarge bool
 	calls    int
 }
 
-func (e *stubEncoder) Encode(ev Event) ([]byte, bool) {
-	e.mu.Lock()
+func (e *stubEncoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
 	e.calls++
-	e.last = ev
-	e.mu.Unlock()
-	if e.overflow {
+	if e.tooLarge {
 		return nil, true
 	}
-	pks := make([]string, 0, len(ev.MatchedIndices))
-	for _, i := range ev.MatchedIndices {
-		if i >= 0 && i < len(ev.Tx.Changes) {
-			pks = append(pks, ev.Tx.Changes[i].PK)
-		}
-	}
-	body, _ := json.Marshal(map[string]any{
-		"tx_id":      ev.Tx.ID,
-		"commit_lsn": ev.Tx.CommitLSN.String(),
-		"pks":        pks,
-	})
-	return body, false
-}
-
-func (e *stubEncoder) lastEvent() Event {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.last
+	frame, _ = json.Marshal(tx)
+	return frame, false
 }
 
 type recordedSub struct {
-	sub    *Subscriber
 	mu     sync.Mutex
 	frames [][]byte
-	events []Event
 	limit  int
-	enc    *stubEncoder
 }
 
-func (r *recordedSub) useEncoder(enc *stubEncoder) {
+func (r *recordedSub) send(frame []byte) bool {
 	r.mu.Lock()
-	r.enc = enc
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	if r.limit > 0 && len(r.frames) >= r.limit {
+		return false
+	}
+	r.frames = append(r.frames, frame)
+	return true
 }
 
 func mkChange(op wal.Op, schema, table, pk string) wal.Change {
@@ -112,67 +93,22 @@ var (
 )
 
 func mkExactSub(schema, table, pk string, startLSN pglogrepl.LSN, bufCap int) *Subscriber {
-	rec := newRecordedExactSubWithPK(schema, table, pk, startLSN, bufCap)
-	return rec.sub
+	return mkRecordedSub(SubscriberConfig{Kind: KindExact, Schema: schema, Table: table, PK: pk, StartLSN: startLSN}, bufCap)
 }
 
 func mkWildcardSub(schema, table string, startLSN pglogrepl.LSN, bufCap int) *Subscriber {
-	rec := newRecordedWildcardSubWithCap(schema, table, startLSN, bufCap)
-	return rec.sub
+	return mkRecordedSub(SubscriberConfig{Kind: KindWildcard, Schema: schema, Table: table, StartLSN: startLSN}, bufCap)
 }
 
-func newRecordedExactSubWithPK(schema, table, pk string, startLSN pglogrepl.LSN, limit int) *recordedSub {
-	s := NewSubscriber(
-		SubscriberConfig{
-			Kind:     KindExact,
-			Schema:   schema,
-			Table:    table,
-			PK:       pk,
-			StartLSN: startLSN,
-		},
-	)
+func mkRecordedSub(cfg SubscriberConfig, limit int) *Subscriber {
+	rec := &recordedSub{limit: limit}
+	cfg.Send = rec.send
+	s := NewSubscriber(cfg)
 	s.Activate(testGrant{"all", allowAll})
-	rec := &recordedSub{sub: s, limit: limit}
-	s.WireSendFunc(recordingSendFunc(rec))
 	recordersMu.Lock()
 	recorders[s] = rec
 	recordersMu.Unlock()
-	return rec
-}
-
-func newRecordedWildcardSubWithCap(schema, table string, startLSN pglogrepl.LSN, limit int) *recordedSub {
-	s := NewSubscriber(
-		SubscriberConfig{
-			Kind:     KindWildcard,
-			Schema:   schema,
-			Table:    table,
-			StartLSN: startLSN,
-		},
-	)
-	s.Activate(testGrant{"all", allowAll})
-	rec := &recordedSub{sub: s, limit: limit}
-	s.WireSendFunc(recordingSendFunc(rec))
-	recordersMu.Lock()
-	recorders[s] = rec
-	recordersMu.Unlock()
-	return rec
-}
-
-func recordingSendFunc(rec *recordedSub) func(frame []byte) bool {
-	return func(frame []byte) bool {
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		if rec.limit > 0 && len(rec.frames) >= rec.limit {
-			return false
-		}
-		fc := make([]byte, len(frame))
-		copy(fc, frame)
-		rec.frames = append(rec.frames, fc)
-		if rec.enc != nil {
-			rec.events = append(rec.events, rec.enc.lastEvent())
-		}
-		return true
-	}
+	return s
 }
 
 func recordedFor(t *testing.T, sub *Subscriber) *recordedSub {
@@ -238,61 +174,33 @@ func mkBroadcasterLog(maxChanges int) (*Broadcaster, *bytes.Buffer) {
 	return b, &buf
 }
 
-func drainOne(t *testing.T, sub *Subscriber, timeout time.Duration) Event {
+// drainOne returns the transaction of the subscriber's next frame.
+func drainOne(t *testing.T, sub *Subscriber, timeout time.Duration) wal.Tx {
 	t.Helper()
 	rec := recordedFor(t, sub)
-	deadline := time.Now().Add(timeout)
-	for {
+	for deadline := time.Now().Add(timeout); ; time.Sleep(time.Millisecond) {
 		rec.mu.Lock()
-		framesLen := len(rec.frames)
-		eventsLen := len(rec.events)
-		rec.mu.Unlock()
-
-		if framesLen > 0 {
-			rec.mu.Lock()
-			var ev Event
-			if eventsLen > 0 {
-				ev = rec.events[0]
-				rec.events = rec.events[1:]
-			}
+		if len(rec.frames) > 0 {
 			frame := rec.frames[0]
 			rec.frames = rec.frames[1:]
 			rec.mu.Unlock()
-			if eventsLen > 0 {
-				return ev
+			var tx wal.Tx
+			if err := json.Unmarshal(frame, &tx); err != nil {
+				t.Fatalf("frame %q: %v", frame, err)
 			}
-
-			return synthesizeEvent(t, frame)
+			return tx
 		}
+		rec.mu.Unlock()
 		if time.Now().After(deadline) {
-			t.Fatalf("subscriber %s: no event within %v", sub.ID(), timeout)
-			return Event{}
+			t.Fatalf("subscriber %s: no frame within %v", sub.ID(), timeout)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
-func synthesizeEvent(t *testing.T, frame []byte) Event {
+func expectChanges(t *testing.T, got wal.Tx, want ...wal.Change) {
 	t.Helper()
-	var m struct {
-		TxID      uint32   `json:"tx_id"`
-		CommitLSN string   `json:"commit_lsn"`
-		PKs       []string `json:"pks"`
-	}
-	if err := json.Unmarshal(frame, &m); err != nil {
-		t.Fatalf("synthesizeEvent: unmarshal: %v (raw=%q)", err, frame)
-	}
-	lsn, err := pglogrepl.ParseLSN(m.CommitLSN)
-	if err != nil {
-		t.Fatalf("synthesizeEvent: ParseLSN(%q): %v", m.CommitLSN, err)
-	}
-	indices := make([]int, len(m.PKs))
-	for i := range m.PKs {
-		indices[i] = i
-	}
-	return Event{
-		Tx:             wal.Tx{ID: m.TxID, CommitLSN: lsn},
-		MatchedIndices: indices,
+	if !reflect.DeepEqual(got.Changes, want) {
+		t.Errorf("delivered changes: got %+v; want %+v", got.Changes, want)
 	}
 }
 
@@ -336,7 +244,6 @@ func TestBroadcaster_ExactFanOut_SingleMatch(t *testing.T) {
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "users", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	txCh := make(chan wal.Tx, 1)
@@ -347,15 +254,10 @@ func TestBroadcaster_ExactFanOut_SingleMatch(t *testing.T) {
 	tx := mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpInsert, "public", "users", "42"))
 	sendTx(t, txCh, tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got, want := len(ev.MatchedIndices), 1; got != want {
-		t.Errorf("MatchedIndices length: got %d; want %d", got, want)
-	}
-	if len(ev.MatchedIndices) > 0 && ev.MatchedIndices[0] != 0 {
-		t.Errorf("MatchedIndices[0]: got %d; want 0", ev.MatchedIndices[0])
-	}
-	if ev.Tx.CommitLSN != tx.CommitLSN {
-		t.Errorf("Tx.CommitLSN: got %s; want %s", ev.Tx.CommitLSN, tx.CommitLSN)
+	got := drainOne(t, sub, 200*time.Millisecond)
+	expectChanges(t, got, tx.Changes...)
+	if got.CommitLSN != tx.CommitLSN {
+		t.Errorf("CommitLSN: got %s; want %s", got.CommitLSN, tx.CommitLSN)
 	}
 
 	cancel()
@@ -368,8 +270,6 @@ func TestBroadcaster_ExactFanOut_MultipleSubscribersSameRow(t *testing.T) {
 	b, reg := mkBroadcaster(10000)
 	a := mkExactSub("public", "users", "42", 0, 4)
 	c := mkExactSub("public", "users", "42", 0, 4)
-	recordedFor(t, a).useEncoder(b.enc.(*stubEncoder))
-	recordedFor(t, c).useEncoder(b.enc.(*stubEncoder))
 	b.Register(a)
 	b.Register(c)
 
@@ -385,13 +285,11 @@ func TestBroadcaster_ExactFanOut_MultipleSubscribersSameRow(t *testing.T) {
 	defer cancel()
 	done, _ := runIngest(b, ctx, txCh)
 
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x110), 11, mkChange(wal.OpInsert, "public", "users", "42")))
+	insert := mkChange(wal.OpInsert, "public", "users", "42")
+	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x110), 11, insert))
 
 	for _, sub := range []*Subscriber{a, c} {
-		ev := drainOne(t, sub, 200*time.Millisecond)
-		if got, want := ev.MatchedIndices, []int{0}; !equalInts(got, want) {
-			t.Errorf("subscriber %s MatchedIndices: got %v; want %v", sub.ID(), got, want)
-		}
+		expectChanges(t, drainOne(t, sub, 200*time.Millisecond), insert)
 	}
 
 	b.Deregister(a)
@@ -402,13 +300,11 @@ func TestBroadcaster_ExactFanOut_MultipleSubscribersSameRow(t *testing.T) {
 		t.Fatalf("subscribers_active{type=exact} after one Deregister: got %v; want 1", v)
 	}
 
-	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x120), 12, mkChange(wal.OpUpdate, "public", "users", "42")))
+	update := mkChange(wal.OpUpdate, "public", "users", "42")
+	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x120), 12, update))
 
 	expectNoFrame(t, a, 50*time.Millisecond)
-	ev := drainOne(t, c, 200*time.Millisecond)
-	if got, want := ev.MatchedIndices, []int{0}; !equalInts(got, want) {
-		t.Errorf("remaining subscriber MatchedIndices: got %v; want %v", got, want)
-	}
+	expectChanges(t, drainOne(t, c, 200*time.Millisecond), update)
 
 	b.Deregister(c)
 	if got, want := b.ExactLen(), 0; got != want {
@@ -427,7 +323,6 @@ func TestBroadcaster_WildcardFanOut_MultiChange(t *testing.T) {
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkWildcardSub("public", "users", 0, 8)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	txCh := make(chan wal.Tx, 1)
@@ -442,16 +337,9 @@ func TestBroadcaster_WildcardFanOut_MultiChange(t *testing.T) {
 	)
 	sendTx(t, txCh, tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	// Under per-tx semantics: wildcard subscriber on users becomes eligible once
-	// any users change matches; fullIndices covers the whole tx [0,1,2] including
-	// the orders:999 change. allowAll keeps all 3 changes.
-	// The tx touches only one users PK ("1"), so the multi_root guard
-	// does not fire — multiple changes for the SAME anchor PK are normal.
-	want := []int{0, 1, 2}
-	if got := ev.MatchedIndices; !equalInts(got, want) {
-		t.Errorf("MatchedIndices: got %v; want %v", got, want)
-	}
+	// One users change makes the subscriber eligible for the whole tx,
+	// orders:999 included.
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 
 	expectNoFrame(t, sub, 50*time.Millisecond)
 
@@ -465,8 +353,6 @@ func TestBroadcaster_ExactAndWildcardSameTx_SingleEventPerSub(t *testing.T) {
 	b, _ := mkBroadcaster(10000)
 	exact := mkExactSub("public", "users", "42", 0, 8)
 	wild := mkWildcardSub("public", "users", 0, 8)
-	recordedFor(t, exact).useEncoder(b.enc.(*stubEncoder))
-	recordedFor(t, wild).useEncoder(b.enc.(*stubEncoder))
 	b.Register(exact)
 	b.Register(wild)
 
@@ -485,15 +371,8 @@ func TestBroadcaster_ExactAndWildcardSameTx_SingleEventPerSub(t *testing.T) {
 	)
 	sendTx(t, txCh, tx)
 
-	exactEv := drainOne(t, exact, 200*time.Millisecond)
-	if got, want := exactEv.MatchedIndices, []int{0, 1, 2}; !equalInts(got, want) {
-		t.Errorf("exact MatchedIndices: got %v; want %v (per-tx: full tx delivered once eligible)", got, want)
-	}
-
-	wildEv := drainOne(t, wild, 200*time.Millisecond)
-	if got, want := wildEv.MatchedIndices, []int{0, 1, 2}; !equalInts(got, want) {
-		t.Errorf("wildcard MatchedIndices: got %v; want %v", got, want)
-	}
+	expectChanges(t, drainOne(t, exact, 200*time.Millisecond), tx.Changes...)
+	expectChanges(t, drainOne(t, wild, 200*time.Millisecond), tx.Changes...)
 
 	expectNoFrame(t, exact, 50*time.Millisecond)
 	expectNoFrame(t, wild, 50*time.Millisecond)
@@ -507,7 +386,6 @@ func TestBroadcaster_StartLSN_FilterBelow(t *testing.T) {
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "users", "42", pglogrepl.LSN(0x100), 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	txCh := make(chan wal.Tx, 2)
@@ -519,9 +397,9 @@ func TestBroadcaster_StartLSN_FilterBelow(t *testing.T) {
 
 	sendTx(t, txCh, mkTx(pglogrepl.LSN(0x101), 2, mkChange(wal.OpInsert, "public", "users", "42")))
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if ev.Tx.CommitLSN != pglogrepl.LSN(0x101) {
-		t.Errorf("delivered tx CommitLSN: got %s; want 0/101", ev.Tx.CommitLSN)
+	got := drainOne(t, sub, 200*time.Millisecond)
+	if got.CommitLSN != pglogrepl.LSN(0x101) {
+		t.Errorf("delivered tx CommitLSN: got %s; want 0/101", got.CommitLSN)
 	}
 
 	expectNoFrame(t, sub, 50*time.Millisecond)
@@ -620,9 +498,8 @@ func TestBroadcaster_TxTooLarge_ExactRelaxed_GEN03(t *testing.T) {
 	tx := mkTx(pglogrepl.LSN(0x600), 6, changes...)
 	sendTx(t, txCh, tx)
 
-	ev := drainOne(t, sub, 500*time.Millisecond)
-	if got, want := len(ev.MatchedIndices), nChanges; got != want {
-		t.Errorf("MatchedIndices length: got %d; want %d", got, want)
+	if got := len(drainOne(t, sub, 500*time.Millisecond).Changes); got != nChanges {
+		t.Errorf("delivered changes: got %d; want %d", got, nChanges)
 	}
 
 	cancel()
@@ -740,7 +617,6 @@ func TestRouteTxFilterPartialKept(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	sub := mkWildcardSub("public", "users", 0, 8)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 
 	sub.filter = func(c wal.Change) (wal.Change, bool) {
 		c2 := c
@@ -751,35 +627,27 @@ func TestRouteTxFilterPartialKept(t *testing.T) {
 	}
 	b.Register(sub)
 
-	// Two changes for the same anchor PK keep the multi_root guard out of
-	// the way — this test exercises the Filter-clone path.
-	tx := mkTx(pglogrepl.LSN(0x200), 2,
-		mkChange(wal.OpInsert, "public", "users", "1"),
-		mkChange(wal.OpUpdate, "public", "users", "1"),
-	)
+	insert := mkChange(wal.OpInsert, "public", "users", "1")
+	update := mkChange(wal.OpUpdate, "public", "users", "1")
+	full := mkChange(wal.OpUpdate, "public", "users", "1")
+	full.Data["secret"] = "x"
+	tx := mkTx(pglogrepl.LSN(0x200), 2, insert, full)
 	b.routeTx(tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got, want := len(ev.Tx.Changes), 2; got != want {
-		t.Errorf("ev.Tx.Changes length: got %d; want %d", got, want)
-	}
-	if got, want := len(ev.MatchedIndices), 2; got != want {
-		t.Errorf("ev.MatchedIndices length: got %d; want %d", got, want)
-	}
-	if !equalInts(ev.MatchedIndices, []int{0, 1}) {
-		t.Errorf("ev.MatchedIndices: got %v; want [0 1] (clone uses new indices)", ev.MatchedIndices)
-	}
-
-	if reflect.ValueOf(ev.Tx.Changes).Pointer() == reflect.ValueOf(tx.Changes).Pointer() {
-		t.Error("ev.Tx.Changes shares backing array with input tx.Changes — Filter path failed to clone")
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), insert, update)
+	// Other grants still need the original.
+	if tx.Changes[1].Data["secret"] != "x" {
+		t.Error("filtering changed the transaction it was given")
 	}
 }
 
 func TestRouteTx_PendingStoresNothing(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42"})
-	sub.WireSendFunc(func([]byte) bool { t.Error("frame sent before the grant"); return true })
+	sub := NewSubscriber(SubscriberConfig{
+		Kind: KindExact, Schema: "public", Table: "users", PK: "42",
+		Send: func([]byte) bool { t.Error("frame sent before the grant"); return true },
+	})
 	b.Register(sub)
 
 	// multi_root while pending is just another missed change, not a drop.
@@ -807,18 +675,6 @@ func TestRouteTx_PendingIgnoresOldTx(t *testing.T) {
 	}
 }
 
-func equalInts(a, b []int) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // TestBroadcaster_WholeTransactionEligibility:
 // A subscriber to todo_lists:42 becomes eligible for the whole tx once
 // the todo_lists:42 UPDATE matches. The tx also contains a tasks:99 INSERT.
@@ -829,7 +685,6 @@ func TestBroadcaster_WholeTransactionEligibility(t *testing.T) {
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	txCh := make(chan wal.Tx, 1)
@@ -844,17 +699,7 @@ func TestBroadcaster_WholeTransactionEligibility(t *testing.T) {
 	)
 	sendTx(t, txCh, tx)
 
-	// Subscriber must receive an event once the anchor matches.
-	ev := drainOne(t, sub, 200*time.Millisecond)
-
-	// Event must contain BOTH changes (indices 0 and 1) because the
-	// subscriber is eligible for the whole tx.
-	if got, want := len(ev.MatchedIndices), 2; got != want {
-		t.Errorf("MatchedIndices length: got %d; want %d (both tx changes expected)", got, want)
-	}
-	if !equalInts(ev.MatchedIndices, []int{0, 1}) {
-		t.Errorf("MatchedIndices: got %v; want [0 1] (full tx in commit order)", ev.MatchedIndices)
-	}
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 
 	cancel()
 	<-done
@@ -862,13 +707,12 @@ func TestBroadcaster_WholeTransactionEligibility(t *testing.T) {
 
 // TestBroadcaster_CoTxWhitelistedDelivery:
 // A subscriber Filter admits both todo_lists and tasks changes from the same tx.
-// The single delivered Event must contain BOTH changes (not only the anchor change).
+// The single delivered frame must contain BOTH changes (not only the anchor change).
 func TestBroadcaster_CoTxWhitelistedDelivery(t *testing.T) {
 	t.Parallel()
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 
 	b.Register(sub)
 
@@ -878,27 +722,7 @@ func TestBroadcaster_CoTxWhitelistedDelivery(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-
-	// Both changes must appear in the delivered event.
-	if got, want := len(ev.Tx.Changes), 2; got != want {
-		t.Errorf("ev.Tx.Changes length: got %d; want %d (both changes must be delivered)", got, want)
-	}
-	if got, want := len(ev.MatchedIndices), 2; got != want {
-		t.Errorf("ev.MatchedIndices length: got %d; want %d", got, want)
-	}
-
-	// Verify both tables appear in the delivered changes.
-	tables := make(map[string]bool)
-	for _, ch := range ev.Tx.Changes {
-		tables[ch.Table] = true
-	}
-	if !tables["todo_lists"] {
-		t.Error("delivered event missing todo_lists change")
-	}
-	if !tables["tasks"] {
-		t.Error("delivered event missing co-transactional tasks change")
-	}
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 }
 
 // TestBroadcaster_CoTxRequiresSurvivingAnchor:
@@ -910,7 +734,6 @@ func TestBroadcaster_CoTxRequiresSurvivingAnchor(t *testing.T) {
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	sub.filter = func(c wal.Change) (wal.Change, bool) {
 		if c.Table == "todo_lists" {
 			return wal.Change{}, true
@@ -938,7 +761,6 @@ func TestBroadcaster_SingleEventPerSubDedup(t *testing.T) {
 	b, _ := mkBroadcaster(10000)
 	// Wildcard subscriber so multiple changes in the tx match.
 	sub := mkWildcardSub("public", "todo_lists", 0, 8)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	// All three changes target the same anchor PK so the multi_root guard
@@ -952,16 +774,8 @@ func TestBroadcaster_SingleEventPerSubDedup(t *testing.T) {
 	b.routeTx(tx)
 
 	// Exactly one event: dedup via eligible set.
-	ev := drainOne(t, sub, 200*time.Millisecond)
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 	expectNoFrame(t, sub, 50*time.Millisecond)
-
-	// All three changes delivered in commit order.
-	if got, want := len(ev.MatchedIndices), 3; got != want {
-		t.Errorf("MatchedIndices length: got %d; want %d", got, want)
-	}
-	if !equalInts(ev.MatchedIndices, []int{0, 1, 2}) {
-		t.Errorf("MatchedIndices: got %v; want [0 1 2] (commit order)", ev.MatchedIndices)
-	}
 }
 
 // TestBroadcaster_NonMatchingTxNoDelivery:
@@ -1029,7 +843,6 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 	const cap = 3
 	b, _ := mkBroadcaster(cap)
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 
 	// Filter only admits todo_lists changes; drops everything else.
 	sub.filter = func(c wal.Change) (wal.Change, bool) {
@@ -1053,14 +866,11 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 	b.routeTx(tx)
 
 	// Subscriber must NOT be dropped.
-	ev := drainOne(t, sub, 200*time.Millisecond)
+	got := drainOne(t, sub, 200*time.Millisecond)
 	if sub.Reason() != "" {
 		t.Errorf("subscriber was unexpectedly dropped: reason=%q", sub.Reason())
 	}
-	// Only 2 changes pass the filter.
-	if got, want := len(ev.Tx.Changes), 2; got != want {
-		t.Errorf("ev.Tx.Changes length: got %d; want %d (only whitelisted changes)", got, want)
-	}
+	expectChanges(t, got, tx.Changes[0], tx.Changes[4])
 }
 
 // TestBroadcaster_FanOutRaceStress:
@@ -1122,7 +932,6 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("public", "users", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x500), 5,
@@ -1131,13 +940,7 @@ func TestRouteTxSchemaScoped_FilterPath(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got, want := len(ev.Tx.Changes), 1; got != want {
-		t.Fatalf("ev.Tx.Changes length: got %d; want %d (cross-schema row must be stripped)", got, want)
-	}
-	if ev.Tx.Changes[0].Schema != "public" || ev.Tx.Changes[0].PK != "42" {
-		t.Errorf("delivered change: got %+v; want public.users:42", ev.Tx.Changes[0])
-	}
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes[1])
 }
 
 // Wildcard subscribers are authorized for every row of the table, so a
@@ -1147,7 +950,6 @@ func TestBroadcaster_MultiRoot_WildcardDelivers(t *testing.T) {
 
 	b, logs := mkBroadcasterLog(10000)
 	sub := mkWildcardSub("public", "todo_lists", 0, 8)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x4010), 401,
@@ -1156,10 +958,7 @@ func TestBroadcaster_MultiRoot_WildcardDelivers(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got := len(ev.Tx.Changes); got != 2 {
-		t.Fatalf("delivered changes: got %d; want 2", got)
-	}
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
 		t.Errorf("multi_root log lines: got %d; want 0", n)
 	}
@@ -1194,7 +993,6 @@ func TestBroadcaster_MultiRoot_SamePKMultipleChangesAllowed(t *testing.T) {
 
 	b, logs := mkBroadcasterLog(10000)
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x4020), 402,
@@ -1204,10 +1002,7 @@ func TestBroadcaster_MultiRoot_SamePKMultipleChangesAllowed(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got, want := len(ev.MatchedIndices), 3; got != want {
-		t.Errorf("MatchedIndices length: got %d; want %d", got, want)
-	}
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
 		t.Errorf("multi_root log lines: got %d; want 0 (same PK is not multi-root)", n)
 	}
@@ -1224,7 +1019,6 @@ func TestBroadcaster_MultiRoot_ChildOfOtherTableNotGuarded(t *testing.T) {
 
 	b, logs := mkBroadcasterLog(10000)
 	sub := mkExactSub("public", "todo_lists", "42", 0, 4)
-	recordedFor(t, sub).useEncoder(b.enc.(*stubEncoder))
 	b.Register(sub)
 
 	tx := mkTx(pglogrepl.LSN(0x4030), 403,
@@ -1233,10 +1027,7 @@ func TestBroadcaster_MultiRoot_ChildOfOtherTableNotGuarded(t *testing.T) {
 	)
 	b.routeTx(tx)
 
-	ev := drainOne(t, sub, 200*time.Millisecond)
-	if got, want := len(ev.MatchedIndices), 2; got != want {
-		t.Errorf("MatchedIndices length: got %d; want %d (child-of-other-root leak is writer-side discipline, not broker-enforced)", got, want)
-	}
+	expectChanges(t, drainOne(t, sub, 200*time.Millisecond), tx.Changes...)
 	if n := strings.Count(logs.String(), "multi_root"); n != 0 {
 		t.Errorf("multi_root log lines: got %d; want 0 (guard scoped to anchor table)", n)
 	}
@@ -1302,7 +1093,6 @@ func TestRouteTx_SchemasDoNotShareFrame(t *testing.T) {
 	subs := map[string]*Subscriber{}
 	for _, schema := range []string{"public", "private"} {
 		subs[schema] = mkWildcardSub(schema, "users", 0, 4)
-		recordedFor(t, subs[schema]).useEncoder(b.enc.(*stubEncoder))
 		b.Register(subs[schema])
 	}
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1,
@@ -1310,8 +1100,8 @@ func TestRouteTx_SchemasDoNotShareFrame(t *testing.T) {
 		mkChange(wal.OpInsert, "public", "users", "2"),
 	))
 	for schema, sub := range subs {
-		if ev := drainOne(t, sub, 200*time.Millisecond); len(ev.Tx.Changes) != 1 || ev.Tx.Changes[0].Schema != schema {
-			t.Errorf("%s: got %+v; want its own row only", schema, ev.Tx.Changes)
+		if got := drainOne(t, sub, 200*time.Millisecond).Changes; len(got) != 1 || got[0].Schema != schema {
+			t.Errorf("%s: got %+v; want its own row only", schema, got)
 		}
 	}
 }
@@ -1354,7 +1144,7 @@ func TestRouteTx_SharedOverflowDropsAll(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	enc := b.enc.(*stubEncoder)
-	enc.overflow = true
+	enc.tooLarge = true
 	subs := []*Subscriber{mkWildcardSub("public", "users", 0, 4), mkWildcardSub("public", "users", 0, 4)}
 	for _, sub := range subs {
 		b.Register(sub)
@@ -1408,9 +1198,9 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 	}
 }
 
-type encodeFunc func(Event) ([]byte, bool)
+type encodeFunc func(wal.Tx) ([]byte, bool)
 
-func (f encodeFunc) Encode(ev Event) ([]byte, bool) { return f(ev) }
+func (f encodeFunc) Encode(tx wal.Tx) (frame []byte, tooLarge bool) { return f(tx) }
 
 // Each grant is filtered, encoded and sent before the next one is touched:
 // a large transaction must not be in memory once per grant.
@@ -1418,8 +1208,8 @@ func TestRouteTx_OneGrantAtATime(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	var order []string // the grant of every filter, encode and send call
-	b.enc = encodeFunc(func(ev Event) ([]byte, bool) {
-		order = append(order, ev.Tx.Changes[1].Table)
+	b.enc = encodeFunc(func(tx wal.Tx) ([]byte, bool) {
+		order = append(order, tx.Changes[1].Table)
 		return []byte("frame"), false
 	})
 	changes := []wal.Change{mkChange(wal.OpUpdate, "public", "users", "42"), mkChange(wal.OpInsert, "public", "audits", "1")}
@@ -1432,8 +1222,10 @@ func TestRouteTx_OneGrantAtATime(t *testing.T) {
 		}
 		// Streams of the hidden table have the changes filtered, but get no frame.
 		for _, table := range []string{"audits", "audits", "users", "users"} {
-			sub := NewSubscriber(SubscriberConfig{Kind: KindWildcard, Schema: "public", Table: table})
-			sub.WireSendFunc(func([]byte) bool { order = append(order, grant); return true })
+			sub := NewSubscriber(SubscriberConfig{
+				Kind: KindWildcard, Schema: "public", Table: table,
+				Send: func([]byte) bool { order = append(order, grant); return true },
+			})
 			sub.Activate(testGrant{grant, filter})
 			b.Register(sub)
 		}

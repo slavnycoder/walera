@@ -47,8 +47,10 @@ func BenchmarkFanOut(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "orders"})
-					sub.WireSendFunc(func([]byte) bool { frames++; return true })
+					sub := router.NewSubscriber(router.SubscriberConfig{
+						Kind: router.KindWildcard, Schema: "public", Table: "orders",
+						Send: func([]byte) bool { frames++; return true },
+					})
 					sub.Activate(grant)
 					bc.Register(sub)
 				}

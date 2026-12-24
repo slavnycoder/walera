@@ -44,8 +44,14 @@ func openStream(t *testing.T, client *http.Client, url string) *http.Response {
 	return resp
 }
 
-func runTestStream(kit *testHandlerKit, w http.ResponseWriter, r *http.Request, sub *router.Subscriber) {
-	queue := kit.h.wireQueue(sub)
+func newTestSub(kit *testHandlerKit) (*router.Subscriber, chan []byte) {
+	queue, send := kit.h.newQueue(router.KindExact)
+	return router.NewSubscriber(router.SubscriberConfig{
+		Kind: router.KindExact, Schema: "public", Table: "users", PK: "42", Send: send,
+	}), queue
+}
+
+func runTestStream(kit *testHandlerKit, w http.ResponseWriter, r *http.Request, sub *router.Subscriber, queue chan []byte) {
 	kit.h.bc.Register(sub)
 	kit.h.stream(w, r, sub, queue, nil)
 }
@@ -212,10 +218,10 @@ func TestStream_NoFramesAfterRevokeErrorFrame(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+	sub, queue := newTestSub(kit)
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
-	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
+	go func() { defer close(done); runTestStream(kit, gw, r, sub, queue) }()
 	kit.bc.waitSubs(t, 1)
 
 	gate := make(chan struct{})
@@ -310,10 +316,10 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
 	gw := &gatedWriter{hdr: http.Header{}, blocked: make(chan struct{})}
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+	sub, queue := newTestSub(kit)
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
 	done := make(chan struct{})
-	go func() { defer close(done); runTestStream(kit, gw, r, sub) }()
+	go func() { defer close(done); runTestStream(kit, gw, r, sub, queue) }()
 	kit.bc.waitSubs(t, 1)
 
 	gate := make(chan struct{})
@@ -357,11 +363,11 @@ func TestStream_BatchesQueuedFramesIntoOneFlush(t *testing.T) {
 func TestStream_RequestCancelCountsClientClosed(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+	sub, queue := newTestSub(kit)
 	ctx, cancel := context.WithCancel(context.Background())
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil).WithContext(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); runTestStream(kit, httptest.NewRecorder(), r, sub) }()
+	go func() { defer close(done); runTestStream(kit, httptest.NewRecorder(), r, sub, queue) }()
 	kit.bc.waitSubs(t, 1)
 	cancel()
 	<-done
@@ -420,9 +426,8 @@ func TestStream_DeadlineCovers256KiB(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := newTestHandler(t, nil, nil)
-			sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+			sub, queue := newTestSub(kit)
 			defer sub.Drop("test")
-			queue := kit.h.wireQueue(sub)
 			for range tc.queued {
 				sub.Send(small)
 			}
@@ -447,10 +452,10 @@ func TestStream_DeadlineCovers256KiB(t *testing.T) {
 func TestStream_DropStopsLargeFrameMidway(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil, nil)
-	sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact, Schema: "public", Table: "users", PK: "42"})
+	sub, queue := newTestSub(kit)
 	dw := &deadlineWriter{gatedWriter: gatedWriter{hdr: http.Header{}}, onWrite: func() { sub.Drop("shutdown") }}
 	r := httptest.NewRequest(http.MethodGet, "/sse/v1/users/42", nil)
-	kit.h.stream(dw, r, sub, kit.h.wireQueue(sub), make([]byte, 8<<20))
+	kit.h.stream(dw, r, sub, queue, make([]byte, 8<<20))
 	body := dw.String()
 	if len(body) > 1<<20 {
 		t.Errorf("wrote %d bytes after the drop; want the rest abandoned", len(body))

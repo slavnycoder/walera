@@ -81,7 +81,7 @@ func TestIndex_AddLookupRemove_MultipleSubscribers(t *testing.T) {
 	}
 }
 
-func TestIndex_RemoveUnknownKey(t *testing.T) {
+func TestIndex_RemoveUnknown(t *testing.T) {
 	t.Parallel()
 	idx := newIndex()
 	sub := &Subscriber{id: "test"}
@@ -96,6 +96,13 @@ func TestIndex_RemoveUnknownKey(t *testing.T) {
 	// Verify no internal record was created
 	if got := idx.Lookup(unknownKey); got != nil {
 		t.Errorf("Lookup after Remove on unknown key: got %v; want nil", got)
+	}
+
+	other := &Subscriber{id: "other"}
+	idx.Add("public.users", other)
+	idx.Remove("public.users", sub)
+	if got := idx.Lookup("public.users"); len(got) != 1 || got[0] != other {
+		t.Errorf("Lookup after removing a subscriber that was not there: got %v; want [%p]", got, other)
 	}
 }
 

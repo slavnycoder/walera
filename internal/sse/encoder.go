@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -28,30 +27,10 @@ type changeEvent struct {
 	Data  map[string]any `json:"data,omitempty"`
 }
 
-func mkChangeEvent(ch wal.Change) changeEvent {
-	return changeEvent{
-		Op:    string(ch.Op),
-		Table: ch.Table,
-		PK:    ch.PK,
-		Data:  ch.Data,
-	}
-}
-
-func txToEvent(tx wal.Tx, matched []int) txEvent {
-	var changes []changeEvent
-	if matched == nil {
-		changes = make([]changeEvent, 0, len(tx.Changes))
-		for _, ch := range tx.Changes {
-			changes = append(changes, mkChangeEvent(ch))
-		}
-	} else {
-		changes = make([]changeEvent, 0, len(matched))
-		for _, idx := range matched {
-			if idx < 0 || idx >= len(tx.Changes) {
-				continue
-			}
-			changes = append(changes, mkChangeEvent(tx.Changes[idx]))
-		}
+func txToEvent(tx wal.Tx) txEvent {
+	changes := make([]changeEvent, len(tx.Changes))
+	for i, ch := range tx.Changes {
+		changes[i] = changeEvent{Op: string(ch.Op), Table: ch.Table, PK: ch.PK, Data: ch.Data}
 	}
 	return txEvent{
 		TxID:     tx.ID,
@@ -74,7 +53,7 @@ func NewEncoder(maxPayloadBytes int) *Encoder {
 	}
 }
 
-func (e *Encoder) Encode(ev router.Event) ([]byte, bool) {
+func (e *Encoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
 	buf := e.bufPool.Get().(*bytes.Buffer)
 	defer func() {
 		buf.Reset()
@@ -83,10 +62,10 @@ func (e *Encoder) Encode(ev router.Event) ([]byte, bool) {
 
 	buf.WriteString("event: tx\n")
 	buf.WriteString("id: ")
-	buf.WriteString(strconv.FormatUint(uint64(ev.Tx.ID), 10))
+	buf.WriteString(strconv.FormatUint(uint64(tx.ID), 10))
 	buf.WriteString("\ndata: ")
 
-	payload, err := json.Marshal(txToEvent(ev.Tx, ev.MatchedIndices))
+	payload, err := json.Marshal(txToEvent(tx))
 	if err != nil {
 		return nil, true // no known input gets here; the caller closes the stream
 	}

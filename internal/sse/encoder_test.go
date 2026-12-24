@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pglogrepl"
 
-	"github.com/walera/walera/internal/router"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -41,9 +40,8 @@ func TestEncoder_TxInsert(t *testing.T) {
 			Data:   map[string]any{"id": "42", "name": "alice"},
 		},
 	})
-	ev := router.Event{Tx: tx, MatchedIndices: []int{0}}
 
-	out, overflow := enc.Encode(ev)
+	out, overflow := enc.Encode(tx)
 	if overflow {
 		t.Fatalf("unexpected overflow=true with cap=0 (disabled)")
 	}
@@ -113,52 +111,36 @@ func TestEncoder_TxInsert(t *testing.T) {
 	}
 }
 
-func TestEncoder_TxUpdate_MatchedSubset(t *testing.T) {
+// The whole frame, byte for byte: HTML in values is escaped, and a transaction
+// without changes still has the key.
+func TestEncoder_FrameBytes(t *testing.T) {
 	t.Parallel()
-
-	enc := NewEncoder(0)
-
-	tx := buildTx(pglogrepl.LSN(0x100), 1, []wal.Change{
-		{Schema: "public", Table: "orders", Op: wal.OpInsert, PK: "1", Data: map[string]any{"id": "1"}},
-		{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "2", Data: map[string]any{"name": "bob"}},
-		{Schema: "public", Table: "orders", Op: wal.OpInsert, PK: "3", Data: map[string]any{"id": "3"}},
-	})
-	ev := router.Event{Tx: tx, MatchedIndices: []int{1}}
-
-	out, overflow := enc.Encode(ev)
-	if overflow {
-		t.Fatalf("unexpected overflow=true with cap=0")
-	}
-
-	const dataPrefix = "data: "
-	dataStart := strings.Index(string(out), dataPrefix) + len(dataPrefix)
-	dataEnd := strings.Index(string(out[dataStart:]), "\n\n")
-	payload := out[dataStart : dataStart+dataEnd]
-
-	var got struct {
-		Changes []struct {
-			Op   string         `json:"op"`
-			PK   string         `json:"pk"`
-			Data map[string]any `json:"data"`
-		} `json:"changes"`
-	}
-	if err := json.Unmarshal(payload, &got); err != nil {
-		t.Fatalf("data payload is not JSON: %v", err)
-	}
-	if len(got.Changes) != 1 {
-		t.Fatalf("len(changes) = %d; want 1 (only matched index)", len(got.Changes))
-	}
-	if got.Changes[0].PK != "2" {
-		t.Errorf("changes[0].pk = %q; want %q (matched index 1)", got.Changes[0].PK, "2")
-	}
-	if got.Changes[0].Op != "update" {
-		t.Errorf("changes[0].op = %q; want %q", got.Changes[0].Op, "update")
-	}
-	if name, _ := got.Changes[0].Data["name"].(string); name != "bob" {
-		t.Errorf("changes[0].data.name = %v; want %q", got.Changes[0].Data["name"], "bob")
-	}
-	if strings.Contains(string(out), `"changed"`) {
-		t.Errorf("frame must NOT contain %q (unified into data); got: %s", `"changed"`, out)
+	for _, tc := range []struct {
+		name    string
+		changes []wal.Change
+		want    string
+	}{
+		{"insert_update_delete", []wal.Change{
+			{Schema: "public", Table: "orders", Op: wal.OpInsert, PK: "1", PKCol: "id", Data: map[string]any{"note": "<b>&\n", "id": "1"}},
+			{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "1", PKCol: "id", Data: map[string]any{"paid": nil, "qty": 3}},
+			{Schema: "public", Table: "items", Op: wal.OpDelete, PK: "7", PKCol: "id"},
+		}, `[{"op":"insert","table":"orders","pk":"1","data":{"id":"1","note":"\u003cb\u003e\u0026\n"}},` +
+			`{"op":"update","table":"orders","pk":"1","data":{"paid":null,"qty":3}},` +
+			`{"op":"delete","table":"items","pk":"7"}]`},
+		{"no_changes", nil, `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want := "event: tx\nid: 4294967295\ndata: " +
+				`{"tx_id":4294967295,"commit_ts":"2026-05-15T12:30:45.123456789Z","changes":` + tc.want + "}\n\n"
+			got, tooLarge := NewEncoder(len(want)).Encode(buildTx(0x100, math.MaxUint32, tc.changes))
+			if string(got) != want || tooLarge {
+				t.Errorf("Encode = %q, %v\nwant     %q", got, tooLarge, want)
+			}
+			if got, tooLarge := NewEncoder(len(want) - 1).Encode(buildTx(0x100, math.MaxUint32, tc.changes)); got != nil || !tooLarge {
+				t.Errorf("one byte over the cap: Encode = %q, %v; want nil, true", got, tooLarge)
+			}
+		})
 	}
 }
 
@@ -229,7 +211,7 @@ func TestEncoder_PoolReuse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 100; i++ {
-				out, overflow := enc.Encode(router.Event{Tx: tx, MatchedIndices: []int{0}})
+				out, overflow := enc.Encode(tx)
 				if overflow {
 					t.Errorf("frame %d: unexpected overflow=true", i)
 					return
@@ -262,7 +244,7 @@ func TestEncoder_RespectsPayloadCap(t *testing.T) {
 		},
 	})
 
-	out, overflow := enc.Encode(router.Event{Tx: tx, MatchedIndices: []int{0}})
+	out, overflow := enc.Encode(tx)
 	if !overflow {
 		t.Fatalf("expected overflow=true; got overflow=false, len(out)=%d", len(out))
 	}
@@ -277,7 +259,7 @@ func TestEncoder_UnencodableValueIsNotSent(t *testing.T) {
 	tx := buildTx(pglogrepl.LSN(0x100), 7, []wal.Change{
 		{Table: "users", Op: wal.OpInsert, PK: "1", Data: map[string]any{"score": math.NaN()}},
 	})
-	if out, overflow := NewEncoder(0).Encode(router.Event{Tx: tx}); out != nil || !overflow {
+	if out, overflow := NewEncoder(0).Encode(tx); out != nil || !overflow {
 		t.Errorf("Encode = %q, %v; want nil, true", out, overflow)
 	}
 }
@@ -290,7 +272,7 @@ func TestEncoder_BelowCapEncodesNormally(t *testing.T) {
 		{Schema: "public", Table: "users", Op: wal.OpInsert, PK: "1", PKCol: "id", Data: map[string]any{"id": "1"}},
 	})
 
-	out, overflow := enc.Encode(router.Event{Tx: tx, MatchedIndices: []int{0}})
+	out, overflow := enc.Encode(tx)
 	if overflow {
 		t.Fatalf("unexpected overflow=true for small event under 10 MiB cap")
 	}

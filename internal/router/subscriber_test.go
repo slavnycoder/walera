@@ -109,70 +109,33 @@ func TestSubscriber_AccessorsReflectOpts(t *testing.T) {
 	}
 }
 
-func TestSubscriber_SendUnwiredReturnsFalse(t *testing.T) {
+func TestSubscriber_SendPassesFrameAndResult(t *testing.T) {
 	t.Parallel()
-	sub := newTestSubscriber()
-	if sub.Send([]byte("anything")) {
-		t.Error("send() on unwired subscriber returned true; want false")
+	for _, want := range []bool{true, false} {
+		var got string
+		sub := NewSubscriber(SubscriberConfig{Send: func(frame []byte) bool { got = string(frame); return want }})
+		if ok := sub.Send([]byte("frame")); ok != want || got != "frame" {
+			t.Errorf("Send passed %q and returned %v; want %q, %v", got, ok, "frame", want)
+		}
 	}
 }
 
-func TestSubscriber_WireSendFuncCapturesFrames(t *testing.T) {
+// Whoever sees Done closed reads the reason of the first drop, however many race.
+func TestSubscriber_ReasonIsSetBeforeDone(t *testing.T) {
 	t.Parallel()
-	sub := newTestSubscriber()
-	var captured [][]byte
-	sub.WireSendFunc(func(frame []byte) bool {
-		fc := make([]byte, len(frame))
-		copy(fc, frame)
-		captured = append(captured, fc)
-		return true
-	})
-	if !sub.Send([]byte("frame-1")) {
-		t.Errorf("first send returned false; want true")
-	}
-	if !sub.Send([]byte("frame-2")) {
-		t.Errorf("second send returned false; want true")
-	}
-	if got, want := len(captured), 2; got != want {
-		t.Fatalf("captured frame count: got %d; want %d", got, want)
-	}
-	if string(captured[0]) != "frame-1" || string(captured[1]) != "frame-2" {
-		t.Errorf("captured frames: got %q,%q; want %q,%q", captured[0], captured[1], "frame-1", "frame-2")
-	}
-}
-
-func TestSubscriber_WireSendFuncBP01(t *testing.T) {
-	t.Parallel()
-	sub := newTestSubscriber()
-	var calls int
-	sub.WireSendFunc(func(_ []byte) bool {
-		calls++
-
-		return calls <= 2
-	})
-	if !sub.Send([]byte("a")) {
-		t.Errorf("call 1: got false; want true")
-	}
-	if !sub.Send([]byte("b")) {
-		t.Errorf("call 2: got false; want true")
-	}
-	if sub.Send([]byte("c")) {
-		t.Errorf("call 3: got true; want false (BP-01 simulated)")
-	}
-}
-
-func TestSubscriber_WireSendFuncOverwrite(t *testing.T) {
-	t.Parallel()
-	sub := newTestSubscriber()
-	var firstCalled, secondCalled bool
-	sub.WireSendFunc(func(_ []byte) bool { firstCalled = true; return true })
-	sub.WireSendFunc(func(_ []byte) bool { secondCalled = true; return true })
-	_ = sub.Send([]byte("x"))
-	if firstCalled {
-		t.Error("first wired closure was invoked after rewiring; atomic.Value swap regression")
-	}
-	if !secondCalled {
-		t.Error("second wired closure was NOT invoked after rewiring")
+	for range 2000 {
+		sub := newTestSubscriber()
+		dropped := make(chan struct{}, 2)
+		for _, reason := range []string{"slow_consumer", "shutdown"} {
+			go func() { sub.Drop(reason); dropped <- struct{}{} }()
+		}
+		<-sub.Done()
+		first := sub.Reason()
+		<-dropped
+		<-dropped
+		if last := sub.Reason(); first == "" || last != first {
+			t.Fatalf("Reason = %q once Done closed, then %q; want one reason", first, last)
+		}
 	}
 }
 

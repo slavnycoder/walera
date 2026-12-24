@@ -16,14 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pglogrepl"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/wal"
 )
 
 type fakeBroadcaster struct {
@@ -590,61 +588,6 @@ func TestHandler_PreludeArrivesAtConnectionOpen(t *testing.T) {
 
 	kit.bc.waitSubs(t, 1)[0].Drop("test")
 	_, _ = io.Copy(io.Discard, resp.Body)
-}
-
-func TestHandler_RegistersSubscriberAndWireSendFuncIsCallable(t *testing.T) {
-	t.Parallel()
-
-	kit := newTestHandler(t, nil, nil)
-	validMapBackend(kit.backend)
-	srv := newTestServer(t, kit.h)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/sse/v1/users/42", nil)
-	req.Header.Set("Authorization", "Bearer valid")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do() error: %v", err)
-	}
-	defer resp.Body.Close()
-
-	sub := kit.bc.waitSubs(t, 1)[0]
-
-	var recordedMu sync.Mutex
-	var recorded [][]byte
-	sub.WireSendFunc(func(frame []byte) bool {
-		recordedMu.Lock()
-		defer recordedMu.Unlock()
-		fc := make([]byte, len(frame))
-		copy(fc, frame)
-		recorded = append(recorded, fc)
-		return true
-	})
-
-	_ = wal.Tx{
-		ID:        12345,
-		CommitLSN: pglogrepl.LSN(0x100),
-		CommitTS:  time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC),
-		Changes: []wal.Change{
-			{Schema: "public", Table: "users", Op: wal.OpInsert, PK: "42", PKCol: "id", Data: map[string]any{"id": "42"}},
-		},
-	}
-	_ = router.Event{}
-
-	if sub.ID() == "" {
-		t.Errorf("registered subscriber has empty ID")
-	}
-	if got := sub.Kind(); got != router.KindExact {
-		t.Errorf("Kind = %q; want %q", got, router.KindExact)
-	}
-
-	sub.Drop("test")
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	recordedMu.Lock()
-	_ = len(recorded)
-	recordedMu.Unlock()
 }
 
 func TestHandshake_GlobalSemaphoreExhausted(t *testing.T) {

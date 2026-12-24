@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
@@ -28,8 +29,10 @@ func TestApp_MetricsRegistrySingleton(t *testing.T) {
 	if got := a.AuthClient.Metrics(); got != want {
 		t.Errorf("AuthClient.Metrics() = %p; want %p", got, want)
 	}
-	if got := a.RouterIndex.Metrics(); got != want {
-		t.Errorf("RouterIndex.Metrics() = %p; want %p", got, want)
+	a.RouterIndex.Register(router.NewSubscriber(router.SubscriberConfig{Kind: router.KindExact}))
+	var m dto.Metric
+	if err := want.SubscribersActive("exact").Write(&m); err != nil || m.GetGauge().GetValue() != 1 {
+		t.Errorf("the router's subscriber is not counted in a.Metrics: %v, %v", m.GetGauge(), err)
 	}
 }
 

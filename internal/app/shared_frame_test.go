@@ -31,8 +31,9 @@ func (s *frameStream) open(t *testing.T, bc *router.Broadcaster) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sub = router.NewSubscriber(s.cfg)
-	s.sub.WireSendFunc(func(f []byte) bool { s.frames = append(s.frames, string(f)); return true })
+	cfg := s.cfg
+	cfg.Send = func(f []byte) bool { s.frames = append(s.frames, string(f)); return true }
+	s.sub = router.NewSubscriber(cfg)
 	s.sub.Activate(grant)
 	bc.Register(s.sub)
 }

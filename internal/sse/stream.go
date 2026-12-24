@@ -64,8 +64,9 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	if defaultStart {
 		sc.StartLSN = h.wal.CurrentLSN()
 	}
+	queue, send := h.newQueue(sc.Kind)
+	sc.Send = send
 	sub := router.NewSubscriber(sc)
-	queue := h.wireQueue(sub)
 	h.bc.Register(sub)
 	defer func() {
 		sub.Drop("client_closed")
@@ -164,22 +165,21 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	h.stream(w, r, sub, queue, snapshot)
 }
 
-// wireQueue connects the router to the stream loop. The router only enqueues.
-func (h *Handler) wireQueue(sub *router.Subscriber) chan []byte {
+// newQueue returns a stream's queue and the function the router fills it with.
+func (h *Handler) newQueue(kind router.Kind) (queue chan []byte, send func(frame []byte) bool) {
 	size := h.routerCfg.ExactBuffer
-	if sub.Kind() == router.KindWildcard {
+	if kind == router.KindWildcard {
 		size = h.routerCfg.WildcardBuffer
 	}
-	queue := make(chan []byte, size)
-	sub.WireSendFunc(func(frame []byte) bool {
+	queue = make(chan []byte, size)
+	return queue, func(frame []byte) bool {
 		select {
 		case queue <- frame:
 			return true
 		default:
 			return false
 		}
-	})
-	return queue
+	}
 }
 
 // stream owns the response on the handler's goroutine for the subscriber's
