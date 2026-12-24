@@ -275,10 +275,7 @@ func TestHandler_Refuses(t *testing.T) {
 		{name: "opening_limit", before: func(kit *testHandlerKit) {
 			kit.limits.AcquireOpening(context.Background(), credentials{bearer: "valid"}.limitKey())
 		}, status: 429},
-		{name: "user_limit", before: func(kit *testHandlerKit) {
-			kit.limits.AcquirePerUser("u1")
-			kit.limits.AcquirePerUser("u1")
-		}, status: 429, calls: 1},
+		{name: "user_limit", before: func(kit *testHandlerKit) { kit.limits.AcquirePerUser("u1") }, status: 429, calls: 1},
 		{name: "backend_401", before: answer(401, "revoked"), status: 401, json: true, body: "revoked", calls: 1},
 		{name: "backend_403", before: answer(403, `{"reason":"no"}`), status: 403, json: true, body: `{"reason":"no"}`, calls: 1},
 		{name: "backend_404", before: answer(404, ""), status: 404, json: true, calls: 1},
@@ -288,7 +285,7 @@ func TestHandler_Refuses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 2, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
+			kit := newTestHandler(t, testLimits(1, 1))
 			if tc.before != nil {
 				tc.before(kit)
 			}
