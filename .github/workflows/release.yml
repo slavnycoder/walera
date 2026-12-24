@@ -1,11 +1,12 @@
 # Every push to master runs the checks, and then releases what has a new version:
-#   - the server, when the first dated section of CHANGELOG.md has no tag v<version>;
+#   - the server, when the first section of CHANGELOG.md after Unreleased has no tag v<version>;
 #   - the npm packages, when the version in their package.json has no tag js-v<version>.
 # Both wait for an approval in the environment `release`. The tag comes last, so a failed
-# release can be repeated with "Re-run failed jobs".
+# release can be repeated with "Re-run failed jobs", or in the newest run if master moved on.
 #
-# npm trusts this file name and that environment (Trusted Publisher in the settings of
-# both packages); there is no token.
+# npm trusts this file name and that environment, there is no token: Trusted Publisher in the
+# settings of both packages, with `npm publish` allowed. A new one expires after 2 days
+# without a publish.
 name: Release
 
 on:
@@ -34,12 +35,11 @@ jobs:
       - name: Find versions without a tag
         id: new
         run: |
-          server=$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$/\1/p' CHANGELOG.md | head -1)
+          heading=$(grep '^## \[' CHANGELOG.md | grep -vxm1 '## \[Unreleased\]')
+          server=$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$/\1/p' <<< "$heading")
+          [ -n "$server" ] || { echo "::error::no version and date in the heading: $heading"; exit 1; }
           js=$(jq -r .version clients/js/client/package.json)
-          if [ "$js" != "$(jq -r .version clients/js/tanstack-db/package.json)" ]; then
-            echo "::error::the npm packages have different versions"
-            exit 1
-          fi
+          [ "$js" = "$(jq -r .version clients/js/tanstack-db/package.json)" ] || { echo "::error::the npm packages have different versions"; exit 1; }
           [ -n "$(git tag -l "v$server")" ] || echo "server=$server" | tee -a "$GITHUB_OUTPUT"
           [ -n "$(git tag -l "js-v$js")" ] || echo "js=$js" | tee -a "$GITHUB_OUTPUT"
 
@@ -58,9 +58,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Two runs can wait for an approval of the same version.
-      - name: Refuse a version that is out
-        run: "! gh release view \"$TAG\""
+      # An older run may still wait for its approval. It would move `latest` back, and
+      # cannot tag its commit once a workflow file has changed.
+      - name: Only the tip of master
+        run: |
+          [ "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA" ] || { echo "::error::master moved on, approve the newest run"; exit 1; }
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
@@ -85,9 +87,6 @@ jobs:
           labels: |
             org.opencontainers.image.title=Walera
             org.opencontainers.image.description=PostgreSQL CDC over SSE
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ env.TAG }}
-            org.opencontainers.image.licenses=MIT
 
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -123,10 +122,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Only the tip of master
+        run: |
+          [ "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA" ] || { echo "::error::master moved on, approve the newest run"; exit 1; }
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24 # its npm knows Trusted Publishers, that of 22 does not
-          package-manager-cache: false
 
       - run: npm ci --ignore-scripts
 
@@ -135,9 +137,7 @@ jobs:
       - name: Publish what npm does not have yet
         run: |
           for package in client tanstack-db; do
-            if [ -z "$(npm view "@walera/$package@$VERSION" version 2>/dev/null)" ]; then
-              npm publish --workspace "$package"
-            fi
+            npm view "@walera/$package@$VERSION" version || npm publish --workspace "$package"
           done
 
       - name: Create the tag
