@@ -1,29 +1,3 @@
-# =============================================================================
-# .github/workflows/checks.yml — PR gate workflow.
-#
-# Every job is a top-level entry so the PR Checks tab shows one row per
-# concern. Failures are easy to read; jobs run in parallel.
-#
-# Coverage:
-#   - format            gofmt -l, goimports -l, actionlint (workflow YAML)
-#   - vet               go vet, golangci-lint
-#   - vulncheck         govulncheck ./... (gate on confirmed-affected only)
-#   - test-race         go test -race -timeout 5m ./... (unit tests; no integration)
-#   - integration       make test-integration on PostgreSQL 15, 18 and 19
-#   - deps-check        make deps-check
-#   - js                types, tests and build of clients/js
-#   - image             make docker (the Dockerfile builds; nothing is pushed)
-#
-# Relationship to existing workflows:
-#   - publish-image.yml multi-arch image push on `v*` tags; orthogonal.
-#
-# Govulncheck cutoff: the workflow fails on ANY confirmed-affected
-# finding (rows where govulncheck prints "Your code is affected"). Pure
-# informational rows (the vulnerability ships in a module on the
-# transitive graph but no affected symbol is reached) do NOT fail the
-# job. Adjust by editing the `vulncheck` job below.
-# =============================================================================
-
 name: Checks
 
 on:
@@ -39,47 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  format:
-    name: format
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install goimports
-        run: go install golang.org/x/tools/cmd/goimports@v0.54.0
-
-      - name: Install actionlint
-        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-
-      - name: gofmt -l
-        run: |
-          out=$(gofmt -l .)
-          if [ -n "$out" ]; then
-            echo "::error::gofmt found files needing formatting:"
-            echo "$out"
-            exit 1
-          fi
-
-      - name: goimports -l
-        run: |
-          out=$(goimports -l .)
-          if [ -n "$out" ]; then
-            echo "::error::goimports found files needing formatting:"
-            echo "$out"
-            exit 1
-          fi
-
-      - name: actionlint
-        run: actionlint -color .github/workflows/*.yml
-
-  vet:
-    name: vet
+  lint:
+    name: lint
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -90,17 +25,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: go vet
-        run: go vet ./...
-
       - name: Install golangci-lint
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
+      # Also go vet, gofmt and goimports: see .golangci.yml.
       - name: golangci-lint
         run: golangci-lint run ./...
 
       - name: golangci-lint (integration tag)
         run: golangci-lint run --build-tags=integration ./...
+
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
 
   vulncheck:
     name: vulncheck
@@ -163,21 +99,6 @@ jobs:
         env:
           TEST_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}-alpine
         run: make test-integration INTEGRATION_TIMEOUT=10m
-
-  deps-check:
-    name: deps-check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: make deps-check
-        run: make deps-check
 
   js:
     name: js

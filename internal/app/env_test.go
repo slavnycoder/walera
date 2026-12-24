@@ -31,8 +31,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	if cfg.Addr != ":8080" || cfg.WAL.PublicationName != "walera_pub" ||
 		cfg.SSE.DefaultTTL != time.Minute || cfg.Limits.GlobalConcurrent != 50000 ||
 		cfg.Limits.PerUserConcurrentMax != 100 ||
-		cfg.LogLevel != zerolog.InfoLevel || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 ||
-		cfg.WAL.SlotHeadroomMin != 2 {
+		cfg.LogLevel != zerolog.InfoLevel || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
 }

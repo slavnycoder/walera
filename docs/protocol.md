@@ -32,11 +32,6 @@ Request options:
   ([auth.md](auth.md#forwarding-cookies-and-headers)).
 - `X-Request-ID` — optional, up to 128 characters of `[A-Za-z0-9._-]`;
   forwarded to the auth backend. Walera generates one when absent.
-- `?since_lsn=16/B374D848` — skip transactions committed at or before this
-  WAL position. Default: the last position Walera has processed. It filters
-  only; it cannot replay older changes. A value ahead of the database's
-  current position hides new changes, and the stream may then miss what its
-  snapshot does not have.
 - CORS: origins listed in `WALERA_CORS_ORIGINS` get
   `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true`.
   `OPTIONS` preflights are answered for both endpoints.
@@ -143,7 +138,7 @@ clients reconnect at the same time; try again after a few seconds.
 
 | Status | When |
 | --- | --- |
-| `400` | A request body, or an invalid table or primary key (`{"error":"invalid_channel"}`), `since_lsn` (`invalid_since_lsn`) or `X-Request-ID` (`invalid_request_id`). |
+| `400` | A request body, or an invalid table or primary key (`{"error":"invalid_channel"}`) or `X-Request-ID` (`invalid_request_id`). |
 | `401` | No credentials, or the auth backend answered `401` (its body is passed through). |
 | `403` | The auth backend answered `403` (body passed through), or its grant does not include the table (`{"reason":"not_allowed"}`). |
 | `404` | The auth backend answered `404` (body passed through). |

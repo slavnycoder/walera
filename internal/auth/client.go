@@ -48,14 +48,7 @@ type Deps struct {
 	Metrics *metrics.Registry
 }
 
-func validateDeps(d Deps) {
-	if d.Metrics == nil {
-		panic("auth.New: Deps.Metrics is required")
-	}
-}
-
 func New(cfg Config, deps Deps) *Client {
-	validateDeps(deps)
 	t := &http.Transport{
 		// A custom dialer also keeps HTTP/2 to the backend off.
 		DialContext:         (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
@@ -85,7 +78,7 @@ func newHTTPClient(t *http.Transport, timeout time.Duration) *http.Client {
 		Timeout:   timeout,
 		Transport: t,
 		// Never follow redirects: Go keeps custom forwarded headers on cross-host
-		// hops, and a 3xx must fail closed as UnavailableError.
+		// hops, and a 3xx must fail closed as no usable answer.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -135,7 +128,7 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/auth/permissions", bytes.NewReader(body))
 	if err != nil {
 		c.mc.AuthRequests("unavailable").Inc()
-		return nil, &UnavailableError{Cause: err}
+		return nil, fmt.Errorf("auth: unavailable: %w", err)
 	}
 
 	// Without a value it is not sent. It tells net/http that the question may be
@@ -157,7 +150,7 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 	fail := func(ev *zerolog.Event, msg string, cause error) (*Whitelist, error) {
 		c.mc.AuthRequests("unavailable").Inc()
 		ev.Str("auth_request_id", requestID).Msg(msg)
-		return nil, &UnavailableError{Cause: cause}
+		return nil, fmt.Errorf("auth: unavailable: %w", cause)
 	}
 
 	resp, err := hc.Do(req)
@@ -168,7 +161,7 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 		// The backend timeout is http.Client.Timeout, which leaves ctx alone:
 		// a done context means the caller left, not an outage.
 		if ctx.Err() != nil {
-			return nil, &UnavailableError{Cause: err}
+			return nil, fmt.Errorf("auth: unavailable: %w", err)
 		}
 		return fail(c.log.Warn().Err(err), "auth: HTTP dispatch failed", err)
 	}
@@ -178,7 +171,7 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 	if err != nil {
 		err = unquoted(err)
 		if ctx.Err() != nil { // the caller left, as above
-			return nil, &UnavailableError{Cause: err}
+			return nil, fmt.Errorf("auth: unavailable: %w", err)
 		}
 		return fail(c.log.Warn().Int("status", resp.StatusCode).Err(err), "auth: response body read failed", err)
 	}

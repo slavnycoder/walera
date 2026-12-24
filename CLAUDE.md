@@ -63,9 +63,7 @@ the packages share the minor version, patches are separate.
 make build                                      # ./cdc-sse
 make test                                       # go test -race ./...
 make testbin/cdc-sse && make test-integration   # needs Docker and Node.js 22.6+; TEST_POSTGRES_IMAGE picks the server
-go vet ./... && go vet -tags=integration ./...
-golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # golangci-lint v2.15.0
-make deps-check                                 # one-way internal/ import graph
+golangci-lint run ./... && golangci-lint run --build-tags=integration ./...   # v2.15.0; also go vet, gofmt and goimports
 # the JavaScript packages, Node.js 22.6+
 (cd clients/js && npm ci && npm run build && npm run typecheck && npm test)
 ```

@@ -212,9 +212,9 @@ func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
 	b := &txBuilder{}
 	b.HandleBegin(fakeBeginMsg(1, 0x100))
 	row := fakeTupleData([]fakeCol{textCol("1"), textCol("hidden")})
-	_ = b.HandleInsert(&pglogrepl.InsertMessage{RelationID: 600, Tuple: row}, cache)
-	_ = b.HandleUpdate(&pglogrepl.UpdateMessage{RelationID: 600, NewTuple: row}, cache)
-	_ = b.HandleDelete(&pglogrepl.DeleteMessage{RelationID: 600, OldTuple: row}, cache)
+	_ = b.HandleRow(OpInsert, 600, nil, row, cache)
+	_ = b.HandleRow(OpUpdate, 600, nil, row, cache)
+	_ = b.HandleRow(OpDelete, 600, row, nil, cache)
 	if tx := b.HandleCommit(fakeCommitMsg(0x100)); len(tx.Changes) != 0 {
 		t.Errorf("changes = %+v; want them skipped", tx.Changes)
 	}

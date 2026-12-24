@@ -16,7 +16,6 @@ import (
 
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -80,7 +79,7 @@ func TestApp_Shutdown(t *testing.T) {
 			logger: zerolog.New(&log),
 			txCh:   txCh,
 			broadcaster: router.New(router.Config{}, router.Deps{
-				Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(1024),
+				Logger: zerolog.Nop(), Metrics: metrics.New(), Encode: encodeTx,
 			}),
 			httpServer: &http.Server{},
 		}

@@ -63,9 +63,9 @@ func serve(t *testing.T, srv *http.Server) (addr string) {
 }
 
 func sseMux(cfg AppConfig) (*http.ServeMux, *limits.Limits) {
-	reg, lim, mux := metrics.New(), limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()}), http.NewServeMux()
+	reg, lim, mux := metrics.New(), limits.New(cfg.Limits), http.NewServeMux()
 	sse.NewHandler(cfg.SSE, sse.Deps{
-		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
+		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encode: encodeTx}),
 		WAL:         connectedWAL{},
 		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
 		Limits:      lim,
@@ -143,7 +143,7 @@ func TestHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 // net/http waits for an announced body before it answers, on every route.
 func TestHTTPServer_RefusesBody(t *testing.T) {
 	mux := http.NewServeMux()
-	health.Routes(mux, func() bool { return true }, metrics.New(), nil)
+	health.Routes(mux, func() bool { return true }, metrics.New())
 	addr := serve(t, newHTTPServer(AppConfig{SSE: sse.Defaults()}, mux))
 	for _, tc := range []struct {
 		request, header string
@@ -179,7 +179,7 @@ func TestHTTPServer_RefusesBody(t *testing.T) {
 // Proxies built on Go forward a bodyless GET from HTTP/3 with an unknown length.
 func TestHTTPServer_H2CUnknownLength(t *testing.T) {
 	mux := http.NewServeMux()
-	health.Routes(mux, func() bool { return true }, metrics.New(), nil)
+	health.Routes(mux, func() bool { return true }, metrics.New())
 	addr := serve(t, newHTTPServer(AppConfig{SSE: sse.Defaults()}, mux))
 	http2 := new(http.Protocols)
 	http2.SetUnencryptedHTTP2(true)
@@ -206,7 +206,7 @@ func TestHTTPServer_H2CUnknownLength(t *testing.T) {
 // Clients that ask and never read must not hold up the exit.
 func TestHTTPServer_ClientNotReading_DoesNotDelayShutdown(t *testing.T) {
 	mux := http.NewServeMux()
-	health.Routes(mux, func() bool { return true }, metrics.New(), nil)
+	health.Routes(mux, func() bool { return true }, metrics.New())
 	cfg := AppConfig{SSE: sse.Defaults()}
 	cfg.SSE.WriteTimeout = 200 * time.Millisecond
 	srv := newHTTPServer(cfg, mux)

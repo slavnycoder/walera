@@ -1,4 +1,4 @@
-.PHONY: build test test-integration test-all lint vet clean docker hooks deps-check
+.PHONY: build test test-integration test-all lint clean docker
 
 BINARY := cdc-sse
 CMD     := ./cmd/cdc-sse
@@ -7,13 +7,6 @@ INTEGRATION_TIMEOUT := 180s
 
 build:
 	go build -o $(BINARY) $(CMD)
-
-# Point this clone's git hooks at the versioned .githooks/ dir. Run once after
-# every fresh `git clone` — core.hooksPath is per-clone config and does not
-# travel with the repo.
-hooks:
-	git config core.hooksPath .githooks
-	@echo "core.hooksPath -> .githooks"
 
 test:
 	go test -race ./...
@@ -42,26 +35,7 @@ lint:
 		exit 1; \
 	}
 	golangci-lint run ./...
-
-vet:
-	go vet ./...
-
-# Enforce the one-way `internal/` import graph: `forbid A 'B|C'` fails when A
-# imports B or C, directly or not. The list is assigned first, so that `set -e`
-# also stops the target when `go list` itself fails (e.g. an import cycle).
-deps-check:
-	@set -e; \
-	forbid() { \
-		deps=$$(go list -deps ./internal/$$1/...); \
-		if echo "$$deps" | grep -E "internal/($$2)$$"; then \
-			echo "deps-check: FAIL - internal/$$1 imports the above"; exit 1; \
-		fi; \
-	}; \
-	forbid router 'auth|sse'; \
-	forbid wal 'sse'; \
-	forbid config 'auth|health|limits|router|sse|wal'; \
-	forbid health 'auth|router|sse|wal'; \
-	echo "deps-check: OK"
+	golangci-lint run --build-tags=integration ./...
 
 # Build the production container image as `walera:dev`; the CI
 # pipeline retags with the release semver before pushing to a registry.

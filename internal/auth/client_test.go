@@ -50,22 +50,6 @@ func newFakeClient(cfg Config, backend roundTripFunc) *Client {
 	return c
 }
 
-func assertPanicsWithValue(t *testing.T, want any, fn func()) {
-	t.Helper()
-	defer func() {
-		t.Helper()
-		if r := recover(); r != want {
-			t.Errorf("panic value = %v; want %v", r, want)
-		}
-	}()
-	fn()
-}
-
-func TestNew_PanicsOnNilDeps(t *testing.T) {
-	t.Parallel()
-	assertPanicsWithValue(t, "auth.New: Deps.Metrics is required", func() { New(Config{}, Deps{}) })
-}
-
 func TestClient_Request(t *testing.T) {
 	t.Parallel()
 	var r *http.Request
@@ -135,6 +119,11 @@ func TestClient_Refused(t *testing.T) {
 	}
 }
 
+func noUsableAnswer(err error) bool {
+	var refused *RefusedError
+	return err != nil && !errors.As(err, &refused)
+}
+
 func TestClient_Unavailable(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -152,9 +141,8 @@ func TestClient_Unavailable(t *testing.T) {
 			t.Parallel()
 			c := newFakeClient(Config{}, func(*http.Request) (*http.Response, error) { return answer(tc.status, tc.body), nil })
 			_, err := c.OpenSession(t.Context(), "tok", ForwardedAuth{}, "users:1", "req")
-			var unavailable *UnavailableError
-			if !errors.As(err, &unavailable) {
-				t.Fatalf("err = %#v; want *UnavailableError", err)
+			if !noUsableAnswer(err) {
+				t.Fatalf("err = %#v; want an error other than *RefusedError", err)
 			}
 			if v := authRequests(t, c, "unavailable"); v != 1 {
 				t.Errorf("unavailable counter = %v; want 1", v)
@@ -194,9 +182,8 @@ func TestClient_BrokenCall(t *testing.T) {
 			var log bytes.Buffer
 			c.log = zerolog.New(&log)
 			_, err := c.OpenSession(ctx, "tok", ForwardedAuth{}, "users:1", "req")
-			var unavailable *UnavailableError
-			if !errors.As(err, &unavailable) || !errors.Is(err, errBroken) {
-				t.Fatalf("err = %#v; want *UnavailableError with the cause", err)
+			if !errors.Is(err, errBroken) {
+				t.Fatalf("err = %#v; want the cause", err)
 			}
 			if v := authRequests(t, c, "unavailable"); v != tc.want {
 				t.Errorf("unavailable counter = %v; want %v", v, tc.want)
@@ -223,8 +210,7 @@ func TestClient_SeparateTimeouts(t *testing.T) {
 			t.Errorf("open: %v; want the longer timeout to apply", err)
 		}
 		_, err := c.RefreshSession(t.Context(), "u1", "users:1", "req")
-		var unavailable *UnavailableError
-		if !errors.As(err, &unavailable) {
+		if !noUsableAnswer(err) {
 			t.Errorf("refresh: err = %v; want the shorter timeout to apply", err)
 		}
 		if v := authRequests(t, c, "unavailable"); v != 1 {
@@ -339,9 +325,8 @@ func TestClient_DoesNotFollowRedirects(t *testing.T) {
 			return resp, nil
 		})
 	_, err := c.OpenSession(t.Context(), "tok", c.ForwardedFromRequest(handshake()), "users:42", "req")
-	var unavailable *UnavailableError
-	if !errors.As(err, &unavailable) {
-		t.Errorf("err = %#v; want *UnavailableError", err)
+	if !noUsableAnswer(err) {
+		t.Errorf("err = %#v; want an error other than *RefusedError", err)
 	}
 	if len(urls) != 1 {
 		t.Errorf("requests = %v; want only the first", urls)

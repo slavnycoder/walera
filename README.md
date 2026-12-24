@@ -183,7 +183,7 @@ Walera reads environment variables and, if there is one, a TOML
 | `WALERA_AUTH_URL` | yes | | Base URL of your auth backend; Walera calls `<url>/auth/permissions`. Must be `https://` unless `WALERA_AUTH_ALLOW_PLAINTEXT=1`. |
 | `WALERA_AUTH_SECRET` | yes | | [Shared secret](docs/auth.md#the-secret) that proves to the backend that Walera is asking. At least 32 visible ASCII characters without spaces: `openssl rand -hex 32`. |
 | `WALERA_ADDR` | no | `:8080` | Listen address for SSE, health and metrics. |
-| `WALERA_PUBLICATION` | no | `walera_pub` | Name of the publication to stream. An unquoted identifier (`[A-Za-z_][A-Za-z0-9_]{0,62}`), not `walera` (the slot name prefix). Folded to lower case, as PostgreSQL does: `MyPub` means `mypub`. |
+| `WALERA_PUBLICATION` | no | `walera_pub` | Name of the publication to stream. An unquoted identifier (`[A-Za-z_][A-Za-z0-9_]{0,62}`). Folded to lower case, as PostgreSQL does: `MyPub` means `mypub`. |
 | `WALERA_TABLES` | no | empty | Comma-separated `schema.table` list, folded to lower case like `WALERA_PUBLICATION`. Used to create the publication when it does not exist; compared against it (warning only) when it does. |
 | `WALERA_CORS_ORIGINS` | no | empty | Comma-separated origins allowed to read streams cross-origin, e.g. `https://app.example`. Compared exactly; there are no wildcards. Empty means no CORS headers. |
 | `WALERA_AUTH_TTL` | no | `60s` | How often a live stream re-checks its permissions. Go duration, at least `1s`. |
@@ -286,7 +286,7 @@ Details: [docs/postgres.md](docs/postgres.md).
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | `200` while Walera has a replication slot in PostgreSQL, otherwise `503`. |
-| `GET /readyz` | Same check, with a JSON body. Does not call the auth backend. |
+| `GET /readyz` | The same. Neither calls the auth backend. |
 | `GET /metrics` | Prometheus metrics. |
 
 Metrics: `walera_subscribers_active`, `walera_events_sent_total`,

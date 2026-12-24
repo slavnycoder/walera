@@ -3,13 +3,10 @@ package limits
 import (
 	"context"
 	"sync"
-
-	"github.com/rs/zerolog"
 )
 
 type Limits struct {
 	cfg Config
-	log zerolog.Logger
 
 	globalSem  chan struct{}
 	openingSem chan struct{}
@@ -25,14 +22,9 @@ type opening struct {
 	requests int // holding a slot or waiting for one
 }
 
-type Deps struct {
-	Logger zerolog.Logger
-}
-
-func New(cfg Config, deps Deps) *Limits {
+func New(cfg Config) *Limits {
 	return &Limits{
 		cfg:        cfg,
-		log:        deps.Logger,
 		globalSem:  make(chan struct{}, cfg.GlobalConcurrent),
 		openingSem: make(chan struct{}, cfg.OpeningGlobalMax),
 		perUser:    make(map[string]int),
@@ -49,13 +41,7 @@ func (l *Limits) AcquireGlobal() bool {
 	}
 }
 
-func (l *Limits) ReleaseGlobal() {
-	select {
-	case <-l.globalSem:
-	default:
-		l.log.Warn().Msg("limits: ReleaseGlobal without prior Acquire")
-	}
-}
+func (l *Limits) ReleaseGlobal() { <-l.globalSem }
 
 func (l *Limits) AcquirePerUser(key string) bool {
 	l.mu.Lock()
@@ -71,13 +57,8 @@ func (l *Limits) AcquirePerUser(key string) bool {
 func (l *Limits) ReleasePerUser(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	switch n := l.perUser[key]; n {
-	case 0:
-		l.log.Warn().Msg("limits: ReleasePerUser without prior Acquire")
-	case 1:
+	if l.perUser[key]--; l.perUser[key] == 0 {
 		delete(l.perUser, key)
-	default:
-		l.perUser[key] = n - 1
 	}
 }
 

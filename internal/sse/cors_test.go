@@ -13,7 +13,7 @@ func TestPreflight(t *testing.T) {
 	h := NewHandler(Config{
 		CORSOrigins:      []string{"https://other.example", testOrigin},
 		ForwardedHeaders: []string{"x-tenant", "X-Region-Id"},
-	}, validDeps())
+	}, Deps{})
 	for _, tc := range []struct {
 		name, path, origin string
 		allowed            bool

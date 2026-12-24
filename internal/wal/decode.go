@@ -20,25 +20,13 @@ func (b *txBuilder) HandleBegin(msg *pglogrepl.BeginMessage) {
 	b.inFlight = &Tx{ID: msg.Xid}
 }
 
-func (b *txBuilder) HandleInsert(msg *pglogrepl.InsertMessage, cache *relationCache) error {
-	return b.addRow("HandleInsert", OpInsert, msg.RelationID, nil, msg.Tuple, cache)
-}
-
-func (b *txBuilder) HandleUpdate(msg *pglogrepl.UpdateMessage, cache *relationCache) error {
-	return b.addRow("HandleUpdate", OpUpdate, msg.RelationID, msg.OldTuple, msg.NewTuple, cache)
-}
-
-func (b *txBuilder) HandleDelete(msg *pglogrepl.DeleteMessage, cache *relationCache) error {
-	return b.addRow("HandleDelete", OpDelete, msg.RelationID, msg.OldTuple, nil, cache)
-}
-
-func (b *txBuilder) addRow(caller string, op Op, relID uint32, oldTuple, newTuple *pglogrepl.TupleData, cache *relationCache) error {
+func (b *txBuilder) HandleRow(op Op, relID uint32, oldTuple, newTuple *pglogrepl.TupleData, cache *relationCache) error {
 	if b.inFlight == nil {
 		return nil
 	}
 	rel, ok := cache.Get(relID)
 	if !ok {
-		return fmt.Errorf("wal: %s: unknown relation OID %d", caller, relID)
+		return fmt.Errorf("wal: %s: unknown relation OID %d", op, relID)
 	}
 	data, err := decodeRow(newTuple, rel)
 	b.inFlight.Changes = append(b.inFlight.Changes, Change{
@@ -51,7 +39,7 @@ func (b *txBuilder) addRow(caller string, op Op, relID uint32, oldTuple, newTupl
 		Undecoded: err != nil,
 	})
 	if err != nil {
-		return fmt.Errorf("wal: %s %s.%s: %w", caller, rel.Schema, rel.Table, err)
+		return fmt.Errorf("wal: %s %s.%s: %w", op, rel.Schema, rel.Table, err)
 	}
 	return nil
 }

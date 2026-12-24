@@ -73,14 +73,14 @@ cors_origins = ["https://app.example"]
 "public.shop_orderitem" = "items"
 `)))
 	bin.WaitForReplication(t, 15*time.Second)
-	if ready, _ := openRaw(ctx, t, bin.BaseURL()+"/readyz"); ready.Header.Get("Access-Control-Allow-Origin") == "" {
-		t.Error("/readyz does not allow an origin of cors_origins")
-	}
 
 	row, rowGot := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/purchases/42")
 	all, allGot := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/purchases/all")
 	if row.StatusCode != http.StatusOK || all.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d and %d; want 200; stderr:\n%s", row.StatusCode, all.StatusCode, bin.Stderr())
+	}
+	if got := row.Header.Get("Access-Control-Allow-Origin"); got != "https://app.example" {
+		t.Errorf("Access-Control-Allow-Origin = %q; want the origin from the file", got)
 	}
 	rowGot.waitFor(t, "initial_data", 15*time.Second)
 	allGot.waitFor(t, "initial_data", 15*time.Second)

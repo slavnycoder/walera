@@ -324,19 +324,13 @@ func TestBootstrapPublication_WarnsAboutChangesLeftOut(t *testing.T) {
 
 func TestCheckSlotHeadroomUnit(t *testing.T) {
 	ctx := context.Background()
-	const warning = "low replication slot headroom"
 	var buf bytes.Buffer
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 10, 2, zerolog.New(&buf))
-	if strings.Contains(buf.String(), warning) {
-		t.Errorf("7 free slots: log = %s; want no warning", buf.String())
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 5, zerolog.New(&buf))
+	if strings.Contains(buf.String(), "low replication slot headroom") {
+		t.Errorf("2 free slots: log = %s; want no warning", buf.String())
 	}
 	buf.Reset()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{values: []any{3}}}}, 4, 2, zerolog.New(&buf))
-	if got := buf.String(); !strings.Contains(got, warning) || !strings.Contains(got, `"free_slots":1`) || strings.Contains(got, `"slot":`) {
-		t.Errorf("1 free slot: log = %s; want the warning with free_slots 1 and no slot field", got)
-	}
-	buf.Reset()
-	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 4, 2, zerolog.New(&buf))
+	checkSlotHeadroom(ctx, &fakeBootstrapDB{rowResults: []fakeRow{{err: errors.New("boom")}}}, 4, zerolog.New(&buf))
 	if got := buf.String(); !strings.Contains(got, "skipping headroom check") {
 		t.Errorf("failed query: log = %s; want the check skipped", got)
 	}
@@ -357,20 +351,20 @@ func TestBootstrapVerifyTablesUnit(t *testing.T) {
 
 func TestPrepareDatabaseUnit(t *testing.T) {
 	ctx := context.Background()
-	cfg := wal.Config{PublicationName: "pub", SlotHeadroomMin: 2}
+	cfg := wal.Config{PublicationName: "pub"}
 
 	answers := []fakeRow{
-		{values: []any{"logical", 2, 3, 150004}},
+		{values: []any{"logical", 3, 3, 150004}},
 		{values: []any{"repl", true, false}},
 		{values: []any{false, false}},
-		{values: []any{1}},
+		{values: []any{2}},
 	}
 	var log bytes.Buffer
 	if err := prepareDatabase(ctx, cfg, zerolog.New(&log), &fakeBootstrapDB{rowResults: answers, published: []string{"public.tags"}}); err != nil {
 		t.Fatalf("prepareDatabase ok: %v", err)
 	}
-	if !strings.Contains(log.String(), `"free_slots":1,"slot_headroom_min":2`) {
-		t.Errorf("log = %s; want 1 of 2 slots free, at least 2 wanted", &log)
+	if !strings.Contains(log.String(), `"level":"warn","max_replication_slots":3,"used_slots":2,"free_slots":1,"message":"WARNING: low replication slot headroom`) {
+		t.Errorf("log = %s; want a warning about 1 of 3 slots free, with these fields only", &log)
 	}
 
 	cfg.Aliases = wal.Aliases{"public.shop_order": "orders"}

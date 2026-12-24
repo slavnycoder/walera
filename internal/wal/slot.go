@@ -15,7 +15,7 @@ func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) error {
 	if err != nil {
 		hostname = "unknown"
 	}
-	name := r.cfg.NewSlotName(hostname)
+	name := newSlotName(hostname)
 
 	r.log.Info().Str("slot", name).Msg("creating replication slot; waiting for open transactions to finish")
 	slot, err := pglogrepl.CreateReplicationSlot(ctx, conn, name, "pgoutput",

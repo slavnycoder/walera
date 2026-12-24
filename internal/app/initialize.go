@@ -17,12 +17,16 @@ import (
 
 const maxPayloadBytes = 10 << 20
 
+func encodeTx(tx wal.Tx) (frame []byte, tooLarge bool) {
+	return sse.EncodeTx(tx, maxPayloadBytes)
+}
+
 func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	registry := metrics.New()
 	broadcaster := router.New(cfg.Router, router.Deps{
 		Logger:  logger,
 		Metrics: registry,
-		Encoder: sse.NewEncoder(maxPayloadBytes),
+		Encode:  encodeTx,
 	})
 	reader, txCh := wal.New(cfg.WAL, wal.Deps{
 		Logger: logger,
@@ -34,12 +38,12 @@ func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	})
 
 	mux := http.NewServeMux()
-	health.Routes(mux, reader.Connected, registry, cfg.SSE.CORSOrigins)
+	health.Routes(mux, reader.Connected, registry)
 	sse.NewHandler(cfg.SSE, sse.Deps{
 		Broadcaster: broadcaster,
 		WAL:         reader,
 		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: logger, Metrics: registry}),
-		Limits:      limits.New(cfg.Limits, limits.Deps{Logger: logger}),
+		Limits:      limits.New(cfg.Limits),
 		Logger:      logger,
 		Metrics:     registry,
 	}).Routes(mux)

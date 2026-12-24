@@ -11,7 +11,6 @@ import (
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -40,7 +39,7 @@ func BenchmarkFanOut(b *testing.B) {
 		for _, size := range []struct{ subs, grants int }{{1, 1}, {100, 1}, {1000, 1}, {1000, 10}, {1000, 1000}} {
 			b.Run(fmt.Sprintf("changes=%d/subs=%d/grants=%d", len(changes), size.subs, size.grants), func(b *testing.B) {
 				bc := router.New(router.Defaults(), router.Deps{
-					Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(maxPayloadBytes),
+					Logger: zerolog.Nop(), Metrics: metrics.New(), Encode: encodeTx,
 				})
 				frames := 0
 				for i := range size.subs {
@@ -103,7 +102,7 @@ func BenchmarkLargeTx(b *testing.B) {
 			for b.Loop() {
 				b.StopTimer()
 				bc := router.New(router.Defaults(), router.Deps{
-					Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(maxPayloadBytes),
+					Logger: zerolog.Nop(), Metrics: metrics.New(), Encode: encodeTx,
 				})
 				for i := range tc.subs {
 					grant, err := auth.ParseWhitelist(fmt.Appendf(nil, `{"user_id":"u","tables":{%q:["a"],"grant_%d":[]}}`, tc.table, i%tc.grants))

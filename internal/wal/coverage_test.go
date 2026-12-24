@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-func TestConfig_NewSlotName(t *testing.T) {
-	cfg := Defaults()
+func TestNewSlotName(t *testing.T) {
 	for _, tc := range []struct{ name, hostname, want string }{
 		{"sanitized", "Host-1.local", `^walera_host_1_local_[0-9a-f]{8}$`},
 		{"longest kept whole", strings.Repeat("a", 47), `^walera_a{47}_[0-9a-f]{8}$`},
@@ -16,18 +15,17 @@ func TestConfig_NewSlotName(t *testing.T) {
 		{"non-ASCII", "сервер", `^walera_{7}_[0-9a-f]{8}$`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := cfg.NewSlotName(tc.hostname)
+			got := newSlotName(tc.hostname)
 			if !regexp.MustCompile(tc.want).MatchString(got) {
-				t.Errorf("NewSlotName(%q) = %q; want %s", tc.hostname, got, tc.want)
+				t.Errorf("newSlotName(%q) = %q; want %s", tc.hostname, got, tc.want)
 			}
 		})
 	}
 }
 
 // Containers on the host network share a hostname, and each is PID 1.
-func TestConfig_NewSlotName_SameHostDiffers(t *testing.T) {
-	cfg := Defaults()
-	if a, b := cfg.NewSlotName("host"), cfg.NewSlotName("host"); a == b {
+func TestNewSlotName_SameHostDiffers(t *testing.T) {
+	if a, b := newSlotName("host"), newSlotName("host"); a == b {
 		t.Errorf("two slots on one host are both named %q", a)
 	}
 }

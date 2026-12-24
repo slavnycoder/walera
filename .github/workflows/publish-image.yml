@@ -1,39 +1,11 @@
-# =============================================================================
-# .github/workflows/publish-image.yml — multi-arch image publish to GHCR.
-#
-# Triggered by:
-#   - Tag push matching `v*` (e.g. `v1.2.3`)               → versioned + latest
-#   - Manual `workflow_dispatch` with a `version` input    → versioned only
-#
-# Builds linux/amd64 + linux/arm64 from the root Dockerfile, signs in to GHCR
-# with the workflow's GITHUB_TOKEN, and pushes the following tags
-# (driven by docker/metadata-action; the leading `v` is stripped):
-#
-#   ghcr.io/<owner>/walera:1.2.3
-#   ghcr.io/<owner>/walera:1.2
-#   ghcr.io/<owner>/walera:1
-#   ghcr.io/<owner>/walera:latest        (v* tag pushes without a `-`)
-#
-# A pre-release tag (e.g. `v1.2.3-rc.1`) gets only `:1.2.3-rc.1`; it moves
-# neither `latest` nor the major/minor tags.
-#
-# The `VERSION` build-arg is forwarded into the Dockerfile so the binary
-# carries the release tag in `main.version` (see `-X main.version=...`) and
-# logs it at startup.
-# =============================================================================
-
+# A tag `v1.2.3` pushes the image tags 1.2.3, 1.2, 1 and latest; a pre-release such as
+# `v1.2.3-rc.1` only its own.
 name: Publish Image
 
 on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version tag to build (e.g. v1.2.3). Required for manual runs."
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -52,12 +24,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Resolve version
-        id: version
-        env:
-          VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
-        run: echo "value=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -78,15 +44,14 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=semver,pattern={{version}},value=${{ steps.version.outputs.value }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.value }}
-            type=semver,pattern={{major}},value=${{ steps.version.outputs.value }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
           labels: |
             org.opencontainers.image.title=Walera
             org.opencontainers.image.description=PostgreSQL CDC over SSE
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.version.outputs.value }}
+            org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.licenses=MIT
 
       - name: Build and push
@@ -99,7 +64,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ steps.version.outputs.value }}
+            VERSION=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false

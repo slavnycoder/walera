@@ -11,15 +11,11 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
-type encoderIface interface {
-	Encode(tx wal.Tx) (frame []byte, tooLarge bool)
-}
-
 type Broadcaster struct {
 	cfg      Config
 	log      zerolog.Logger
 	metrics  *metrics.Registry
-	enc      encoderIface
+	encode   func(tx wal.Tx) (frame []byte, tooLarge bool)
 	exact    *index
 	wildcard *index
 	closed   atomic.Bool
@@ -30,25 +26,16 @@ type Deps struct {
 
 	Metrics *metrics.Registry
 
-	Encoder encoderIface
-}
-
-func validateDeps(d Deps) {
-	if d.Metrics == nil {
-		panic("router.New: Deps.Metrics is required")
-	}
-	if d.Encoder == nil {
-		panic("router.New: Deps.Encoder is required")
-	}
+	// Encode makes the frame of a filtered transaction.
+	Encode func(tx wal.Tx) (frame []byte, tooLarge bool)
 }
 
 func New(cfg Config, deps Deps) *Broadcaster {
-	validateDeps(deps)
 	return &Broadcaster{
 		cfg:      cfg,
 		log:      deps.Logger,
 		metrics:  deps.Metrics,
-		enc:      deps.Encoder,
+		encode:   deps.Encode,
 		exact:    newIndex(),
 		wildcard: newIndex(),
 	}
@@ -254,7 +241,7 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 	tx.Changes = changes
 
 	// Only for a frame that somebody receives.
-	encode := sync.OnceValues(func() (frame []byte, tooLarge bool) { return b.enc.Encode(tx) })
+	encode := sync.OnceValues(func() (frame []byte, tooLarge bool) { return b.encode(tx) })
 	due := visible[last]
 	for _, sub := range subs {
 		// It may have been dropped since accepts.

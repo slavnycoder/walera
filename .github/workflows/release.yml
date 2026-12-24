@@ -1,26 +1,4 @@
-# =============================================================================
-# .github/workflows/release.yml — GitHub release from CHANGELOG.md.
-#
-# Triggered by `v*` tag pushes. Extracts the matching `## [<version>]`
-# section from CHANGELOG.md and calls `gh release create` with the
-# extracted notes. Runs in parallel with `publish-image.yml`; the image
-# push and release publish share the same trigger but are independent
-# workflows.
-#
-# Why a separate workflow:
-#   - publish-image.yml is image-focused (Buildx, QEMU, GHCR login).
-#   - release.yml is text-extract focused (awk on CHANGELOG.md + gh).
-#   Keeping them apart keeps each workflow file's responsibility clear.
-#
-# The image tags come from publish-image.yml: `<major>.<minor>.<patch>`,
-# `<major>.<minor>`, `<major>`, plus `latest` for `v*` tags without a `-`
-# (pre-releases never move `latest`).
-#
-# Placeholder-date guard: the extract step rejects a CHANGELOG section
-# whose heading still says `YYYY-MM-DD`. Operators must update the date in
-# CHANGELOG.md (and push the commit) before pushing the v* tag.
-# =============================================================================
-
+# The GitHub release of a `v*` tag, with the notes of its section in CHANGELOG.md.
 name: Release
 
 on:

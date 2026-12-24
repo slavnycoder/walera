@@ -38,14 +38,6 @@ func newTestSession(t *testing.T, ttlSeconds int, log io.Writer, backend roundTr
 	})
 }
 
-func TestNewSession_PanicsOnNilDeps(t *testing.T) {
-	t.Parallel()
-	assertPanicsWithValue(t, "auth.NewSession: Deps.Sub is required",
-		func() { NewSession(SessionConfig{}, SessionDeps{Client: &Client{}}) })
-	assertPanicsWithValue(t, "auth.NewSession: Deps.Client is required",
-		func() { NewSession(SessionConfig{}, SessionDeps{Sub: &router.Subscriber{}}) })
-}
-
 func TestSession_Recheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

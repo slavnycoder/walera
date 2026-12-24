@@ -32,30 +32,17 @@ type Config struct {
 	Tables []string
 
 	Aliases Aliases
-
-	SlotNamePrefix string
-
-	SlotHeadroomMin int
 }
 
-// Defaults are Walera's WAL settings. Only PublicationName, Tables and Aliases
-// are configurable; the DSNs come from WALERA_DATABASE_URL.
-func Defaults() Config {
-	return Config{
-		PublicationName: "walera_pub",
-		SlotNamePrefix:  "walera",
-		SlotHeadroomMin: 2,
-	}
-}
-
-// NewSlotName differs on every call: instances may share a hostname, and after
+// newSlotName differs on every call: instances may share a hostname, and after
 // a lost connection PostgreSQL may keep the old slot for a while.
-func (w Config) NewSlotName(hostname string) string {
+func newSlotName(hostname string) string {
+	const prefix = "walera_"
 	host := notSlotNameRe.ReplaceAllString(strings.ToLower(hostname), "_")
 	suffix := fmt.Sprintf("_%08x", mathrand.Uint32()) //nolint:gosec // unique, not secret
 	// PostgreSQL cuts names at 63 bytes, which would lose the suffix.
-	room := 63 - len(w.SlotNamePrefix) - len("_") - len(suffix)
-	return w.SlotNamePrefix + "_" + host[max(0, len(host)-room):] + suffix
+	room := 63 - len(prefix) - len(suffix)
+	return prefix + host[max(0, len(host)-room):] + suffix
 }
 
 // DeriveDSNs splits WALERA_DATABASE_URL into the admin and replication DSNs.
@@ -130,13 +117,6 @@ func (c Config) Validate() error {
 		}
 	}
 	errs = append(errs, c.Aliases.validate()...)
-	if c.SlotNamePrefix == c.PublicationName {
-		errs = append(errs, config.FormatError(
-			"WALERA_PUBLICATION",
-			fmt.Sprintf("must differ from the replication slot prefix %q", c.SlotNamePrefix),
-			"choose another publication name",
-		))
-	}
 	if len(errs) > 0 {
 		return fmt.Errorf("validation failed: %w", errors.Join(errs...))
 	}

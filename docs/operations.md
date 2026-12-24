@@ -129,10 +129,9 @@ Keep in mind:
 
 | Endpoint | `200` | `503` |
 | --- | --- | --- |
-| `GET /healthz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
-| `GET /readyz` | `{"status":"ok"}` | `{"reason":"pg disconnected","checked_at":"…"}` |
+| `GET /healthz`, `GET /readyz` | Connected to PostgreSQL and has a replication slot. | Body `pg disconnected`. |
 
-Both answer from the same check on each request, and it covers PostgreSQL
+Both are the same check, made on each request, and it covers PostgreSQL
 only. Neither calls the auth backend, so an auth outage does not take Walera
 out of rotation — it refuses new streams with `503` instead.
 
@@ -286,7 +285,7 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 | `standby status update failed` | warn | Could not confirm the WAL position to PostgreSQL; repeated, PostgreSQL may drop the connection. |
 | `relation skipped: PK constraint not met` | warn | A published table has no usable primary key or not `REPLICA IDENTITY DEFAULT` (see [docs/postgres.md](postgres.md#tables)); its changes are skipped. If it is a partition whose rows still arrive under the parent's name, set it back to `DEFAULT`, or [its deletes get lost](postgres.md#partitioned-tables). |
 | `relation skipped: its name is the alias of another table` | error | While Walera ran, a table was added to the publication, or renamed, and its name is the [alias](../README.md#table-aliases) of another one. Its changes are skipped, and the next start will fail: give it an alias too or, if it is the aliased table itself, renamed to its own alias, remove that alias. Then restart. For a partition [it can be harmless](postgres.md#partitioned-tables). |
-| `HandleInsert error; change skipped` (also `HandleUpdate`, `HandleDelete`) | warn | A change could not be decoded, usually because of one of the two messages above. If only a value was unreadable, the streams that would have got the change are closed with `replication_gap`. |
+| `change skipped` | warn | A change could not be decoded, usually because of one of the two messages above. If only a value was unreadable, the streams that would have got the change are closed with `replication_gap`. |
 | `subscriber dropped: slow_consumer` | warn | A client's queue filled up. |
 | `subscriber dropped: tx_too_large` | warn | Too many changes in one transaction for this subscriber. |
 | `subscriber dropped: tx_too_large (payload cap)` | warn | Frame over 10 MiB. |

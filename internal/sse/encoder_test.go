@@ -24,7 +24,7 @@ func buildTx(commitLSN pglogrepl.LSN, txID uint32, changes []wal.Change) wal.Tx 
 
 // The whole frame, byte for byte: HTML in values is escaped, and a transaction
 // without changes still has the key.
-func TestEncoder_FrameBytes(t *testing.T) {
+func TestEncodeTx_FrameBytes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -44,25 +44,25 @@ func TestEncoder_FrameBytes(t *testing.T) {
 			t.Parallel()
 			want := "event: tx\nid: 4294967295\ndata: " +
 				`{"tx_id":4294967295,"commit_ts":"2026-05-15T12:30:45.123456789Z","changes":` + tc.want + "}\n\n"
-			got, tooLarge := NewEncoder(len(want)).Encode(buildTx(0x100, math.MaxUint32, tc.changes))
+			got, tooLarge := EncodeTx(buildTx(0x100, math.MaxUint32, tc.changes), len(want))
 			if string(got) != want || tooLarge {
-				t.Errorf("Encode = %q, %v\nwant     %q", got, tooLarge, want)
+				t.Errorf("EncodeTx = %q, %v\nwant     %q", got, tooLarge, want)
 			}
-			if got, tooLarge := NewEncoder(len(want) - 1).Encode(buildTx(0x100, math.MaxUint32, tc.changes)); got != nil || !tooLarge {
-				t.Errorf("one byte over the cap: Encode = %q, %v; want nil, true", got, tooLarge)
+			if got, tooLarge := EncodeTx(buildTx(0x100, math.MaxUint32, tc.changes), len(want)-1); got != nil || !tooLarge {
+				t.Errorf("one byte over the cap: EncodeTx = %q, %v; want nil, true", got, tooLarge)
 			}
 		})
 	}
 }
 
 // An empty tx frame would hide the transaction; reporting overflow ends the stream.
-func TestEncoder_UnencodableValueIsNotSent(t *testing.T) {
+func TestEncodeTx_UnencodableValueIsNotSent(t *testing.T) {
 	t.Parallel()
 	tx := buildTx(pglogrepl.LSN(0x100), 7, []wal.Change{
 		{Table: "users", Op: wal.OpInsert, PK: "1", Data: map[string]any{"score": math.NaN()}},
 	})
-	if out, overflow := NewEncoder(1 << 20).Encode(tx); out != nil || !overflow {
-		t.Errorf("Encode = %q, %v; want nil, true", out, overflow)
+	if out, overflow := EncodeTx(tx, 1<<20); out != nil || !overflow {
+		t.Errorf("EncodeTx = %q, %v; want nil, true", out, overflow)
 	}
 }
 

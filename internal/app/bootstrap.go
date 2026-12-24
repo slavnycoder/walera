@@ -90,7 +90,7 @@ func prepareDatabase(ctx context.Context, cfg wal.Config, logger zerolog.Logger,
 	if err := bootstrapPublication(ctx, conn, cfg, logger); err != nil {
 		return err
 	}
-	checkSlotHeadroom(ctx, conn, maxSlots, cfg.SlotHeadroomMin, logger)
+	checkSlotHeadroom(ctx, conn, maxSlots, logger)
 	return nil
 }
 
@@ -275,7 +275,7 @@ func publicationTables(ctx context.Context, conn bootstrapDB, publication string
 	return tables, nil
 }
 
-func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots, headroomMin int, logger zerolog.Logger) {
+func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots int, logger zerolog.Logger) {
 	var usedSlots int
 	if err := conn.QueryRow(ctx,
 		"SELECT count(*) FROM pg_replication_slots",
@@ -284,18 +284,16 @@ func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots, headroom
 		return
 	}
 	freeSlots := maxSlots - usedSlots
-	if freeSlots < headroomMin {
+	if freeSlots < 2 {
 		logger.Warn().
 			Int("max_replication_slots", maxSlots).
 			Int("used_slots", usedSlots).
 			Int("free_slots", freeSlots).
-			Int("slot_headroom_min", headroomMin).
 			Msg("WARNING: low replication slot headroom — risk of slot exhaustion")
 		return
 	}
 	logger.Info().
 		Int("free_slots", freeSlots).
-		Int("slot_headroom_min", headroomMin).
 		Msg("slot headroom check passed")
 }
 

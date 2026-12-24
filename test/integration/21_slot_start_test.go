@@ -70,9 +70,7 @@ func commitAtSlotStart(t *testing.T, pg *PG, base int) bool {
 	var start pglogrepl.LSN
 	var slotStart pglogrepl.LSN
 	last := make(chan pgx.Tx, 1)
-	cfg := wal.Defaults()
-	cfg.ReplicationDSN = pg.ReplicationDSN()
-	cfg.PublicationName = "cdc_sse_streamer"
+	cfg := wal.Config{ReplicationDSN: pg.ReplicationDSN(), PublicationName: "cdc_sse_streamer"}
 	var reader *wal.Reader
 	reader, txCh := wal.New(cfg, wal.Deps{
 		Logger: zerolog.Nop(),

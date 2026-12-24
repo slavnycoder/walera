@@ -70,8 +70,6 @@ func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 	cfg := &AppConfig{
 		File:     used,
 		LogLevel: zerolog.InfoLevel,
-		Addr:     ":8080",
-		WAL:      wal.Defaults(),
 		Router:   router.Defaults(),
 		Auth:     auth.Defaults(),
 		SSE:      sse.Defaults(),
@@ -83,10 +81,10 @@ func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 	errs = append(errs, err)
 	cfg.Auth.BackendURL = env["WALERA_AUTH_URL"] // auth.Validate reports it missing
 	cfg.Auth.Secret = env["WALERA_AUTH_SECRET"]  // auth.Validate checks it
-	cfg.Addr = cmp.Or(env["WALERA_ADDR"], cfg.Addr)
+	cfg.Addr = cmp.Or(env["WALERA_ADDR"], ":8080")
 	// Unquoted identifiers: PostgreSQL folds them to lower case, so fold here
 	// too or catalog lookups by the configured name miss what CREATE made.
-	cfg.WAL.PublicationName = strings.ToLower(cmp.Or(env["WALERA_PUBLICATION"], cfg.WAL.PublicationName))
+	cfg.WAL.PublicationName = strings.ToLower(cmp.Or(env["WALERA_PUBLICATION"], "walera_pub"))
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
 	cfg.WAL.Aliases = file.Aliases
 	cfg.SSE.Aliases = file.Aliases

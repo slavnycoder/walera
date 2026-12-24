@@ -29,7 +29,6 @@ const writeChunk = 256 << 10
 
 // serveStream runs one subscription end to end. The subscriber is registered
 // before the backend reads its snapshot, so no change can fall between the two.
-// sc.StartLSN is 0, never a valid position, when the client gave none.
 func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.SubscriberConfig, channel string) {
 	// A snapshot would look live, but no change could follow it, and the next
 	// slot closes the stream.
@@ -56,10 +55,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 
 	// Read after the wait: an older position lets in changes the snapshot will
 	// have, and one from before a failover could skip new ones.
-	defaultStart := sc.StartLSN == 0
-	if defaultStart {
-		sc.StartLSN = h.deps.WAL.CurrentLSN()
-	}
+	sc.StartLSN = h.deps.WAL.CurrentLSN()
 	queue, send := h.newQueue(sc.Kind)
 	sc.Send = send
 	sub := router.NewSubscriber(sc)
@@ -70,8 +66,8 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 	}()
 	// The slot may have gone during the wait. A position that moved back means a
 	// new slot after a failover, which may have dropped the old streams before
-	// this one was registered. A client's own position may be ahead of ours.
-	if !h.deps.WAL.Connected() || defaultStart && h.deps.WAL.CurrentLSN() < sc.StartLSN {
+	// this one was registered.
+	if !h.deps.WAL.Connected() || h.deps.WAL.CurrentLSN() < sc.StartLSN {
 		h.writeStatusOnlyError(w, r, http.StatusServiceUnavailable, 5)
 		return
 	}
