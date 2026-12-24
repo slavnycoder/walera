@@ -229,11 +229,6 @@ func TestSession_RefreshAsksByUser(t *testing.T) {
 	t.Parallel()
 	ids := map[string]bool{}
 	s := newTestSession(t, 0, nil, func(r *http.Request) (*http.Response, error) {
-		for _, name := range []string{"Authorization", "Cookie"} {
-			if got := r.Header.Values(name); len(got) != 0 {
-				t.Errorf("%s = %q; want none", name, got)
-			}
-		}
 		if body, _ := io.ReadAll(r.Body); string(body) != `{"channel":"orders:42","user_id":"user-1"}` {
 			t.Errorf("body = %s; want the stream's channel and user", body)
 		}

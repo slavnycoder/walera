@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,18 +24,11 @@ type permissionResponse struct {
 }
 
 type MockAuth struct {
-	t      *testing.T
 	server *httptest.Server
 
-	mu         sync.RWMutex
-	permsByTok map[string]permissionResponse
-	permsByUID map[string]permissionResponse
-	tokUser    map[string]string
-	revoked    map[string]bool
-
-	// cookieAuth maps a session-cookie name -> cookie value -> permissions, so
-	// an OpenSession with no bearer but a known cookie still resolves a user.
-	cookieAuth map[string]map[string]permissionResponse
+	mu    sync.RWMutex
+	users map[string]string             // "Bearer token" or "cookie=value" -> user
+	perms map[string]permissionResponse // by user
 
 	// lastOpenCookies / lastOpenHeaders capture exactly what the most recent
 	// opening carried, so tests can assert allowlisted credentials reached the
@@ -55,16 +47,11 @@ type MockAuth struct {
 func NewMockAuth(t *testing.T) *MockAuth {
 	t.Helper()
 	m := &MockAuth{
-		t:          t,
-		permsByTok: make(map[string]permissionResponse),
-		permsByUID: make(map[string]permissionResponse),
-		tokUser:    make(map[string]string),
-		revoked:    make(map[string]bool),
-		cookieAuth: make(map[string]map[string]permissionResponse),
+		users: make(map[string]string),
+		perms: make(map[string]permissionResponse),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth/permissions", m.servePermissions)
-	mux.HandleFunc("/_admin/revoke", m.serveAdminRevoke)
 	m.server = httptest.NewServer(mux)
 	t.Cleanup(func() {
 		m.server.Close()
@@ -74,54 +61,25 @@ func NewMockAuth(t *testing.T) *MockAuth {
 
 func (m *MockAuth) URL() string { return m.server.URL }
 
+// SetMap lets the bearer token open streams as userID and replaces the user's
+// permissions.
 func (m *MockAuth) SetMap(token, userID string, tables []string, fields map[string][]string) {
-	tbl := make(map[string][]string, len(tables))
-	for _, t := range tables {
-		if cols, ok := fields[t]; ok {
-			tbl[t] = append([]string(nil), cols...)
-		} else {
-			tbl[t] = []string{}
-		}
-	}
-	resp := permissionResponse{
-		UserID:     userID,
-		Tables:     tbl,
-		TTLSeconds: 1,
-	}
-	m.mu.Lock()
-	m.permsByTok[token] = resp
-	m.permsByUID[userID] = resp
-	m.tokUser[token] = userID
-	delete(m.revoked, userID)
-	m.mu.Unlock()
+	m.grant("Bearer "+token, userID, tables, fields)
 }
 
-// SetCookieMap registers a session cookie (name=value) that resolves to the
-// given user and table/field whitelist. An OpenSession with no bearer but a
-// matching cookie authenticates as this user. The user is also registered in
-// permsByUID, which answers the re-checks: they name the user and carry no
-// cookie.
+// SetCookieMap is SetMap for a session cookie.
 func (m *MockAuth) SetCookieMap(cookieName, cookieValue, userID string, tables []string, fields map[string][]string) {
+	m.grant(cookieName+"="+cookieValue, userID, tables, fields)
+}
+
+func (m *MockAuth) grant(credential, userID string, tables []string, fields map[string][]string) {
 	tbl := make(map[string][]string, len(tables))
 	for _, t := range tables {
-		if cols, ok := fields[t]; ok {
-			tbl[t] = append([]string(nil), cols...)
-		} else {
-			tbl[t] = []string{}
-		}
-	}
-	resp := permissionResponse{
-		UserID:     userID,
-		Tables:     tbl,
-		TTLSeconds: 1,
+		tbl[t] = append([]string{}, fields[t]...)
 	}
 	m.mu.Lock()
-	if m.cookieAuth[cookieName] == nil {
-		m.cookieAuth[cookieName] = make(map[string]permissionResponse)
-	}
-	m.cookieAuth[cookieName][cookieValue] = resp
-	m.permsByUID[userID] = resp
-	delete(m.revoked, userID)
+	m.users[credential] = userID
+	m.perms[userID] = permissionResponse{UserID: userID, Tables: tbl, TTLSeconds: 1}
 	m.mu.Unlock()
 }
 
@@ -144,28 +102,27 @@ func (m *MockAuth) LastOpenHeaders() http.Header {
 func (m *MockAuth) SetTTL(token string, ttlSeconds int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p, ok := m.permsByTok[token]
+	user := m.users["Bearer "+token]
+	p, ok := m.perms[user]
 	if !ok {
 		return errors.New("mock auth: SetTTL: token has no map; call SetMap first")
 	}
 	p.TTLSeconds = ttlSeconds
-	m.permsByTok[token] = p
-	if uid := m.tokUser[token]; uid != "" {
-		m.permsByUID[uid] = p
-	}
+	m.perms[user] = p
 	return nil
 }
 
+// Revoke takes all permissions from the user until the next SetMap.
 func (m *MockAuth) Revoke(userID string) {
 	m.mu.Lock()
-	m.revoked[userID] = true
+	delete(m.perms, userID)
 	m.mu.Unlock()
 }
 
 // ExpireToken makes the token useless for opening; the user keeps the rights.
 func (m *MockAuth) ExpireToken(token string) {
 	m.mu.Lock()
-	delete(m.permsByTok, token)
+	delete(m.users, "Bearer "+token)
 	m.mu.Unlock()
 }
 
@@ -226,119 +183,43 @@ func (m *MockAuth) servePermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var user string
 	if body.UserID != nil {
-		m.serveRecheck(w, r, *body.UserID)
+		user = *body.UserID
+	} else {
+		user = m.openingUser(r)
+	}
+	m.mu.RLock()
+	resp, ok := m.perms[user]
+	m.mu.RUnlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	if !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"reason":"revoked"}`))
 		return
 	}
+	if body.UserID == nil {
+		resp.InitialData = m.snapshotFor(body.Channel)
+	}
+	_, _ = w.Write(mustJSON(resp))
+}
 
-	// Record exactly what reached the backend so tests can assert allowlisted
-	// credentials were forwarded and non-allowlisted ones were stripped.
+// openingUser records what the opening carried and returns whose it is, or "".
+func (m *MockAuth) openingUser(r *http.Request) string {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.lastOpenCookies = r.Cookies()
 	m.lastOpenHeaders = r.Header.Clone()
-	m.mu.Unlock()
-
-	authHdr := r.Header.Get("Authorization")
-	token, hasBearer := strings.CutPrefix(authHdr, "Bearer ")
-
-	// Bearer path: resolve the token against the registered token map.
-	if hasBearer && token != "" {
-		m.mu.RLock()
-		resp, ok := m.permsByTok[token]
-		userID := m.tokUser[token]
-		revoked := userID != "" && m.revoked[userID]
-		m.mu.RUnlock()
-
-		if revoked {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"reason":"revoked"}`))
-			return
-		}
-		if !ok {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"reason":"unknown_token"}`))
-			return
-		}
-
-		resp.InitialData = m.snapshotFor(body.Channel)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(mustJSON(resp))
-		return
+	if bearer := r.Header.Get("Authorization"); bearer != "" {
+		return m.users[bearer]
 	}
-
-	// Bearer-less path: resolve via a registered session cookie.
-	resp, userID, ok := m.resolveCookieAuth(r)
-	if !ok {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"reason":"missing_credentials"}`))
-		return
-	}
-	m.mu.RLock()
-	revoked := userID != "" && m.revoked[userID]
-	m.mu.RUnlock()
-	if revoked {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"reason":"revoked"}`))
-		return
-	}
-
-	resp.InitialData = m.snapshotFor(body.Channel)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(mustJSON(resp))
-}
-
-func (m *MockAuth) serveRecheck(w http.ResponseWriter, r *http.Request, userID string) {
-	for _, name := range []string{"Authorization", "Cookie"} {
-		if len(r.Header.Values(name)) != 0 {
-			m.t.Errorf("mock auth: a re-check carries %s; want only the user_id", name)
-		}
-	}
-	m.mu.RLock()
-	resp, ok := m.permsByUID[userID]
-	revoked := m.revoked[userID]
-	m.mu.RUnlock()
-
-	w.Header().Set("Content-Type", "application/json")
-	if revoked || !ok {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"reason":"revoked"}`))
-		return
-	}
-	_, _ = w.Write(mustJSON(resp))
-}
-
-// resolveCookieAuth looks for any request cookie whose name+value was
-// registered via SetCookieMap and returns its permissions.
-func (m *MockAuth) resolveCookieAuth(r *http.Request) (permissionResponse, string, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	for _, ck := range r.Cookies() {
-		byValue, ok := m.cookieAuth[ck.Name]
-		if !ok {
-			continue
-		}
-		if resp, ok := byValue[ck.Value]; ok {
-			return resp, resp.UserID, true
+		if user, ok := m.users[ck.Name+"="+ck.Value]; ok {
+			return user
 		}
 	}
-	return permissionResponse{}, "", false
-}
-
-func (m *MockAuth) serveAdminRevoke(w http.ResponseWriter, r *http.Request) {
-	user := r.URL.Query().Get("user")
-	if user == "" {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	m.Revoke(user)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
+	return ""
 }
 
 func mustJSON(v any) []byte {

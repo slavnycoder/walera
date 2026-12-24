@@ -18,13 +18,14 @@ func Test30TokenExpiry(t *testing.T) {
 	defer cancel()
 	events, errCh, closeFn := h.Client.Connect(ctx, "users/42", "test-token")
 	defer closeFn()
-	for h.Auth.RequestCount() < 1 && ctx.Err() == nil {
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitForOpens(t, h, 1)
 
 	h.Auth.ExpireToken("test-token")
-	for base := h.Auth.RequestCount(); h.Auth.RequestCount() < base+2 && ctx.Err() == nil; {
-		time.Sleep(50 * time.Millisecond) // two re-checks, TTL 1 s
+	// Two re-checks, TTL 1 s.
+	for base := h.Auth.RequestCount(); h.Auth.RequestCount() < base+2; time.Sleep(50 * time.Millisecond) {
+		if ctx.Err() != nil {
+			t.Fatal("no permission re-check")
+		}
 	}
 	if err := h.PG.Exec(ctx, "INSERT INTO users (id, email, name) VALUES (42, 'a@b.c', 'Alice')"); err != nil {
 		t.Fatal(err)
