@@ -45,7 +45,7 @@ func TestHTTPServer_StalledClientHoldsLittleMemory(t *testing.T) {
 	if _, err := io.CopyN(io.Discard, conn, read); err != nil {
 		t.Fatal(err)
 	}
-	if held := <-wrote - read; held > 1<<20 {
-		t.Errorf("%d KB were written for a client that does not read, want under 1024", held>>10)
+	if held := <-wrote - read; held > 512<<10 {
+		t.Errorf("%d KB were written for a client that does not read, want under 512", held>>10)
 	}
 }
