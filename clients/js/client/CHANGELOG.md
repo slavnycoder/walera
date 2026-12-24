@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- No changes: released together with Walera 0.3.0. Upgrading from 0.2.x needs nothing.
+
 ## 0.2.1
 
 - The README no longer names server versions that do not exist.

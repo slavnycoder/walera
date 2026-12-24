@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Needs `@walera/client` 0.3.0. No other changes: released together with Walera 0.3.0.
+
 ## 0.2.1
 
 - Fixed: a saved row was gone from the screen while another write to the same
