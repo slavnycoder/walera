@@ -33,7 +33,7 @@ test-all: test test-integration
 bench:
 	go test -run '^$$' -bench . -benchtime 50ms -count 6 ./internal/...
 
-# The load stand (test/bench) needs Docker, 8 cores and an otherwise idle machine. It
+# The load stand (test/bench) needs Linux, Docker, 8 cores and an otherwise idle machine. It
 # takes CPUs 2-5 for Walera, 0-1 for PostgreSQL and 6-7 for itself, the last two with
 # their second threads, and writes to testbin/bench. More flags: BENCH_FLAGS="-cpus 2-3 -runs 1".
 BENCH_RUN = taskset -c 6,7,14,15 testbin/bench-stand

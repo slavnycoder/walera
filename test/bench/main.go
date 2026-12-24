@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command bench loads Walera until it fails and records what it ran into.
 // See docs in the Makefile targets bench-load and bench-capacity.
 package main

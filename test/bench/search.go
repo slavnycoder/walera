@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 // outcome is what one step says about the load it ran at.
