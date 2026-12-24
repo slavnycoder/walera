@@ -126,6 +126,9 @@ func fakePostgres(t *testing.T, answers int) string {
 				return
 			}
 			q, ok := msg.(*pgproto3.Query)
+			if ok && strings.HasPrefix(q.String, "SET ") && !strings.Contains(q.String, "SET wal_sender_timeout = '60s'") {
+				t.Errorf("session settings without wal_sender_timeout: %s", q.String)
+			}
 			if !ok || left <= 0 {
 				continue
 			}

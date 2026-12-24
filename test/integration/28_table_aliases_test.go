@@ -32,6 +32,7 @@ func openRaw(ctx context.Context, t *testing.T, url string) (*http.Response, *sy
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Origin", "https://app.example")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -66,11 +67,15 @@ func Test28TableAliases(t *testing.T) {
 	defer backend.Close()
 
 	bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), backend.URL, WithConfigFile(writeTOML(t, `
+cors_origins = ["https://app.example"]
 [aliases]
 "public.shop_order" = "purchases"
 "public.shop_orderitem" = "items"
 `)))
 	bin.WaitForReplication(t, 15*time.Second)
+	if ready, _ := openRaw(ctx, t, bin.BaseURL()+"/readyz"); ready.Header.Get("Access-Control-Allow-Origin") == "" {
+		t.Error("/readyz does not allow an origin of cors_origins")
+	}
 
 	row, rowGot := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/purchases/42")
 	all, allGot := openRaw(ctx, t, bin.BaseURL()+"/sse/v1/purchases/all")

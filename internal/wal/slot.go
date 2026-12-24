@@ -53,6 +53,6 @@ func (r *Reader) startSlot(ctx context.Context, conn *pgconn.PgConn) error {
 	if err != nil {
 		return fmt.Errorf("wal: StartReplication %q: %w", name, err)
 	}
-	r.log.Info().Str("publication", string(r.cfg.PublicationName)).Msg("replication started")
+	r.log.Info().Str("publication", r.cfg.PublicationName).Msg("replication started")
 	return nil
 }
