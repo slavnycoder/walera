@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Before 1.0.0 a minor version may break compatibility.
 
 Walera and its JavaScript packages, `@walera/client` and `@walera/tanstack-db`, share the
-minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
+minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-24
 
 ### Changed
 
