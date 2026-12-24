@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
-	"os"
 	"sync/atomic"
 	"time"
 
@@ -49,8 +48,6 @@ type Reader struct {
 
 	replConn replConn
 
-	standbyInterval time.Duration
-
 	connected atomic.Bool
 
 	// lsn is the last commit handed to the router, or where the slot starts.
@@ -61,11 +58,7 @@ type Reader struct {
 	// Owned by the runLoop goroutine.
 	ackLSN pglogrepl.LSN
 
-	rng *mathrand.Rand
-
-	runOnceFn func(context.Context) error
-
-	computeBackoffFn func(attempt int) time.Duration
+	runOnceFn func(context.Context) error // replaced in tests
 
 	onSlotCreated func()
 }
@@ -86,12 +79,9 @@ func New(cfg Config, deps Deps) (*Reader, <-chan Tx) {
 		log:  deps.Logger,
 		txCh: txCh,
 
-		rng: mathrand.New(mathrand.NewPCG(uint64(time.Now().UnixNano()), uint64(os.Getpid()))), //nolint:gosec // G404: reconnect backoff jitter, not security-sensitive
-
 		onSlotCreated: deps.OnSlotCreated,
 	}
 	r.runOnceFn = r.runOnce
-	r.computeBackoffFn = r.computeBackoff
 	return r, txCh
 }
 
@@ -103,16 +93,8 @@ func (r *Reader) Connected() bool {
 // CurrentLSN is where a new stream starts: later commits are still to come.
 func (r *Reader) CurrentLSN() pglogrepl.LSN { return pglogrepl.LSN(r.lsn.Load()) }
 
-func newReaderForTest(conn replConn, log zerolog.Logger) *Reader {
-	txCh := make(chan Tx, 8)
-	return &Reader{
-		cfg:      Config{},
-		log:      log,
-		txCh:     txCh,
-		replConn: conn,
-		rng:      mathrand.New(mathrand.NewPCG(1, 2)), //nolint:gosec // G404: deterministic seed for test reproducibility, not security-sensitive
-	}
-}
+// An attempt that lasted this long worked, so the next failure starts the backoff anew.
+const backoffResetAfter = 60 * time.Second
 
 func (r *Reader) Run(ctx context.Context) error {
 	defer close(r.txCh)
@@ -127,32 +109,27 @@ func (r *Reader) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 
-		if r.cfg.Reconnect.ResetAfterSuccessDuration > 0 &&
-			time.Since(attemptStartedAt) >= r.cfg.Reconnect.ResetAfterSuccessDuration {
+		if time.Since(attemptStartedAt) >= backoffResetAfter {
 			attempt = 0
 		}
 
-		backoff := r.computeBackoffFn(attempt)
+		backoff := computeBackoff(attempt)
 
 		r.log.Warn().Err(err).
 			Int("attempt", attempt).
 			Dur("backoff", backoff).
 			Msg("WAL reader: transient error; reconnecting")
 
-		timer := time.NewTimer(backoff)
 		select {
-		case <-timer.C:
+		case <-time.After(backoff):
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
 			return ctx.Err()
 		}
 		attempt++
 	}
 }
 
-func (r *Reader) computeBackoff(attempt int) time.Duration {
+func computeBackoff(attempt int) time.Duration {
 	curve := []time.Duration{
 		1 * time.Second,
 		2 * time.Second,
@@ -161,16 +138,9 @@ func (r *Reader) computeBackoff(attempt int) time.Duration {
 		16 * time.Second,
 		30 * time.Second,
 	}
-	idx := attempt
-	if idx < 0 {
-		idx = 0
-	}
-	if idx >= len(curve) {
-		idx = len(curve) - 1
-	}
-	base := curve[idx]
+	base := curve[min(attempt, len(curve)-1)]
 
-	factor := 0.75 + r.rng.Float64()*0.5
+	factor := 0.75 + mathrand.Float64()*0.5 //nolint:gosec // jitter, not secret
 	return time.Duration(float64(base) * factor)
 }
 
@@ -216,7 +186,7 @@ func (r *Reader) runOnce(ctx context.Context) error {
 	return r.runLoop(ctx)
 }
 
-const defaultStandbyInterval = 5 * time.Second
+const standbyInterval = 5 * time.Second
 
 // maxSilentIntervals standby intervals without one message mean that the
 // connection is lost (60 s, as PostgreSQL's own wal_receiver_timeout). Every
@@ -225,13 +195,6 @@ const defaultStandbyInterval = 5 * time.Second
 // transaction with 4000 CREATE TABLE and the wal_sender_timeout of sessionSettings.
 const maxSilentIntervals = 12
 
-func (r *Reader) standbyEvery() time.Duration {
-	if r.standbyInterval > 0 {
-		return r.standbyInterval
-	}
-	return defaultStandbyInterval
-}
-
 // runLoop is the only goroutine that touches replConn: PgConn is not safe for
 // concurrent use, and a receive deadline firing breaks any in-flight write.
 func (r *Reader) runLoop(ctx context.Context) error {
@@ -239,13 +202,13 @@ func (r *Reader) runLoop(ctx context.Context) error {
 	txBld := newTxBuilder()
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
 	relCache := newRelationCache(r.cfg.Aliases)
-	nextStandby := time.Now().Add(r.standbyEvery())
+	nextStandby := time.Now().Add(standbyInterval)
 	silent := 0 // counts timeouts, not time: a long wait in deliver is not PostgreSQL's silence
 
 	for {
 		if !time.Now().Before(nextStandby) {
 			r.sendStandby(ctx)
-			nextStandby = time.Now().Add(r.standbyEvery())
+			nextStandby = time.Now().Add(standbyInterval)
 		}
 
 		receiveCtx, cancel := context.WithDeadline(ctx, nextStandby)
@@ -298,7 +261,7 @@ func (r *Reader) runLoop(ctx context.Context) error {
 				r.advanceAck(pkm.ServerWALEnd)
 			}
 			if handleKeepaliveMsg(pkm, r.sendStandby) {
-				nextStandby = time.Now().Add(r.standbyEvery())
+				nextStandby = time.Now().Add(standbyInterval)
 			}
 
 		case pglogrepl.XLogDataByteID:
@@ -349,7 +312,7 @@ func (r *Reader) sendStandby(ctx context.Context) {
 // reader still owes Postgres standby updates, so they go out from here (same
 // goroutine; the connection keeps a single owner).
 func (r *Reader) deliver(ctx context.Context, tx Tx) error {
-	t := time.NewTicker(r.standbyEvery())
+	t := time.NewTicker(standbyInterval)
 	defer t.Stop()
 	for {
 		select {

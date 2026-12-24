@@ -3,206 +3,80 @@ package wal
 import (
 	"context"
 	"errors"
-	"math/rand/v2"
 	"net"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/rs/zerolog"
 )
 
-func TestReader_Run_BackoffAndReconnects(t *testing.T) {
-	t.Parallel()
-
-	transient := errors.New("simulated transient PG error")
-
-	r, _ := New(Config{
-		PostgresDSN:     "irrelevant",
-		ReplicationDSN:  "irrelevant",
-		PublicationName: "irrelevant",
-		SlotNamePrefix:  "walera",
-		Reconnect: ReconnectConfig{
-			ResetAfterSuccessDuration: time.Hour,
-		},
-	}, Deps{Logger: zerolog.Nop()})
-
-	r.rng = rand.New(rand.NewPCG(42, 42))
-
-	r.computeBackoffFn = func(attempt int) time.Duration {
-		return 5 * time.Millisecond
-	}
-
-	var calls atomic.Int32
-	var lastObservedConnected atomic.Bool
-	successCh := make(chan struct{}, 1)
-
-	r.runOnceFn = func(ctx context.Context) error {
-		n := calls.Add(1)
-
-		r.connected.Store(true)
-		defer r.connected.Store(false)
-		lastObservedConnected.Store(true)
-
-		if n <= 3 {
-
-			return transient
+func TestReader_Run_Backoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := New(Config{}, Deps{Logger: zerolog.Nop()})
+		ctx, cancel := context.WithCancel(t.Context())
+		attempts := []struct{ lasts, backoff time.Duration }{
+			{0, 1 * time.Second},
+			{0, 2 * time.Second},
+			{59 * time.Second, 4 * time.Second},
+			{60 * time.Second, 1 * time.Second},
+			{0, 2 * time.Second},
 		}
-
-		successCh <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-
-	runDone := make(chan error, 1)
-	go func() {
-		runDone <- r.Run(ctx)
-	}()
-
-	select {
-	case <-successCh:
-	case <-time.After(6 * time.Second):
-		t.Fatalf("did not reach successful runOnce within 6s; calls=%d", calls.Load())
-	}
-
-	if !r.Connected() {
-		t.Errorf("Connected() during successful attempt: false; want true")
-	}
-
-	cancel()
-	select {
-	case err := <-runDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run returned %v; want context.Canceled", err)
+		n := 0
+		var failedAt time.Time
+		r.runOnceFn = func(ctx context.Context) error {
+			if n > 0 {
+				assertBackoff(t, n-1, time.Since(failedAt), attempts[n-1].backoff)
+			}
+			if n == len(attempts) {
+				cancel()
+				return ctx.Err()
+			}
+			time.Sleep(attempts[n].lasts)
+			n++
+			failedAt = time.Now()
+			return errors.New("transient")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return within 2s of ctx cancellation")
-	}
-
-	if got := calls.Load(); got < 4 {
-		t.Errorf("runOnceFn calls: %d; want >= 4", got)
-	}
-
-	if r.Connected() {
-		t.Errorf("Connected() after Run exit: true; want false (deferred Store(false) in runOnce)")
-	}
+		if err := r.Run(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("Run = %v; want context.Canceled", err)
+		}
+		if n != len(attempts) {
+			t.Errorf("%d attempts; want %d", n, len(attempts))
+		}
+	})
 }
 
 func TestReader_Run_CtxCancelDuringBackoff(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := New(Config{}, Deps{Logger: zerolog.Nop()})
+		r.runOnceFn = func(context.Context) error { return errors.New("transient") }
+		const lifetime = 100 * time.Millisecond // the first backoff is longer
+		ctx, cancel := context.WithTimeout(t.Context(), lifetime)
+		defer cancel()
 
-	r, _ := New(Config{
-		SlotNamePrefix: "walera",
-		Reconnect: ReconnectConfig{
-			ResetAfterSuccessDuration: time.Hour,
-		},
-	}, Deps{Logger: zerolog.Nop()})
-
-	r.runOnceFn = func(ctx context.Context) error {
-		return errors.New("force transient")
-	}
-
-	r.computeBackoffFn = func(attempt int) time.Duration { return 30 * time.Second }
-
-	ctx, cancel := context.WithCancel(context.Background())
-	runDone := make(chan error, 1)
-	go func() {
-		runDone <- r.Run(ctx)
-	}()
-
-	time.Sleep(100 * time.Millisecond)
-	cancel()
-
-	select {
-	case err := <-runDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run: %v; want context.Canceled", err)
+		start := time.Now()
+		if err := r.Run(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != lifetime {
+			t.Errorf("Run = %v after %v; want the end of the context after %v", err, time.Since(start), lifetime)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return within 2s of cancel during backoff")
+	})
+}
+
+func TestComputeBackoff(t *testing.T) {
+	t.Parallel()
+	curve := []time.Duration{1, 2, 4, 8, 16, 30, 30, 30}
+	for attempt, base := range curve {
+		assertBackoff(t, attempt, computeBackoff(attempt), base*time.Second)
 	}
 }
 
-func TestReader_ComputeBackoff_CurveAndJitterEnvelope(t *testing.T) {
-	t.Parallel()
-
-	r, _ := New(Config{SlotNamePrefix: "walera"}, Deps{Logger: zerolog.Nop()})
-
-	r.rng = rand.New(rand.NewPCG(7, 11))
-
-	curveBases := []time.Duration{
-		1 * time.Second,
-		2 * time.Second,
-		4 * time.Second,
-		8 * time.Second,
-		16 * time.Second,
-		30 * time.Second,
+func assertBackoff(t *testing.T, attempt int, got, base time.Duration) {
+	t.Helper()
+	if got < base*3/4 || got > base*5/4 {
+		t.Errorf("backoff after attempt %d = %v; want %v with 25%% of jitter", attempt, got, base)
 	}
-
-	for attempt := 0; attempt < 10; attempt++ {
-		got := r.computeBackoff(attempt)
-		idx := attempt
-		if idx >= len(curveBases) {
-			idx = len(curveBases) - 1
-		}
-		base := curveBases[idx]
-		lower := time.Duration(float64(base) * 0.75)
-		upper := time.Duration(float64(base) * 1.25)
-		if got < lower || got > upper {
-			t.Errorf("computeBackoff(%d) = %v; want in [%v, %v] (base=%v)", attempt, got, lower, upper, base)
-		}
-	}
-}
-
-func TestReader_Run_ResetAfterSuccess(t *testing.T) {
-	t.Parallel()
-
-	r, _ := New(Config{
-		SlotNamePrefix: "walera",
-		Reconnect: ReconnectConfig{
-			ResetAfterSuccessDuration: 50 * time.Millisecond,
-		},
-	}, Deps{Logger: zerolog.Nop()})
-
-	var calls atomic.Int32
-	r.computeBackoffFn = func(attempt int) time.Duration { return time.Millisecond }
-	r.runOnceFn = func(ctx context.Context) error {
-		n := calls.Add(1)
-
-		switch n {
-		case 1:
-			time.Sleep(100 * time.Millisecond)
-			return errors.New("transient after long success")
-		case 2:
-			return errors.New("immediate transient")
-		default:
-			<-ctx.Done()
-			return ctx.Err()
-		}
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	runDone := make(chan error, 1)
-	go func() {
-		runDone <- r.Run(ctx)
-	}()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for calls.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if calls.Load() < 3 {
-		t.Fatalf("only %d calls within 5s; want >= 3", calls.Load())
-	}
-
-	cancel()
-	<-runDone
 }
 
 // Connecting reads the certificate files again, so it can fail to parse a URL

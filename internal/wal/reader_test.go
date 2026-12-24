@@ -54,6 +54,10 @@ func newFakeConnWithError(msgs []pgproto3.BackendMessage, afterIdx int, err erro
 	return fc
 }
 
+func newReaderForTest(conn replConn, log zerolog.Logger) *Reader {
+	return &Reader{log: log, txCh: make(chan Tx, 8), replConn: conn}
+}
+
 func (f *fakeReplConn) ReceiveMessage(ctx context.Context) (pgproto3.BackendMessage, error) {
 	f.recvInFlight.Add(1)
 	defer f.recvInFlight.Add(-1)
@@ -65,7 +69,7 @@ func (f *fakeReplConn) ReceiveMessage(ctx context.Context) (pgproto3.BackendMess
 	defer f.mu.Unlock()
 
 	if f.repeat != nil {
-		time.Sleep(100 * time.Microsecond)
+		time.Sleep(100 * time.Millisecond)
 		return f.repeat, ctx.Err()
 	}
 
@@ -819,56 +823,27 @@ func TestRunLoopContextCancelledOnReceive(t *testing.T) {
 	}
 }
 
-type standbyRun struct {
-	r    *Reader
-	fc   *fakeReplConn
-	stop func()
-}
-
-func startStandbyLoop(t *testing.T, fc *fakeReplConn, interval time.Duration) standbyRun {
-	t.Helper()
-	return startStandbyLoopLog(t, fc, interval, zerolog.Nop())
-}
-
-func startStandbyLoopLog(t *testing.T, fc *fakeReplConn, interval time.Duration, log zerolog.Logger) standbyRun {
+// runStandby runs the loop for some fake time. The reader is made outside the
+// bubble, so that the test can use it afterwards.
+func runStandby(t *testing.T, fc *fakeReplConn, log zerolog.Logger, lifetime time.Duration) *Reader {
 	t.Helper()
 	r := newReaderForTest(fc, log)
-	r.standbyInterval = interval
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), lifetime)
+		defer cancel()
 		r.runLoop(ctx) //nolint:errcheck
-	}()
-	stop := func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("runLoop did not return after cancel")
-		}
-	}
-	t.Cleanup(cancel)
-	return standbyRun{r: r, fc: fc, stop: stop}
-}
-
-func (s standbyRun) waitACKs(t *testing.T, n int) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for len(s.fc.AckCalls()) < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("saw %d standby ACKs within 2s; want >= %d", len(s.fc.AckCalls()), n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	})
+	return r
 }
 
 func TestStandby_IdleLoopNeverOverlapsReceiveAndSend(t *testing.T) {
-	run := startStandbyLoop(t, newFakeConn(nil), 20*time.Millisecond)
-	run.waitACKs(t, 3)
-	run.stop()
+	fc := newFakeConn(nil)
+	runStandby(t, fc, zerolog.Nop(), 3*standbyInterval+time.Second)
 
-	if v := run.fc.violations.Load(); v != 0 {
+	if got := len(fc.AckCalls()); got != 3 {
+		t.Errorf("sent %d standby ACKs in 3 intervals; want 3", got)
+	}
+	if v := fc.violations.Load(); v != 0 {
 		t.Errorf("SendACK overlapped ReceiveMessage %d times; PgConn must have one owner", v)
 	}
 }
@@ -876,25 +851,30 @@ func TestStandby_IdleLoopNeverOverlapsReceiveAndSend(t *testing.T) {
 func TestStandby_BusyStreamStillACKsEveryInterval(t *testing.T) {
 	fc := newFakeConn(nil)
 	fc.repeat = buildKeepaliveMsg(false)
-	run := startStandbyLoop(t, fc, 20*time.Millisecond)
+	runStandby(t, fc, zerolog.Nop(), 10*standbyInterval+time.Second)
 
-	time.Sleep(200 * time.Millisecond)
-	run.stop()
-
-	if got := len(fc.AckCalls()); got < 4 || got > 12 {
-		t.Errorf("busy stream sent %d standby ACKs in 200ms at 20ms interval; want 4..12", got)
+	if got := len(fc.AckCalls()); got != 10 {
+		t.Errorf("busy stream sent %d standby ACKs in 10 intervals; want 10", got)
 	}
 	if v := fc.violations.Load(); v != 0 {
 		t.Errorf("SendACK overlapped ReceiveMessage %d times", v)
 	}
 }
 
-func TestStandby_StatusCarriesAckLSN(t *testing.T) {
-	run := startStandbyLoop(t, newFakeConn([]pgproto3.BackendMessage{buildKeepaliveAt(0xABCD, true)}), time.Hour)
-	run.waitACKs(t, 1)
-	run.stop()
+func onlyACK(t *testing.T, fc *fakeReplConn) pglogrepl.StandbyStatusUpdate {
+	t.Helper()
+	acks := fc.AckCalls()
+	if len(acks) != 1 {
+		t.Fatalf("%d standby ACKs; want 1", len(acks))
+	}
+	return acks[0]
+}
 
-	ssu := run.fc.AckCalls()[0]
+func TestStandby_StatusCarriesAckLSN(t *testing.T) {
+	fc := newFakeConn([]pgproto3.BackendMessage{buildKeepaliveAt(0xABCD, true)})
+	runStandby(t, fc, zerolog.Nop(), time.Second)
+
+	ssu := onlyACK(t, fc)
 	if ssu.WALWritePosition != 0xABCD || ssu.WALFlushPosition != 0xABCD || ssu.WALApplyPosition != 0xABCD {
 		t.Errorf("standby positions = %v/%v/%v; want 0xABCD", ssu.WALWritePosition, ssu.WALFlushPosition, ssu.WALApplyPosition)
 	}
@@ -914,11 +894,9 @@ func TestStandby_KeepaliveAdvancesAckWhenIdle(t *testing.T) {
 		buildKeepaliveAt(0x200, false),
 		buildKeepaliveAt(0x300, true),
 	})
-	run := startStandbyLoop(t, fc, time.Hour)
-	run.waitACKs(t, 1)
-	run.stop()
+	runStandby(t, fc, zerolog.Nop(), time.Second)
 
-	if got := fc.AckCalls()[0].WALFlushPosition; got != 0x300 {
+	if got := onlyACK(t, fc).WALFlushPosition; got != 0x300 {
 		t.Errorf("ACK flush = %v; want latest ServerWALEnd 0/300", got)
 	}
 }
@@ -929,11 +907,9 @@ func TestStandby_KeepaliveDoesNotAdvancePastOpenTx(t *testing.T) {
 		buildXLogData(encodeBeginMsg(7, 0x500)),
 		buildKeepaliveAt(0x900, true),
 	})
-	run := startStandbyLoop(t, fc, time.Hour)
-	run.waitACKs(t, 1)
-	run.stop()
+	runStandby(t, fc, zerolog.Nop(), time.Second)
 
-	if got := fc.AckCalls()[0].WALFlushPosition; got != 0x100 {
+	if got := onlyACK(t, fc).WALFlushPosition; got != 0x100 {
 		t.Errorf("ACK flush with open tx = %v; want 0/100 (not past the tx)", got)
 	}
 }
@@ -946,14 +922,12 @@ func TestStandby_CommitAdvancesAck(t *testing.T) {
 		buildXLogData(encodeCommitMsg(0x500)),
 		buildKeepaliveAt(0x400, true), // stale keepalive never moves ack back
 	})
-	run := startStandbyLoop(t, fc, time.Hour)
-	run.waitACKs(t, 1)
-	run.stop()
+	r := runStandby(t, fc, zerolog.Nop(), time.Second)
 
-	if got := fc.AckCalls()[0].WALFlushPosition; got != 0x500 {
+	if got := onlyACK(t, fc).WALFlushPosition; got != 0x500 {
 		t.Errorf("ACK flush after commit = %v; want 0/500", got)
 	}
-	if got := run.r.CurrentLSN(); got != 0x500 {
+	if got := r.CurrentLSN(); got != 0x500 {
 		t.Errorf("CurrentLSN = %v; want 0/500", got)
 	}
 }
@@ -975,13 +949,14 @@ func TestStandby_SendErrorLogging(t *testing.T) {
 			fc := newFakeConn(nil)
 			fc.sendACKErr = tc.err
 			var buf bytes.Buffer
-			run := startStandbyLoopLog(t, fc, 10*time.Millisecond, zerolog.New(&buf))
-			run.waitACKs(t, 2)
-			run.stop()
+			runStandby(t, fc, zerolog.New(&buf), 2*standbyInterval+time.Second)
 
 			want := 0
 			if tc.logged {
-				want = len(fc.AckCalls())
+				want = 2
+			}
+			if got := len(fc.AckCalls()); got != 2 {
+				t.Errorf("sent %d standby ACKs in 2 intervals; want 2", got)
 			}
 			if got := strings.Count(buf.String(), "standby status update failed"); got != want {
 				t.Errorf("standby failure warnings = %d; want %d", got, want)
@@ -1040,7 +1015,7 @@ func TestReader_SilenceLimit(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			conn := &silentConn{msgs: map[int][]pgproto3.BackendMessage{11: {buildKeepaliveMsg(false)}}}
 			// Ends in the middle of the 12th interval after the message.
-			_, done := run(t, conn, 22*defaultStandbyInterval+defaultStandbyInterval/2)
+			_, done := run(t, conn, 22*standbyInterval+standbyInterval/2)
 			if err := <-done; !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), lost) {
 				t.Errorf("runLoop = %v; want the end of the context", err)
 			}
@@ -1067,7 +1042,7 @@ func TestReader_SilenceLimit(t *testing.T) {
 			if err := <-done; err == nil || !strings.Contains(err.Error(), lost) {
 				t.Errorf("runLoop = %v; want %q", err, lost)
 			}
-			if got := time.Since(taken); got != 23*defaultStandbyInterval {
+			if got := time.Since(taken); got != 23*standbyInterval {
 				t.Errorf("gave up %v after the router was free; want 11 + 12 intervals", got)
 			}
 		})
@@ -1077,27 +1052,20 @@ func TestReader_SilenceLimit(t *testing.T) {
 // While the router is not draining txCh, the reader must keep the walsender
 // alive with standby updates instead of going silent until wal_sender_timeout.
 func TestDeliver_ACKsWhileBlocked(t *testing.T) {
-	t.Parallel()
-	fc := newFakeConn(nil)
-	r := newReaderForTest(fc, zerolog.Nop())
-	r.standbyInterval = 20 * time.Millisecond
-	r.txCh = make(chan Tx) // unbuffered and never read: delivery blocks
+	synctest.Test(t, func(t *testing.T) {
+		fc := newFakeConn(nil)
+		r := newReaderForTest(fc, zerolog.Nop())
+		r.txCh = make(chan Tx) // unbuffered and never read: delivery blocks
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- r.deliver(ctx, Tx{}) }()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for len(fc.AckCalls()) < 3 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("deliver err = %v; want context.Canceled", err)
-	}
-	if n := len(fc.AckCalls()); n < 3 {
-		t.Fatalf("ACKs while blocked = %d; want >= 3", n)
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*standbyInterval+time.Second)
+		defer cancel()
+		if err := r.deliver(ctx, Tx{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("deliver err = %v; want context.DeadlineExceeded", err)
+		}
+		if n := len(fc.AckCalls()); n != 3 {
+			t.Fatalf("ACKs while blocked = %d; want 3", n)
+		}
+	})
 }
 
 func TestDeliver_SendsWhenReceiverReady(t *testing.T) {
@@ -1149,20 +1117,24 @@ func TestPgConnAdapter_SendACKWriteDeadline(t *testing.T) {
 	}
 }
 
-func TestReader_NewSlotDropsQueued(t *testing.T) {
+func TestReader_NewSlot(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	left := -1
+	left, connected := -1, false
 	var r *Reader
 	r, _ = New(Config{
 		ReplicationDSN: "postgres://u@" + fakePostgres(t, 3) + "/db?sslmode=disable&replication=database",
 	}, Deps{Logger: zerolog.Nop(), OnSlotCreated: func() {
-		left = len(r.txCh)
+		left, connected = len(r.txCh), r.Connected()
 		cancel()
 	}})
 	r.txCh <- Tx{ID: 1}
 	r.txCh <- Tx{ID: 2}
-	if err := r.runOnce(ctx); left != 0 {
+	err := r.runOnce(ctx)
+	if left != 0 {
 		t.Errorf("%d transactions queued once the slot is there; want 0 (runOnce: %v)", left, err)
+	}
+	if !connected || r.Connected() {
+		t.Errorf("Connected() = %v with the slot, %v after the connection; want true, false", connected, r.Connected())
 	}
 }

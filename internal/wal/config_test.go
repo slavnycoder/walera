@@ -3,7 +3,6 @@ package wal_test
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/walera/walera/internal/wal"
 )
@@ -21,9 +20,6 @@ func TestDefaults(t *testing.T) {
 	}
 	if cfg.SlotHeadroomMin != 2 {
 		t.Errorf("SlotHeadroomMin = %d; want 2", cfg.SlotHeadroomMin)
-	}
-	if cfg.Reconnect.ResetAfterSuccessDuration != 60*time.Second {
-		t.Errorf("ResetAfterSuccessDuration = %s; want 60s", cfg.Reconnect.ResetAfterSuccessDuration)
 	}
 	if len(cfg.Tables) != 0 {
 		t.Errorf("Tables = %v; want empty", cfg.Tables)
@@ -129,8 +125,6 @@ func TestValidate_Rejects(t *testing.T) {
 		{"publication injection", func(c *wal.Config) { c.PublicationName = "pub'); DROP" }, "WALERA_PUBLICATION"},
 		{"publication equals slot prefix", func(c *wal.Config) { c.PublicationName = "walera" }, "must differ from the replication slot prefix"},
 		{"table not schema-qualified", func(c *wal.Config) { c.Tables = []string{"public.ok", "orders"} }, "WALERA_TABLES entry 2"},
-		{"slot prefix invalid", func(c *wal.Config) { c.SlotNamePrefix = "bad-prefix" }, "slot name prefix"},
-		{"reconnect reset zero", func(c *wal.Config) { c.Reconnect.ResetAfterSuccessDuration = 0 }, "reconnect reset duration must be > 0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -37,12 +36,6 @@ type Config struct {
 	SlotNamePrefix string
 
 	SlotHeadroomMin int
-
-	Reconnect ReconnectConfig
-}
-
-type ReconnectConfig struct {
-	ResetAfterSuccessDuration time.Duration
 }
 
 // Defaults are Walera's WAL settings. Only PublicationName, Tables and Aliases
@@ -52,7 +45,6 @@ func Defaults() Config {
 		PublicationName: "walera_pub",
 		SlotNamePrefix:  "walera",
 		SlotHeadroomMin: 2,
-		Reconnect:       ReconnectConfig{ResetAfterSuccessDuration: 60 * time.Second},
 	}
 }
 
@@ -128,16 +120,13 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 
 func (c Config) Validate() error {
 	var errs []error
-	if c.PublicationName != "" && !pgIdentRe.MatchString(string(c.PublicationName)) {
+	if !pgIdentRe.MatchString(string(c.PublicationName)) {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",
 			"",
 			"must match PG identifier regex [A-Za-z_][A-Za-z0-9_]{0,62}",
 			"choose an unquoted PostgreSQL identifier",
 		))
-	}
-	if c.SlotNamePrefix != "" && !pgIdentRe.MatchString(c.SlotNamePrefix) {
-		errs = append(errs, fmt.Errorf("wal: slot name prefix %q is not a PG identifier", c.SlotNamePrefix))
 	}
 	for i, t := range c.Tables {
 		if !pgQualifiedTableRe.MatchString(t) {
@@ -150,16 +139,13 @@ func (c Config) Validate() error {
 		}
 	}
 	errs = append(errs, c.Aliases.validate()...)
-	if c.SlotNamePrefix != "" && c.SlotNamePrefix == string(c.PublicationName) {
+	if c.SlotNamePrefix == string(c.PublicationName) {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",
 			"",
 			fmt.Sprintf("must differ from the replication slot prefix %q", c.SlotNamePrefix),
 			"choose another publication name",
 		))
-	}
-	if c.Reconnect.ResetAfterSuccessDuration <= 0 {
-		errs = append(errs, errors.New("wal: reconnect reset duration must be > 0"))
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("validation failed: %w", errors.Join(errs...))
