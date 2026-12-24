@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -61,6 +62,8 @@ func main() {
 		logger.Info().Msg("no " + app.DefaultConfigFile + " in the working directory; using environment variables only")
 	}
 	logger = logger.Level(cfg.LogLevel)
+	log.SetFlags(0)
+	log.SetOutput(app.StdLog{Logger: logger})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

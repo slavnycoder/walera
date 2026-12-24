@@ -347,18 +347,17 @@ func TestOpen_VariedCredentials_OverallLimit(t *testing.T) {
 
 func TestCredentials_LimitKey(t *testing.T) {
 	t.Parallel()
-	cookie := func(name, value string) []*http.Cookie { return []*http.Cookie{{Name: name, Value: value}} }
 	header := func(name string, values ...string) http.Header { return http.Header{name: values} }
 	seen := map[string]int{}
 	for i, cr := range []credentials{
 		{bearer: "a"},
 		{bearer: "b"},
-		{fwd: auth.ForwardedAuth{Cookies: cookie("a", "b")}},
+		{fwd: auth.ForwardedAuth{Cookies: []string{"a=b"}}},
 		{fwd: auth.ForwardedAuth{Headers: header("A", "b")}},
 		{fwd: auth.ForwardedAuth{Headers: header("A", "b", "c")}},
 		{fwd: auth.ForwardedAuth{Headers: header("A", "b c")}},
 		{bearer: "a", fwd: auth.ForwardedAuth{Headers: header("A", "b")}},
-		{bearer: "a", fwd: auth.ForwardedAuth{Cookies: cookie("a", "b")}},
+		{bearer: "a", fwd: auth.ForwardedAuth{Cookies: []string{"a=b"}}},
 	} {
 		key := cr.limitKey()
 		if j, dup := seen[key]; dup {

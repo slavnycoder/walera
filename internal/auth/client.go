@@ -10,7 +10,9 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -23,7 +25,7 @@ const maxResponseBytes = 10 << 20
 // ForwardedAuth carries the client-supplied cookies and headers selected by
 // the configured allowlists. Values are never logged (PII/secret).
 type ForwardedAuth struct {
-	Cookies []*http.Cookie
+	Cookies []string // name=value, as the client sent them
 	Headers http.Header
 }
 
@@ -93,9 +95,14 @@ func newHTTPClient(t *http.Transport, timeout time.Duration) *http.Client {
 // handshake. Cookie names are case-sensitive (RFC 6265), header names are not.
 func (c *Client) ForwardedFromRequest(r *http.Request) ForwardedAuth {
 	fwd := ForwardedAuth{Headers: http.Header{}}
-	for _, ck := range r.Cookies() {
-		if slices.Contains(c.fwdCookies, ck.Name) {
-			fwd.Cookies = append(fwd.Cookies, &http.Cookie{Name: ck.Name, Value: ck.Value}) //nolint:gosec // G124: outbound copy of a request cookie, never sent as Set-Cookie
+	// Not r.Cookies: it unquotes values and drops those with a quote or a
+	// backslash inside, which some frameworks write.
+	for _, line := range r.Header.Values("Cookie") {
+		for pair := range strings.SplitSeq(line, ";") {
+			pair = strings.Trim(pair, " \t")
+			if name, _, ok := strings.Cut(pair, "="); ok && slices.Contains(c.fwdCookies, name) {
+				fwd.Cookies = append(fwd.Cookies, pair)
+			}
 		}
 	}
 	for _, name := range c.fwdHeaders {
@@ -132,9 +139,12 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 		return nil, &UnavailableError{Cause: err}
 	}
 
+	// Without a value it is not sent. It tells net/http that the question may be
+	// repeated, when a kept-alive connection turns out to be closed; a POST would fail.
+	req.Header["Idempotency-Key"] = nil
 	maps.Copy(req.Header, fwd.Headers)
-	for _, ck := range fwd.Cookies {
-		req.AddCookie(ck)
+	if len(fwd.Cookies) > 0 {
+		req.Header.Set("Cookie", strings.Join(fwd.Cookies, "; "))
 	}
 
 	if bearer != "" {
@@ -153,6 +163,12 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 
 	resp, err := hc.Do(req)
 	if err != nil {
+		// url.Error quotes the backend URL and hides only a password in it.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		err = unquoted(err)
 		// The backend timeout is http.Client.Timeout, which leaves ctx alone:
 		// a done context means the caller left, not an outage.
 		if ctx.Err() != nil {
@@ -164,6 +180,7 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 
 	body, err = io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
+		err = unquoted(err)
 		if ctx.Err() != nil { // the caller left, as above
 			return nil, &UnavailableError{Cause: err}
 		}
@@ -193,4 +210,13 @@ func (c *Client) ask(ctx context.Context, hc *http.Client, question map[string]s
 		return fail(c.log.Warn().Int("status", resp.StatusCode),
 			"auth: unexpected backend status", fmt.Errorf("auth backend returned %d", resp.StatusCode))
 	}
+}
+
+// unquoted cuts err at the first quote. net/http quotes what it could not
+// parse, which can be row data: the rest of the previous answer.
+func unquoted(err error) error {
+	if before, _, found := strings.Cut(err.Error(), `"`); found {
+		return errors.New(strings.TrimSpace(before))
+	}
+	return err
 }

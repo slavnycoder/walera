@@ -124,3 +124,15 @@ func TestWhitelist_Filter_Undecoded(t *testing.T) {
 		}
 	}
 }
+
+// A backend that marshals a nil list means "nothing", not "the primary keys".
+func TestParseWhitelist_NullColumns(t *testing.T) {
+	t.Parallel()
+	if got, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id"],"items":null}}`)); err == nil {
+		t.Errorf("ParseWhitelist = %+v; want an error", got)
+	}
+	got, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"items":[]}}`))
+	if err != nil || got.Tables["items"] == nil {
+		t.Errorf("[]: %+v, %v; want the table without columns", got, err)
+	}
+}

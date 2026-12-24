@@ -113,6 +113,9 @@ func ParseWhitelist(body []byte) (*Whitelist, error) {
 		InitialData: w.InitialData,
 	}
 	for tbl, cols := range w.Tables {
+		if cols == nil {
+			return nil, errors.New("auth: ParseWhitelist: the columns of a table are null; send [] for the primary key alone, or leave the table out")
+		}
 		set := make(map[string]struct{}, len(cols))
 		for _, c := range cols {
 			set[c] = struct{}{}

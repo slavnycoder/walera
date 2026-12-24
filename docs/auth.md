@@ -249,6 +249,7 @@ WALERA_AUTH_FORWARD_HEADERS=X-Tenant
 ```
 
 - Both lists are empty by default: nothing is forwarded unless named.
+- Values are passed on exactly as they came.
 - Cookie names match exactly (case-sensitive); header names match
   case-insensitively. Names must be valid HTTP tokens.
 - Forwarded headers are added to the CORS preflight `Access-Control-Allow-Headers`.

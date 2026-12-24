@@ -56,10 +56,7 @@ type credentials struct {
 // limitKey identifies the credentials in the opening limit. Never log it.
 func (cr credentials) limitKey() string {
 	sum := sha256.New()
-	_, _ = fmt.Fprintf(sum, "%q %q", cr.bearer, cr.fwd.Headers) // fmt sorts map keys
-	for _, c := range cr.fwd.Cookies {
-		_, _ = fmt.Fprintf(sum, " %q=%q", c.Name, c.Value)
-	}
+	_, _ = fmt.Fprintf(sum, "%q %q %q", cr.bearer, cr.fwd.Headers, cr.fwd.Cookies) // fmt sorts map keys
 	return string(sum.Sum(nil))
 }
 

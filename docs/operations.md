@@ -283,7 +283,8 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 | `auth: HTTP dispatch failed` | warn | The auth backend was unreachable or timed out. |
 | `auth: response body read failed` | warn | The connection broke or the timeout passed in the middle of the answer, for example a large snapshot. |
 | `auth: response too large` | warn | A response body was over 10 MiB. |
-| `auth: response parse failed` | warn | A `200` body was not valid JSON, had no `user_id` or had [an unusable `expires_at`](auth.md#response). |
+| `auth: response parse failed` | warn | A `200` body was not valid JSON, had no `user_id`, had `null` for the columns of a table or had [an unusable `expires_at`](auth.md#response). |
+| `Unsolicited response received on idle HTTP channel` | warn | The auth backend sent more bytes than its `Content-Length` announced, often a length counted in characters. |
 | `bootstrap: publication membership differs from WALERA_TABLES; reconcile manually via ALTER PUBLICATION` | warn | The publication and `WALERA_TABLES` disagree. |
 | `WARNING: low replication slot headroom — risk of slot exhaustion` | warn | Fewer than 2 free replication slots at startup. |
 | `walera failed; shutting down` | error | A part of Walera stopped with `error`, for example a busy `WALERA_ADDR`. The exit status is 1. |

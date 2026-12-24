@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -364,5 +367,142 @@ func TestNew_CreatesAllSeries(t *testing.T) {
 	}
 	if want := []string{"forbidden", "not_found", "ok", "unauthorized", "unavailable"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("result labels = %v; want %v", got, want)
+	}
+}
+
+func TestClient_ForwardsCookiesUnchanged(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		headers []string
+		want    string
+	}{
+		"quoted":          {[]string{`a=1; session="abc=="`}, `session="abc=="`},
+		"json":            {[]string{`session={"a":1}`}, `session={"a":1}`},
+		"octal escape":    {[]string{`session="a\054b"; b=2`}, `session="a\054b"`},
+		"space":           {[]string{`session=a b`}, `session=a b`},
+		"twice":           {[]string{`session=1; session=2`}, `session=1; session=2`},
+		"two headers":     {[]string{`a=1; session=1`, `csrf=2`}, `session=1; csrf=2`},
+		"empty":           {[]string{`session=`}, `session=`},
+		"name in a value": {[]string{`a=session=1`}, ""},
+		"no-break space":  {[]string{"session=a\u00a0; b=2"}, "session=a\u00a0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			c := newFakeClient(Config{ForwardedCookies: []string{"session", "csrf"}}, func(r *http.Request) (*http.Response, error) {
+				got = r.Header.Get("Cookie")
+				return answer(200, validBody), nil
+			})
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.Header["Cookie"] = tc.headers
+			_, _ = c.OpenSession(t.Context(), "tok", c.ForwardedFromRequest(r), "users:42", "req")
+			if got != tc.want {
+				t.Errorf("Cookie = %s; want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The backend may close an idle connection just as the next request leaves.
+func TestClient_RepeatsOnClosedConnection(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	type question struct {
+		keySent bool
+		body    string
+	}
+	asked := make(chan question, 10)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { // answers one request; takes the next one and hangs up
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				body, _ := io.ReadAll(req.Body)
+				_, keySent := req.Header["Idempotency-Key"]
+				asked <- question{keySent, string(body)}
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(validBody), validBody)
+				_, _ = br.ReadByte()
+			}()
+		}
+	}()
+	cfg := Defaults()
+	cfg.BackendURL = "http://" + ln.Addr().String()
+	c := New(cfg, Deps{Logger: zerolog.Nop(), Metrics: metrics.New()})
+	for i := range 3 {
+		if _, err := c.RefreshSession(t.Context(), "u1", "users:42", "req"); err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
+		}
+		if got, want := <-asked, (question{false, `{"channel":"users:42","user_id":"u1"}`}); got != want {
+			t.Errorf("request %d: asked %+v; want %+v", i+1, got, want)
+		}
+	}
+}
+
+func TestClient_ErrorsOmitBackendURL(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	c := New(Config{BackendURL: "http://s3cret@127.0.0.1:1"}, Deps{Logger: zerolog.New(&log), Metrics: metrics.New()})
+	_, err := c.RefreshSession(t.Context(), "u1", "users:42", "req")
+	if err == nil || strings.Contains(err.Error()+log.String(), "s3cret") || !strings.Contains(log.String(), "refused") {
+		t.Errorf("err = %v, log = %s; want the cause without the URL", err, &log)
+	}
+}
+
+func TestClient_ForwardsIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	var got string
+	c := newFakeClient(Config{ForwardedHeaders: []string{"Idempotency-Key"}}, func(r *http.Request) (*http.Response, error) {
+		got = r.Header.Get("Idempotency-Key")
+		return answer(200, validBody), nil
+	})
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Idempotency-Key", "k1")
+	_, _ = c.OpenSession(t.Context(), "tok", c.ForwardedFromRequest(r), "users:42", "req")
+	if got != "k1" {
+		t.Errorf("Idempotency-Key = %q; want the client's", got)
+	}
+}
+
+// Bytes beyond the announced length can arrive as the answer to the next request.
+func TestClient_ErrorsOmitResponseBytes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ response, cause string }{
+		"surplus": {`{"email":"s3cret"}` + "\r\n\r\n", "malformed HTTP response"},
+		"header":  {"HTTP/1.1 200 OK\r\ns3cret\r\n\r\n", "malformed MIME header"},
+		"trailer": {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\ns3cret\r\n\r\n", "malformed MIME header"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				_, _ = io.WriteString(conn, tc.response)
+			}))
+			defer srv.Close()
+			var log bytes.Buffer
+			cfg := Defaults()
+			cfg.BackendURL = srv.URL
+			c := New(cfg, Deps{Logger: zerolog.New(&log), Metrics: metrics.New()})
+			_, err := c.RefreshSession(t.Context(), "u1", "users:42", "req")
+			if err == nil || strings.Contains(err.Error()+log.String(), "s3cret") || !strings.Contains(log.String(), tc.cause) {
+				t.Errorf("err = %v, log = %s; want %q without the response", err, &log, tc.cause)
+			}
+		})
 	}
 }
