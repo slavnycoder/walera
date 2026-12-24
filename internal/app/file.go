@@ -5,11 +5,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -65,11 +63,9 @@ func readFile(path string) (fileConfig, error) {
 		return fileConfig{}, errors.Join(errs...)
 	case errors.As(err, &invalid):
 		problem := tomlNoiseRe.ReplaceAllString(invalid.Error(), "")
-		switch key := invalid.Key(); {
-		case len(key) > 1 && strings.EqualFold(key[0], "aliases"):
-			problem = `must be "public.<table>" = "<alias>", both in quotes; put other settings above [aliases]`
-		case len(key) == 1 && strings.Contains(problem, "cannot decode TOML"):
-			problem = cmp.Or(wantedValue(key[0]), problem)
+		if key := invalid.Key(); len(key) > 1 && strings.EqualFold(key[0], "aliases") ||
+			len(key) == 1 && (strings.Contains(problem, "cannot decode TOML") || strings.Contains(problem, "cannot store")) {
+			problem = wantedValue(key[0])
 		}
 		return fileConfig{}, fileError(invalid, problem)
 	case err != nil:
@@ -80,7 +76,7 @@ func readFile(path string) (fileConfig, error) {
 	var keys map[string]any
 	_ = toml.Unmarshal(raw, &keys) // it was decoded above
 	seen := map[string]bool{}
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
+	for key := range keys {
 		name := strings.ToLower(key)
 		if seen[name] {
 			return fileConfig{}, fmt.Errorf("WALERA_CONFIG: key %q is set twice, in different letter case", name)
@@ -90,23 +86,19 @@ func readFile(path string) (fileConfig, error) {
 	return f, nil
 }
 
-// wantedValue says what a key of the file must hold.
+// wantedText says what a key of the file must hold, by the kind of its field.
+var wantedText = map[reflect.Kind]string{
+	reflect.String:  "must be a string in quotes",
+	reflect.Slice:   `must be a list of strings, like ["a", "b"]`,
+	reflect.Bool:    "must be true or false",
+	reflect.Pointer: "must be a whole number",
+	reflect.Map:     `must be "public.<table>" = "<alias>", both in quotes; put other settings above [aliases]`,
+}
+
 func wantedValue(key string) string {
-	for _, f := range reflect.VisibleFields(reflect.TypeFor[fileConfig]()) {
-		if !strings.EqualFold(f.Tag.Get("toml"), key) {
-			continue
-		}
-		switch f.Type.Kind() {
-		case reflect.Slice:
-			return `must be a list of strings, like ["a", "b"]`
-		case reflect.Pointer:
-			return "must be a whole number"
-		case reflect.Bool:
-			return "must be true or false"
-		case reflect.String:
-			return "must be a string in quotes"
-		default:
-			return ""
+	for f := range reflect.TypeFor[fileConfig]().Fields() {
+		if strings.EqualFold(f.Tag.Get("toml"), key) {
+			return wantedText[f.Type.Kind()]
 		}
 	}
 	return ""

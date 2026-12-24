@@ -55,7 +55,7 @@ func main() {
 
 	if err := app.PrepareDatabase(ctx, cfg, logger); err != nil {
 		if ctx.Err() != nil {
-			logger.Info().Msg("shutdown signal received during the startup checks")
+			logger.Info().Err(err).Msg("shutdown signal received during the startup checks")
 			return
 		}
 		logger.Fatal().Err(err).Msg("failed to prepare PostgreSQL")

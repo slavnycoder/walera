@@ -82,7 +82,6 @@ func Test26SignalDuringStartupChecks(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	stderr.waitFor(t, "starting walera", 10*time.Second)
 	if err := silent.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +95,7 @@ func Test26SignalDuringStartupChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = cmd.Wait()
-	if out := stderr.String(); err != nil || strings.Contains(out, `"level":"fatal"`) {
-		t.Errorf("SIGTERM: %v, want exit code 0 and no fatal error; stderr:\n%s", err, out)
+	if out := stderr.String(); err != nil || strings.Contains(out, `"level":"fatal"`) || !strings.Contains(out, "connect to PostgreSQL") {
+		t.Errorf("SIGTERM: %v, want exit code 0, no fatal error and the step that waited; stderr:\n%s", err, out)
 	}
 }
