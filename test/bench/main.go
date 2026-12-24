@@ -99,14 +99,11 @@ func run(ctx context.Context, opt options, names string, smoke bool, runs int) (
 		return err
 	}
 	// Of the whole machine: the stands of all checkouts share the label and the ports.
-	lock, err := os.Create(filepath.Join(os.TempDir(), "walera-bench.lock"))
+	lock, err := net.Listen("unix", "@walera-bench")
 	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("another stand is running: %w", err)
 	}
+	defer lock.Close()
 	if err := removeLeftovers(ctx); err != nil {
 		return err
 	}
@@ -184,7 +181,7 @@ func measure(ctx context.Context, opt options, postgres *container, sc scenario,
 	var broken error
 	step := func(load float64) outcome {
 		for try := 1; ; try++ {
-			if broken = ctx.Err(); broken != nil {
+			if broken = cmp.Or(broken, ctx.Err()); broken != nil {
 				return invalid
 			}
 			n++

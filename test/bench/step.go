@@ -197,8 +197,15 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 
 	cl := newClients(waleraAddr)
 	streamCtx, closeStreams := context.WithCancel(ctx)
+	stepCtx, stopFeeds := context.WithCancel(ctx)
+	var feeds, events, profiles sync.WaitGroup
 	defer func() {
+		stopFeeds()
 		closeStreams()
+		// They write to res and to the streams.
+		feeds.Wait()
+		events.Wait()
+		profiles.Wait()
 		for _, s := range p.streams {
 			s.close()
 		}
@@ -210,9 +217,6 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 		}
 	}
 
-	stepCtx, stopFeeds := context.WithCancel(ctx)
-	defer stopFeeds()
-	var feeds, events sync.WaitGroup
 	var mu sync.Mutex // of the next two
 	var feedErr error
 	var late time.Duration
@@ -238,11 +242,10 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	time.Sleep(p.warm)
 	cl.from.Store(time.Now().UnixNano())
 	before := readUsage(walera, postgres, opt)
-	var profiles sync.WaitGroup
 	if opt.image == "" {
 		profiles.Go(func() {
 			seconds := min(profileTime, p.window)
-			res.Roles = cpuRoles(ctx, filepath.Join(dir, "cpu.pprof"), seconds)
+			res.Roles = cpuRoles(stepCtx, filepath.Join(dir, "cpu.pprof"), seconds)
 		})
 	}
 	lagCtx, stopLag := context.WithCancel(ctx)
@@ -250,11 +253,9 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	lag := make(chan []int64, 1)
 	go func() { lag <- watchLag(lagCtx) }()
 
-	for end := time.Now().Add(p.window); time.Now().Before(end); {
-		if died, err := walera.state(ctx); err != nil {
+	for end := time.Now().Add(p.window); time.Now().Before(end) && res.Died == ""; {
+		if res.Died, err = walera.state(ctx); err != nil {
 			return res, err
-		} else if died != "" {
-			break
 		}
 		time.Sleep(time.Second)
 		res.PeakMB = max(res.PeakMB, walera.peakMB()) // gone together with a dead container
@@ -275,11 +276,9 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 	}
 	res.LateMs = ms(late)
 
-	for end := time.Now().Add(p.drain); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		if died, err := walera.state(ctx); err != nil {
+	for end := time.Now().Add(p.drain); time.Now().Before(end) && res.Died == ""; time.Sleep(100 * time.Millisecond) {
+		if res.Died, err = walera.state(ctx); err != nil {
 			return res, err
-		} else if died != "" {
-			break
 		}
 		if missing, err := undelivered(ctx, p.streams); err != nil {
 			return res, err
