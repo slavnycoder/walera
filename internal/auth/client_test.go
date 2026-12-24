@@ -181,6 +181,8 @@ func TestClient_BrokenCall(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(errBroken))}, nil
 			})
+			var log bytes.Buffer
+			c.log = zerolog.New(&log)
 			_, err := c.OpenSession(ctx, "tok", ForwardedAuth{}, "users:1", "req")
 			var unavailable *UnavailableError
 			if !errors.As(err, &unavailable) || !errors.Is(err, errBroken) {
@@ -188,6 +190,9 @@ func TestClient_BrokenCall(t *testing.T) {
 			}
 			if v := authRequests(t, c, "unavailable"); v != tc.want {
 				t.Errorf("unavailable counter = %v; want %v", v, tc.want)
+			}
+			if logged := log.Len() > 0; logged == tc.callerLeft {
+				t.Errorf("log = %q; want a warning only for a backend failure", log.String())
 			}
 		})
 	}
