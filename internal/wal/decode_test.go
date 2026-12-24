@@ -197,20 +197,16 @@ func TestHandleUpdateAbsenceNotNull(t *testing.T) {
 		t.Errorf("expected OpUpdate, got %q", ch.Op)
 	}
 
-	if _, hasA := ch.Changed["a"]; hasA {
-		t.Error("Changed should NOT contain key 'a' (TOAST column, absence semantics)")
+	if _, hasA := ch.Data["a"]; hasA {
+		t.Error("Data should NOT contain key 'a' (TOAST column, absence semantics)")
 	}
 
-	bVal, hasB := ch.Changed["b"]
+	bVal, hasB := ch.Data["b"]
 	if !hasB {
-		t.Error("Changed must contain key 'b'")
+		t.Error("Data must contain key 'b'")
 	}
 	if bVal != "new_b" {
-		t.Errorf("Changed[b] expected \"new_b\", got %v", bVal)
-	}
-
-	if ch.Data != nil {
-		t.Error("Data should be nil for UPDATE")
+		t.Errorf("Data[b] expected \"new_b\", got %v", bVal)
 	}
 }
 
@@ -241,9 +237,6 @@ func TestHandleDeletePKOnly(t *testing.T) {
 	}
 	if ch.Data != nil {
 		t.Errorf("expected Data nil for DELETE, got %v", ch.Data)
-	}
-	if ch.Changed != nil {
-		t.Errorf("expected Changed nil for DELETE, got %v", ch.Changed)
 	}
 }
 
@@ -297,12 +290,12 @@ func TestHandleUpdateNullValue(t *testing.T) {
 		t.Fatal("expected one change")
 	}
 	ch := tx.Changes[0]
-	nameVal, hasName := ch.Changed["name"]
+	nameVal, hasName := ch.Data["name"]
 	if !hasName {
-		t.Error("Changed should contain 'name' (NULL is different from absent)")
+		t.Error("Data should contain 'name' (NULL is different from absent)")
 	}
 	if nameVal != nil {
-		t.Errorf("Changed[name] should be nil for NULL, got %v", nameVal)
+		t.Errorf("Data[name] should be nil for NULL, got %v", nameVal)
 	}
 }
 
@@ -393,30 +386,6 @@ func TestHandleInsertNilTuple(t *testing.T) {
 	}
 }
 
-func TestHandleRelationDelegates(t *testing.T) {
-	cache := newRelationCache(nil)
-	b := newTxBuilder()
-
-	relMsg := &pglogrepl.RelationMessage{
-		RelationID:   55,
-		Namespace:    "myschema",
-		RelationName: "mytable",
-		Columns: []*pglogrepl.RelationMessageColumn{
-			{Name: "pk", DataType: OIDInt8, Flags: 0x01},
-		},
-	}
-	if err := b.HandleRelation(relMsg, cache); err != nil {
-		t.Fatalf("HandleRelation: %v", err)
-	}
-	info, ok := cache.Get(55)
-	if !ok {
-		t.Error("expected relation 55 to be in cache after HandleRelation")
-	}
-	if info.Table != "mytable" {
-		t.Errorf("expected table=mytable, got %q", info.Table)
-	}
-}
-
 func TestHandleInsertUnknownRelation(t *testing.T) {
 	cache := newRelationCache(nil)
 	b := newTxBuilder()
@@ -495,7 +464,7 @@ func TestHandleDeleteUnknownRelation(t *testing.T) {
 	}
 }
 
-func TestBuildDataMapMalformedValue(t *testing.T) {
+func TestHandleInsertMalformedValue(t *testing.T) {
 
 	relMsg := &pglogrepl.RelationMessage{
 		RelationID:   100,
@@ -523,7 +492,7 @@ func TestBuildDataMapMalformedValue(t *testing.T) {
 	}
 }
 
-func TestBuildChangedMapNilTuple(t *testing.T) {
+func TestHandleUpdateNilTuple(t *testing.T) {
 	cache, _ := fakeRelationCache()
 	b := newTxBuilder()
 	b.HandleBegin(fakeBeginMsg(300, pglogrepl.LSN(30000)))
@@ -540,22 +509,7 @@ func TestBuildChangedMapNilTuple(t *testing.T) {
 	if tx == nil || len(tx.Changes) != 1 {
 		t.Fatal("expected one change")
 	}
-	if tx.Changes[0].Changed != nil {
-		t.Errorf("expected nil Changed for nil NewTuple, got %v", tx.Changes[0].Changed)
-	}
-}
-
-func TestExtractPKFromTupleNotFound(t *testing.T) {
-
-	rel := &relationInfo{
-		PKCols: []string{"missing_pk"},
-		Columns: []*pglogrepl.RelationMessageColumn{
-			{Name: "other_col", DataType: OIDInt4},
-		},
-	}
-	tuple := fakeTupleData([]fakeCol{textCol("1")})
-	_, _, err := extractPKFromTuple(tuple, rel)
-	if err == nil {
-		t.Error("expected error when PK column not found in tuple, got nil")
+	if tx.Changes[0].Data != nil {
+		t.Errorf("expected nil Data for nil NewTuple, got %v", tx.Changes[0].Data)
 	}
 }

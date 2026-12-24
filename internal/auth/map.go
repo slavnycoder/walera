@@ -61,11 +61,11 @@ func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {
 
 	out := c
 	out.Data = nil
-	out.Changed = nil
 
 	switch c.Op {
-	case wal.OpInsert:
+	case wal.OpInsert, wal.OpUpdate:
 		out.Data = make(map[string]any, len(c.Data))
+		keptNonPK := false
 		for k, v := range c.Data {
 			if k == c.PKCol {
 				out.Data[k] = v
@@ -73,24 +73,11 @@ func (m *Whitelist) Filter(c wal.Change) (wal.Change, bool) {
 			}
 			if _, allow := cols[k]; allow {
 				out.Data[k] = v
-			}
-		}
-		return out, false
-
-	case wal.OpUpdate:
-		out.Changed = make(map[string]any, len(c.Changed))
-		keptNonPK := false
-		for k, v := range c.Changed {
-			if k == c.PKCol {
-				out.Changed[k] = v
-				continue
-			}
-			if _, allow := cols[k]; allow {
-				out.Changed[k] = v
 				keptNonPK = true
 			}
 		}
-		if !keptNonPK {
+		// Such an update would tell the client that a hidden column changed.
+		if c.Op == wal.OpUpdate && !keptNonPK {
 			return wal.Change{}, true
 		}
 		return out, false

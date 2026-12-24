@@ -400,7 +400,7 @@ func (r *Reader) processWALMessage(ctx context.Context, walData []byte, txBld *t
 		txBld.HandleBegin(m)
 
 	case *pglogrepl.RelationMessage:
-		if err := txBld.HandleRelation(m, relCache); err != nil {
+		if err := relCache.Update(m); err != nil {
 			ev, msg := r.log.Warn(), "relation skipped: PK constraint not met"
 			if errors.Is(err, errNameTaken) {
 				ev, msg = r.log.Error(), "relation skipped: its name is the alias of another table"

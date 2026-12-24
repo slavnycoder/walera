@@ -100,7 +100,7 @@ func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
 			case 0:
 				ch.Op, ch.Data = wal.OpInsert, row
 			case 1:
-				ch.Op, ch.Changed = wal.OpUpdate, row
+				ch.Op, ch.Data = wal.OpUpdate, row
 			case 2:
 				ch.Op = wal.OpDelete
 			}

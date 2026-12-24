@@ -20,20 +20,10 @@ var errUnsupportedPKType = errors.New("relation: PK column OID not in allowed sc
 var errCompositePK = errors.New("relation: composite PK not supported — single-column scalar PK required")
 
 type relationInfo struct {
-	OID uint32
-
-	Schema string
-
-	Table string
-
-	// Name is what clients call the table: its alias, or Table.
-	Name string
-
-	PKCols []string
-
-	PKColOID uint32
-
-	Columns []*pglogrepl.RelationMessageColumn
+	Schema, Table string
+	Name          string // what clients call the table: its alias, or Table
+	PKCol         string
+	Columns       []*pglogrepl.RelationMessageColumn
 }
 
 var errNameTaken = errors.New("relation: the table's name is the alias of another table")
@@ -80,22 +70,13 @@ func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
 			errUnsupportedPKType, msg.Namespace+"."+msg.RelationName, pk.Name, pk.DataType)
 	}
 
-	pkColNames := make([]string, len(pkCols))
-	for i, col := range pkCols {
-		pkColNames[i] = col.Name
+	c.m[msg.RelationID] = &relationInfo{
+		Schema:  msg.Namespace,
+		Table:   msg.RelationName,
+		Name:    name,
+		PKCol:   pk.Name,
+		Columns: msg.Columns,
 	}
-
-	info := &relationInfo{
-		OID:      msg.RelationID,
-		Schema:   msg.Namespace,
-		Table:    msg.RelationName,
-		Name:     name,
-		PKCols:   pkColNames,
-		PKColOID: pk.DataType,
-		Columns:  msg.Columns,
-	}
-
-	c.m[msg.RelationID] = info
 	return nil
 }
 

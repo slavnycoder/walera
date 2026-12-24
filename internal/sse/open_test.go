@@ -123,7 +123,7 @@ func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(
 func userTx(lsn pglogrepl.LSN, name string) wal.Tx {
 	return wal.Tx{ID: uint32(lsn), CommitLSN: lsn, CommitTS: time.Unix(0, 0).UTC(), Changes: []wal.Change{{
 		Schema: "public", Table: "users", Op: wal.OpUpdate, PK: "42", PKCol: "id",
-		Changed: map[string]any{"id": "42", "name": name},
+		Data: map[string]any{"id": "42", "name": name},
 	}}}
 }
 
@@ -571,7 +571,7 @@ func TestOpen_GrantFiltersColumns(t *testing.T) {
 
 	resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
 	tx := userTx(0x200, "visible")
-	tx.Changes[0].Changed["password"] = "hidden"
+	tx.Changes[0].Data["password"] = "hidden"
 	route(tx)
 	body := readUntilContains(t, resp.Body, "}]}\n\n") // the whole tx frame
 	if !strings.Contains(body, `"visible"`) || strings.Contains(body, "password") || strings.Contains(body, "hidden") {

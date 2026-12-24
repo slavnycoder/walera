@@ -29,15 +29,11 @@ type changeEvent struct {
 }
 
 func mkChangeEvent(ch wal.Change) changeEvent {
-	data := ch.Data
-	if data == nil {
-		data = ch.Changed
-	}
 	return changeEvent{
 		Op:    string(ch.Op),
 		Table: ch.Table,
 		PK:    ch.PK,
-		Data:  data,
+		Data:  ch.Data,
 	}
 }
 

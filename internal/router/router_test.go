@@ -78,10 +78,8 @@ func mkChange(op wal.Op, schema, table, pk string) wal.Change {
 		PKCol:  "id",
 	}
 	switch op {
-	case wal.OpInsert:
+	case wal.OpInsert, wal.OpUpdate:
 		c.Data = map[string]any{"id": pk}
-	case wal.OpUpdate:
-		c.Changed = map[string]any{"id": pk}
 	case wal.OpDelete:
 		// PK-only change: no column payload.
 	}

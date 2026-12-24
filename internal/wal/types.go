@@ -18,18 +18,13 @@ const (
 
 type Change struct {
 	Schema string
-
-	Table string
-
-	Op Op
-
-	PK string
-
-	PKCol string
-
+	Table  string
+	Op     Op
+	PK     string
+	PKCol  string
+	// Data is the whole row for an insert, the sent columns for an update (a
+	// TOAST value that did not change is not sent) and nil for a delete.
 	Data map[string]any
-
-	Changed map[string]any
 }
 
 func (c Change) Key() string {

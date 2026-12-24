@@ -24,7 +24,7 @@ const benchGrant = `{"user_id":"u","tables":{
 // share a frame, so grants is the number of different ones.
 func BenchmarkFanOut(b *testing.B) {
 	const ts = "2026-12-23T18:15:42.123456Z"
-	order := wal.Change{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "42", PKCol: "id", Changed: map[string]any{
+	order := wal.Change{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "42", PKCol: "id", Data: map[string]any{
 		"id": "42", "customer_name": "customer-42", "total_cents": "10000", "status": "pending", "created_at": ts, "updated_at": ts,
 	}}
 	item := wal.Change{Schema: "public", Table: "line_items", Op: wal.OpInsert, PK: "7", PKCol: "id", Data: map[string]any{

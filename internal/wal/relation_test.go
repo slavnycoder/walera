@@ -52,20 +52,14 @@ func TestRelationCacheUpdate(t *testing.T) {
 	if !ok {
 		t.Fatal("expected relation 100 to be in cache")
 	}
-	if info.OID != 100 {
-		t.Errorf("OID: got %d, want %d", info.OID, 100)
-	}
 	if info.Schema != "public" {
 		t.Errorf("Schema: got %q, want %q", info.Schema, "public")
 	}
 	if info.Table != "users" {
 		t.Errorf("Table: got %q, want %q", info.Table, "users")
 	}
-	if len(info.PKCols) != 1 || info.PKCols[0] != "id" {
-		t.Errorf("PKCols: got %v, want [id]", info.PKCols)
-	}
-	if info.PKColOID != OIDInt4 {
-		t.Errorf("PKColOID: got %d, want %d", info.PKColOID, OIDInt4)
+	if info.PKCol != "id" {
+		t.Errorf("PKCol: got %q, want id", info.PKCol)
 	}
 	if len(info.Columns) != 3 {
 		t.Errorf("Columns count: got %d, want 3", len(info.Columns))
@@ -167,12 +161,8 @@ func TestRelationCacheUUIDDataType(t *testing.T) {
 			if err := cache.Update(msg); err != nil {
 				t.Errorf("OID %d (%s): unexpected error: %v", tc.oid, tc.name, err)
 			}
-			info, ok := cache.Get(300)
-			if !ok {
+			if _, ok := cache.Get(300); !ok {
 				t.Errorf("OID %d: relation not found in cache after update", tc.oid)
-			}
-			if info != nil && info.PKColOID != tc.oid {
-				t.Errorf("OID %d: PKColOID mismatch: got %d", tc.oid, info.PKColOID)
 			}
 		})
 	}

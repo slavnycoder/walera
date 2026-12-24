@@ -1,6 +1,7 @@
 package wal
 
 import (
+	"cmp"
 	"fmt"
 
 	"github.com/jackc/pglogrepl"
@@ -36,99 +37,38 @@ func (b *txBuilder) HandleBegin(msg *pglogrepl.BeginMessage) {
 	}
 }
 
-func (b *txBuilder) HandleRelation(msg *pglogrepl.RelationMessage, cache *relationCache) error {
-	return cache.Update(msg)
-}
-
 func (b *txBuilder) HandleInsert(msg *pglogrepl.InsertMessage, cache *relationCache) error {
-	if b.inFlight == nil {
-		return nil
-	}
-
-	rel, ok := cache.Get(msg.RelationID)
-	if !ok {
-		return fmt.Errorf("wal: HandleInsert: unknown relation OID %d", msg.RelationID)
-	}
-
-	ch := Change{
-		Schema: rel.Schema,
-		Table:  rel.Name,
-		Op:     OpInsert,
-	}
-
-	data, pk, pkCol, err := buildDataMap(msg.Tuple, rel)
-	if err != nil {
-		return fmt.Errorf("wal: HandleInsert %s.%s: %w", rel.Schema, rel.Table, err)
-	}
-	ch.Data = data
-	ch.PK = pk
-	ch.PKCol = pkCol
-
-	b.inFlight.changes = append(b.inFlight.changes, ch)
-	return nil
+	return b.addRow("HandleInsert", OpInsert, msg.RelationID, nil, msg.Tuple, cache)
 }
 
 func (b *txBuilder) HandleUpdate(msg *pglogrepl.UpdateMessage, cache *relationCache) error {
-	if b.inFlight == nil {
-		return nil
-	}
-
-	rel, ok := cache.Get(msg.RelationID)
-	if !ok {
-		return fmt.Errorf("wal: HandleUpdate: unknown relation OID %d", msg.RelationID)
-	}
-
-	ch := Change{
-		Schema: rel.Schema,
-		Table:  rel.Name,
-		Op:     OpUpdate,
-	}
-
-	changed, pk, pkCol, err := buildChangedMap(msg.NewTuple, rel)
-	if err != nil {
-		return fmt.Errorf("wal: HandleUpdate %s.%s: %w", rel.Schema, rel.Table, err)
-	}
-	ch.Changed = changed
-	ch.PK = pk
-	ch.PKCol = pkCol
-
-	if ch.PK == "" && msg.OldTuple != nil {
-		oldPK, oldPKCol, err := extractPKFromTuple(msg.OldTuple, rel)
-		if err == nil {
-			ch.PK = oldPK
-			ch.PKCol = oldPKCol
-		}
-	}
-
-	b.inFlight.changes = append(b.inFlight.changes, ch)
-	return nil
+	return b.addRow("HandleUpdate", OpUpdate, msg.RelationID, msg.OldTuple, msg.NewTuple, cache)
 }
 
 func (b *txBuilder) HandleDelete(msg *pglogrepl.DeleteMessage, cache *relationCache) error {
+	return b.addRow("HandleDelete", OpDelete, msg.RelationID, msg.OldTuple, nil, cache)
+}
+
+func (b *txBuilder) addRow(caller string, op Op, relID uint32, oldTuple, newTuple *pglogrepl.TupleData, cache *relationCache) error {
 	if b.inFlight == nil {
 		return nil
 	}
-
-	rel, ok := cache.Get(msg.RelationID)
+	rel, ok := cache.Get(relID)
 	if !ok {
-		return fmt.Errorf("wal: HandleDelete: unknown relation OID %d", msg.RelationID)
+		return fmt.Errorf("wal: %s: unknown relation OID %d", caller, relID)
 	}
-
-	ch := Change{
+	data, err := decodeRow(newTuple, rel)
+	if err != nil {
+		return fmt.Errorf("wal: %s %s.%s: %w", caller, rel.Schema, rel.Table, err)
+	}
+	b.inFlight.changes = append(b.inFlight.changes, Change{
 		Schema: rel.Schema,
 		Table:  rel.Name,
-		Op:     OpDelete,
-	}
-
-	if msg.OldTuple != nil {
-		pk, pkCol, err := extractPKFromTuple(msg.OldTuple, rel)
-		if err == nil {
-			ch.PK = pk
-			ch.PKCol = pkCol
-		}
-	}
-
-	b.inFlight.changes = append(b.inFlight.changes, ch)
+		Op:     op,
+		PK:     cmp.Or(primaryKey(newTuple, rel), primaryKey(oldTuple, rel)),
+		PKCol:  rel.PKCol,
+		Data:   data,
+	})
 	return nil
 }
 
@@ -146,99 +86,38 @@ func (b *txBuilder) HandleCommit(msg *pglogrepl.CommitMessage) *Tx {
 	return tx
 }
 
-func buildDataMap(tuple *pglogrepl.TupleData, rel *relationInfo) (data map[string]any, pk, pkCol string, err error) {
+func decodeRow(tuple *pglogrepl.TupleData, rel *relationInfo) (map[string]any, error) {
 	if tuple == nil {
-		return nil, "", "", nil
+		return nil, nil
 	}
-
-	data = make(map[string]any, len(tuple.Columns))
-	pkColName := ""
-	if len(rel.PKCols) > 0 {
-		pkColName = rel.PKCols[0]
-	}
-
+	data := make(map[string]any, len(tuple.Columns))
 	for i, col := range tuple.Columns {
 		if i >= len(rel.Columns) {
 			break
 		}
-		relCol := rel.Columns[i]
-
-		isNull := col.DataType == pglogrepl.TupleDataTypeNull
-		v, mapErr := mapValue(relCol.DataType, col.Data, isNull)
-		if mapErr != nil {
-			return nil, "", "", fmt.Errorf("column %q: %w", relCol.Name, mapErr)
-		}
-		data[relCol.Name] = v
-
-		if relCol.Name == pkColName {
-			pk = textPK(col, relCol)
-			pkCol = relCol.Name
-		}
-	}
-	return data, pk, pkCol, nil
-}
-
-func buildChangedMap(tuple *pglogrepl.TupleData, rel *relationInfo) (changed map[string]any, pk, pkCol string, err error) {
-	if tuple == nil {
-		return nil, "", "", nil
-	}
-
-	changed = make(map[string]any)
-	pkColName := ""
-	if len(rel.PKCols) > 0 {
-		pkColName = rel.PKCols[0]
-	}
-
-	for i, col := range tuple.Columns {
-		if i >= len(rel.Columns) {
-			break
-		}
-		relCol := rel.Columns[i]
-
 		if col.DataType == pglogrepl.TupleDataTypeToast {
 			continue
 		}
-
-		isNull := col.DataType == pglogrepl.TupleDataTypeNull
-		v, mapErr := mapValue(relCol.DataType, col.Data, isNull)
-		if mapErr != nil {
-			return nil, "", "", fmt.Errorf("column %q: %w", relCol.Name, mapErr)
-		}
-		changed[relCol.Name] = v
-
-		if relCol.Name == pkColName {
-			pk = textPK(col, relCol)
-			pkCol = relCol.Name
-		}
-	}
-	return changed, pk, pkCol, nil
-}
-
-func extractPKFromTuple(tuple *pglogrepl.TupleData, rel *relationInfo) (pk, pkCol string, err error) {
-	if tuple == nil || len(rel.PKCols) == 0 {
-		return "", "", nil
-	}
-	pkColName := rel.PKCols[0]
-
-	for i, col := range tuple.Columns {
-		if i >= len(rel.Columns) {
-			break
-		}
 		relCol := rel.Columns[i]
-		if relCol.Name == pkColName {
-			return textPK(col, relCol), relCol.Name, nil
+		v, err := mapValue(relCol.DataType, col.Data, col.DataType == pglogrepl.TupleDataTypeNull)
+		if err != nil {
+			return nil, fmt.Errorf("column %q: %w", relCol.Name, err)
 		}
+		data[relCol.Name] = v
 	}
-	return "", "", fmt.Errorf("PK column %q not found in tuple", pkColName)
+	return data, nil
 }
 
-func textPK(col *pglogrepl.TupleDataColumn, relCol *pglogrepl.RelationMessageColumn) string {
-	if col.DataType == pglogrepl.TupleDataTypeNull {
+// primaryKey is empty when the tuple has no value for the key: it is absent,
+// NULL or an unchanged TOAST value.
+func primaryKey(tuple *pglogrepl.TupleData, rel *relationInfo) string {
+	if tuple == nil {
 		return ""
 	}
-	if col.DataType == pglogrepl.TupleDataTypeToast {
-		return ""
+	for i, col := range tuple.Columns {
+		if i < len(rel.Columns) && rel.Columns[i].Name == rel.PKCol {
+			return string(col.Data)
+		}
 	}
-
-	return string(col.Data)
+	return ""
 }

@@ -24,7 +24,7 @@ func mkMap(userID string, tables map[string][]string) *Whitelist {
 
 func assertDroppedChangeSanitized(t *testing.T, name string, out wal.Change) {
 	t.Helper()
-	if out.Schema != "" || out.Table != "" || out.Op != "" || out.PK != "" || out.PKCol != "" || out.Data != nil || out.Changed != nil {
+	if out.Schema != "" || out.Table != "" || out.Op != "" || out.PK != "" || out.PKCol != "" || out.Data != nil {
 		t.Errorf("%s: dropped change leaked identity/content: got %+v; want zero Change", name, out)
 	}
 }
@@ -36,17 +36,17 @@ func TestMapFilter_PreservesPK(t *testing.T) {
 	c := wal.Change{
 		Schema: "public", Table: "users", Op: wal.OpUpdate,
 		PK: "42", PKCol: "id",
-		Changed: map[string]any{"id": "42", "name": "Alice"},
+		Data: map[string]any{"id": "42", "name": "Alice"},
 	}
 	out, drop := m.Filter(c)
 	if drop {
-		t.Fatal("drop=true; want false (id is in whitelist and Changed; non-PK `name` survives)")
+		t.Fatal("drop=true; want false (id is in whitelist and Data; non-PK `name` survives)")
 	}
-	if got := out.Changed["id"]; got != "42" {
-		t.Errorf("Changed[id]: got %v; want \"42\"", got)
+	if got := out.Data["id"]; got != "42" {
+		t.Errorf("Data[id]: got %v; want \"42\"", got)
 	}
-	if got, present := out.Changed["name"]; !present || got != "Alice" {
-		t.Errorf("Changed[name]: got %v (present=%v); want \"Alice\" (whitelisted, must survive)", got, present)
+	if got, present := out.Data["name"]; !present || got != "Alice" {
+		t.Errorf("Data[name]: got %v (present=%v); want \"Alice\" (whitelisted, must survive)", got, present)
 	}
 }
 
@@ -77,14 +77,11 @@ func TestMapFilter_AllChangedColumnsHiddenIsSilentDrop(t *testing.T) {
 	c := wal.Change{
 		Schema: "public", Table: "users", Op: wal.OpUpdate,
 		PK: "42", PKCol: "id",
-		Changed: map[string]any{"name": "Alice"},
+		Data: map[string]any{"name": "Alice"},
 	}
 	out, drop := m.Filter(c)
 	if !drop {
 		t.Fatal("drop=false; want true (hidden-update-only with PK absent → silent drop)")
-	}
-	if out.Changed != nil {
-		t.Errorf("out.Changed=%v; want nil (must not leak on drop=true)", out.Changed)
 	}
 	if out.Data != nil {
 		t.Errorf("out.Data=%v; want nil (must not leak on drop=true)", out.Data)
@@ -99,14 +96,11 @@ func TestMapFilter_PKAloneInChangedIsSilentDrop(t *testing.T) {
 	c := wal.Change{
 		Schema: "public", Table: "users", Op: wal.OpUpdate,
 		PK: "42", PKCol: "id",
-		Changed: map[string]any{"id": "42", "secret": "redacted"},
+		Data: map[string]any{"id": "42", "secret": "redacted"},
 	}
 	out, drop := m.Filter(c)
 	if !drop {
 		t.Fatal("drop=false; want true (only PK survives after filter → silent drop)")
-	}
-	if out.Changed != nil {
-		t.Errorf("out.Changed=%v; want nil (must not leak on drop=true)", out.Changed)
 	}
 	if out.Data != nil {
 		t.Errorf("out.Data=%v; want nil (must not leak on drop=true)", out.Data)
@@ -121,14 +115,11 @@ func TestMapFilter_PGEmitsAllColumnsHiddenUpdateIsSilentDrop(t *testing.T) {
 	c := wal.Change{
 		Schema: "public", Table: "users", Op: wal.OpUpdate,
 		PK: "88", PKCol: "id",
-		Changed: map[string]any{"id": "88", "email": "old@x", "name": "NewName"},
+		Data: map[string]any{"id": "88", "email": "old@x", "name": "NewName"},
 	}
 	out, drop := m.Filter(c)
 	if !drop {
 		t.Fatal("drop=false; want true (PG-emits-all-cols update with PK-only whitelist must drop)")
-	}
-	if out.Changed != nil {
-		t.Errorf("out.Changed=%v; want nil (must not leak on drop=true)", out.Changed)
 	}
 	if out.Data != nil {
 		t.Errorf("out.Data=%v; want nil (must not leak on drop=true)", out.Data)
@@ -151,9 +142,22 @@ func TestMapFilter_DeleteUntouched(t *testing.T) {
 	if out.Schema != "public" || out.Table != "users" || out.PK != "42" || out.PKCol != "id" || out.Op != wal.OpDelete {
 		t.Errorf("DELETE Change scalar fields not preserved: %+v", out)
 	}
-	if out.Data != nil || out.Changed != nil {
-		t.Errorf("DELETE Change Data/Changed should be nil: Data=%v Changed=%v", out.Data, out.Changed)
+	if out.Data != nil {
+		t.Errorf("DELETE Change Data should be nil: %v", out.Data)
 	}
+}
+
+func TestMapFilter_UnknownOpDropped(t *testing.T) {
+	t.Parallel()
+	m := mkMap("u1", map[string][]string{"users": {"id", "name"}})
+	out, drop := m.Filter(wal.Change{
+		Schema: "public", Table: "users", Op: "merge", PK: "42", PKCol: "id",
+		Data: map[string]any{"id": "42", "name": "Alice"},
+	})
+	if !drop {
+		t.Error("drop=false; want true")
+	}
+	assertDroppedChangeSanitized(t, t.Name(), out)
 }
 
 func TestMapFilter_TableNotInMapReturnsDrop(t *testing.T) {
@@ -286,7 +290,7 @@ func TestMapFilter_DeleteNonWhitelistedTableDropped(t *testing.T) {
 			c: wal.Change{
 				Schema: "public", Table: "tasks", Op: wal.OpUpdate,
 				PK: "99", PKCol: "id",
-				Changed: map[string]any{"id": "99", "title": "Buy milk"},
+				Data: map[string]any{"id": "99", "title": "Buy milk"},
 			},
 		},
 	}
@@ -301,9 +305,6 @@ func TestMapFilter_DeleteNonWhitelistedTableDropped(t *testing.T) {
 			// Even if a caller ignored drop, no row content must leak.
 			if out.Data != nil {
 				t.Errorf("%s: out.Data=%v; want nil (no row-content leakage when drop=true)", tc.name, out.Data)
-			}
-			if out.Changed != nil {
-				t.Errorf("%s: out.Changed=%v; want nil (no row-content leakage when drop=true)", tc.name, out.Changed)
 			}
 			assertDroppedChangeSanitized(t, tc.name, out)
 		})

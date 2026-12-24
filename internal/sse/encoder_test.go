@@ -120,7 +120,7 @@ func TestEncoder_TxUpdate_MatchedSubset(t *testing.T) {
 
 	tx := buildTx(pglogrepl.LSN(0x100), 1, []wal.Change{
 		{Schema: "public", Table: "orders", Op: wal.OpInsert, PK: "1", Data: map[string]any{"id": "1"}},
-		{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "2", Changed: map[string]any{"name": "bob"}},
+		{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "2", Data: map[string]any{"name": "bob"}},
 		{Schema: "public", Table: "orders", Op: wal.OpInsert, PK: "3", Data: map[string]any{"id": "3"}},
 	})
 	ev := router.Event{Tx: tx, MatchedIndices: []int{1}}
