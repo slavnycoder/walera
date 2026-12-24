@@ -62,6 +62,19 @@ func serve(t *testing.T, srv *http.Server) (addr string) {
 	return ln.Addr().String()
 }
 
+func sseMux(cfg AppConfig) (*http.ServeMux, *limits.Limits) {
+	reg, lim, mux := metrics.New(), limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()}), http.NewServeMux()
+	sse.NewHandler(cfg.SSE, sse.Deps{
+		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
+		WAL:         connectedWAL{},
+		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
+		Limits:      lim,
+		Logger:      zerolog.Nop(),
+		Metrics:     reg,
+	}).Routes(mux)
+	return mux, lim
+}
+
 func TestHTTPServer_HeaderLimit(t *testing.T) {
 	addr := serve(t, newHTTPServer(AppConfig{SSE: sse.Defaults()}, http.NotFoundHandler()))
 	for size, want := range map[int]int{12 << 10: http.StatusNotFound, 32 << 10: http.StatusRequestHeaderFieldsTooLarge} {
@@ -101,15 +114,7 @@ func TestHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 			cfg.Auth.BackendURL = backend.URL
 			cfg.SSE.WriteTimeout = 300 * time.Millisecond
 			cfg.Limits.GlobalConcurrent = 1
-			reg, lim, mux := metrics.New(), limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()}), http.NewServeMux()
-			sse.NewHandler(cfg.SSE, sse.Deps{
-				Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
-				WAL:         connectedWAL{},
-				Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
-				Limits:      lim,
-				Logger:      zerolog.Nop(),
-				Metrics:     reg,
-			}).Routes(mux)
+			mux, lim := sseMux(cfg)
 
 			conn, err := net.Dial("tcp", serve(t, newHTTPServer(cfg, mux)))
 			if err != nil {
@@ -231,15 +236,7 @@ func TestHTTPServer_SlowBackendStillOpens(t *testing.T) {
 	cfg := AppConfig{Auth: auth.Defaults(), SSE: sse.Defaults(), Limits: limits.Defaults()}
 	cfg.Auth.BackendURL = backend.URL
 	cfg.SSE.WriteTimeout = 200 * time.Millisecond
-	reg, mux := metrics.New(), http.NewServeMux()
-	sse.NewHandler(cfg.SSE, sse.Deps{
-		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
-		WAL:         connectedWAL{},
-		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
-		Limits:      limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()}),
-		Logger:      zerolog.Nop(),
-		Metrics:     reg,
-	}).Routes(mux)
+	mux, _ := sseMux(cfg)
 	addr := serve(t, newHTTPServer(cfg, mux))
 
 	http2 := new(http.Protocols)
