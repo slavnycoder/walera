@@ -24,3 +24,8 @@ linters:
           - errcheck
           - gosec
           - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

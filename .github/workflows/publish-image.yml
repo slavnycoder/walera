@@ -1,27 +1,5 @@
-# =============================================================================
-# .github/workflows/publish-image.yml — multi-arch image publish to GHCR.
-#
-# Triggered by:
-#   - Tag push matching `v*` (e.g. `v1.2.3`)               → versioned + latest
-#   - Manual `workflow_dispatch` with a `version` input    → versioned only
-#
-# Builds linux/amd64 + linux/arm64 from the root Dockerfile, signs in to GHCR
-# with the workflow's GITHUB_TOKEN, and pushes the following tags
-# (driven by docker/metadata-action; the leading `v` is stripped):
-#
-#   ghcr.io/<owner>/walera:1.2.3
-#   ghcr.io/<owner>/walera:1.2
-#   ghcr.io/<owner>/walera:1
-#   ghcr.io/<owner>/walera:latest        (v* tag pushes without a `-`)
-#
-# A pre-release tag (e.g. `v1.2.3-rc.1`) gets only `:1.2.3-rc.1`; it moves
-# neither `latest` nor the major/minor tags.
-#
-# The `VERSION` build-arg is forwarded into the Dockerfile so the binary
-# carries the release tag in `main.version` (see `-X main.version=...`) and
-# logs it at startup.
-# =============================================================================
-
+# A tag `v1.2.3` pushes the image tags 1.2.3, 1.2, 1 and latest; a pre-release such as
+# `v1.2.3-rc.1` only its own. A manual run never moves latest.
 name: Publish Image
 
 on:
