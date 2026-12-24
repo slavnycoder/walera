@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: a saved row was gone from the screen while another write to the same
+  collection was still pending.
+
 ## 0.2.0
 
 - **Breaking:** `tables` is a list of names; `parse` and `key` stand beside it, as in

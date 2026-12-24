@@ -86,6 +86,75 @@ test("a failed write is rolled back", async (t) => {
   assert.deepEqual(plain(orders), [order]);
 });
 
+/** Writes to `items` whose API calls the test finishes, in the order they were made. */
+async function overlapping(t: TestContext) {
+  const base = await live(t);
+  const { source, items } = base;
+  const replies: Array<{ respond(txId: string): void; fail(error: Error): void }> = [];
+  const add = createOptimisticAction<{ id: number; title: string }>({
+    onMutate: (row) => void items.insert({ ...row, order_id: 1 }),
+    mutationFn: async () =>
+      source.synced(await new Promise<string>((respond, fail) => void replies.push({ respond, fail }))),
+  });
+  return { ...base, add, replies, titles: () => plain(items).map((row) => (row as { title: string }).title).sort() };
+}
+
+const timers = () => new Promise((resolve) => setTimeout(resolve, 5));
+const a = { id: 8, order_id: 1, title: "A" };
+const b = { id: 9, order_id: 1, title: "B" };
+
+test("a saved row stays while another write is pending", async (t) => {
+  const { server, items, add, replies, titles } = await overlapping(t);
+  const first = add({ id: -1, title: "A" });
+  const second = add({ id: -2, title: "B" });
+  server.last.tx(5, put("insert", "items", a));
+  await settle();
+  replies[0]!.respond("5");
+  await first.when("settled");
+  await timers();
+  assert.deepEqual(titles(), ["A", "B", "Milk"]);
+  server.last.tx(6, put("insert", "items", b));
+  await settle();
+  replies[1]!.respond("6");
+  await second.when("settled");
+  await timers();
+  assert.deepEqual(plain(items), [milk, a, b]);
+});
+
+test("a saved row stays when the other write fails", async (t) => {
+  const { server, items, add, replies, titles } = await overlapping(t);
+  const first = add({ id: -1, title: "A" });
+  const second = add({ id: -2, title: "B" });
+  server.last.tx(5, put("insert", "items", a));
+  await settle();
+  replies[0]!.respond("5");
+  await first.when("settled");
+  await timers();
+  assert.deepEqual(titles(), ["A", "B", "Milk"]);
+  replies[1]!.fail(new Error("409"));
+  await assert.rejects(second.when("settled"), /409/);
+  await timers();
+  assert.deepEqual(plain(items), [milk, a]);
+});
+
+test("a cleanup right after synced() leaves nothing behind", async (t) => {
+  const { server, source, orders, items, add, replies } = await overlapping(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const pending = add({ id: -2, title: "B" });
+  server.last.tx(5, put("insert", "items", a));
+  await settle();
+  await source.synced("5"); // the change is held, and the timer has not run
+  await Promise.all([orders.cleanup(), items.cleanup()]);
+  await timers();
+  assert.equal(items.size, 0);
+  assert.ok(server.requests.every((request) => request.signal.aborted));
+  replies[0]!.respond("6");
+  await pending.when("settled");
+  await timers();
+  assert.equal(server.requests.length, 1);
+  assert.equal(logged.mock.callCount(), 0);
+});
+
 test("a saved write does not fail when the client stops", async (t) => {
   const tick = fakeTime(t);
   const { server, items, addItem, respond } = await screen(t);

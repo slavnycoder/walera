@@ -103,8 +103,9 @@ and `onDelete`; otherwise the old rows show again until the change arrives.
   `order.addItem("Milk").when("settled").catch(showError)`.
 - `synced` does not reject when the client stops: the write itself has succeeded.
 - Until the function returns, TanStack DB holds back other changes to the
-  collections the edit touched. If Walera is unreachable, the edit stays on the
-  screen until the client is connected again.
+  collections the edit touched. Make `source.synced(tx_id)` the last thing it
+  does, or the new row can show twice for a moment. If Walera is unreachable, the
+  edit stays on the screen until the client is connected again.
 
 ## States and errors
 

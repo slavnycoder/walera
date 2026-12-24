@@ -27,6 +27,7 @@ interface Run {
   table: string;
   params: SyncParams;
   filled?: boolean; // took a snapshot
+  held?: Promise<void>; // the last commit, while its rows are not visible
 }
 
 /** `commit` and `markReady` rethrow what the application's code throws: a listener, or `compare` while rows are applied. */
@@ -50,7 +51,14 @@ function deliver(run: Run, messages: Message[], snapshot: boolean): void {
     guard(() => params.commit(cancel.signal));
     throw error;
   }
-  guard(() => params.commit());
+  guard(() => {
+    const receipt = params.commit();
+    run.held = receipt === true ? undefined : receipt;
+    const seen = () => {
+      if (run.held === receipt) run.held = undefined;
+    };
+    if (receipt !== true) receipt.then(seen, seen);
+  });
   if (!snapshot) return;
   run.filled = true;
   guard(() => params.markReady());
@@ -188,6 +196,13 @@ export function createSource<T extends { [K in keyof T]: object }>(options: Sour
       if (txId != null) BigInt(txId); // a malformed id is the caller's bug: throw
       // Rejecting would roll a saved write back on the screen.
       await connection?.synced(txId).catch(() => {});
+      // While another write to a collection is pending, TanStack DB holds back every
+      // change but a snapshot. The row just saved would be gone from the screen until then.
+      setTimeout(() => {
+        for (const run of [...runs]) {
+          if (run.held && rows) guard(() => deliver(run, inserts(run.table), true));
+        }
+      });
     },
   };
 }
