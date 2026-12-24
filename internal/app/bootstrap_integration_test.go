@@ -3,6 +3,7 @@
 package app
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/walera/walera/internal/wal"
 )
 
 func bootPGSuper(t *testing.T) (host string, port string) {
@@ -83,9 +86,49 @@ func TestPublicationHasSchemas_RealPG(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]bool{"pub_schema": true, "pub_list": false} {
-		exists, _, got, err := lookupPublication(ctx, conn, name)
+		exists, _, got, _, err := lookupPublication(ctx, conn, name)
 		if err != nil || !exists || got != want {
 			t.Errorf("%s: exists = %v, schemas = %v, %v; want true, %v, nil", name, exists, got, err, want)
+		}
+	}
+}
+
+func TestPublicationLeavesOutChanges_RealPG(t *testing.T) {
+	host, port := bootPGSuper(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	conn := connAs(t, ctx, dsnFor(host, port, "walera", "walera"))
+	for _, ddl := range []string{
+		"CREATE TABLE public.t1 (id int primary key, note text)",
+		"CREATE TABLE public.t2 (id int primary key)",
+		"CREATE PUBLICATION pub_default FOR TABLE public.t1 (id), public.t2",
+		"CREATE PUBLICATION pub_insert FOR TABLE public.t1, public.t2 WITH (publish = 'insert')",
+		"CREATE PUBLICATION pub_no_insert FOR TABLE public.t1, public.t2 WITH (publish = 'update, delete, truncate')",
+		"CREATE PUBLICATION pub_where FOR TABLE public.t1, public.t2 WHERE (id > 4711)",
+	} {
+		if _, err := conn.Exec(ctx, ddl); err != nil {
+			t.Fatalf("%s: %v", ddl, err)
+		}
+	}
+	for _, tc := range []struct{ publication, want string }{ // "" for no warning
+		{"pub_walera", ""}, // created here
+		{"pub_walera", ""}, // and found by the next start
+		{"pub_default", ""},
+		{"pub_insert", `["update","delete"]`},
+		{"pub_no_insert", `["insert"]`},
+		{"pub_where", `["rows outside WHERE"]`},
+	} {
+		var log bytes.Buffer
+		cfg := wal.Config{PublicationName: tc.publication, Tables: []string{"public.t1", "public.t2"}}
+		if err := bootstrapPublication(ctx, conn, cfg, zerolog.New(&log)); err != nil {
+			t.Fatalf("%s: %v", tc.publication, err)
+		}
+		got := log.String()
+		if warned := strings.Contains(got, `"level":"warn"`); warned != (tc.want != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: log = %s; want a warning only for %q", tc.publication, got, tc.want)
+		}
+		if strings.Contains(got, "4711") {
+			t.Errorf("%s: log = %s; shows the filter", tc.publication, got)
 		}
 	}
 }

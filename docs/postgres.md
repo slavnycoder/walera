@@ -85,6 +85,11 @@ or set `WALERA_TABLES=public.items,public.item_tags` and Walera runs exactly
 that statement on first start, when the publication does not exist yet.
 `TRUNCATE` is never streamed.
 
+A publication of your own must publish `insert`, `update` and `delete`, and have no
+`WHERE`. Otherwise Walera cannot see that a transaction changed a second row of a table,
+and that row's children can reach the subscribers of the first. Walera logs a warning at
+startup and keeps running.
+
 Add or remove tables later with `ALTER PUBLICATION walera_pub ADD TABLE …` /
 `DROP TABLE …`. Walera does not change an existing publication.
 

@@ -127,7 +127,7 @@ itself, **every time a stream opens, automatic reconnects included**:
 | `slow_consumer` | The client did not keep up (its queue filled up). |
 | `tx_too_large` | A transaction had more than 10,000 changes for this subscriber, or its frame exceeded 10 MiB. |
 | `replication_gap` | Walera started a new replication slot, usually after losing the connection to PostgreSQL; changes committed before it were not streamed. Also when a change this subscriber may see could not be decoded. While the connection is down, open streams stay and carry only heartbeats; new ones get `503`. |
-| `multi_root` | A transaction changed two rows of the subscribed table (row streams only). |
+| `multi_root` | A transaction changed two rows of the subscribed table (row streams only). Walera sees this only if the [publication](postgres.md#publication) leaves no changes out. |
 | `grants_changed` | A permission refresh returned a different set of tables or columns. |
 
 After any of these, or when the connection drops without one, reconnect: a

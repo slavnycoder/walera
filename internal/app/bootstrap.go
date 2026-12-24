@@ -159,21 +159,25 @@ func verifyReplicationRole(ctx context.Context, conn bootstrapDB, logger zerolog
 	return nil
 }
 
-// lookupPublication reports whether the publication exists and whether it
-// covers more than listed tables: FOR ALL TABLES or FOR TABLES IN SCHEMA.
-func lookupPublication(ctx context.Context, conn bootstrapDB, name string) (exists, allTables, hasSchemas bool, err error) {
+// lookupPublication reports whether the publication exists, whether it covers
+// more than listed tables (FOR ALL TABLES or FOR TABLES IN SCHEMA), and which
+// changes of its tables it leaves out.
+func lookupPublication(ctx context.Context, conn bootstrapDB, name string) (exists, allTables, hasSchemas bool, leftOut []string, err error) {
 	err = conn.QueryRow(ctx,
-		"SELECT puballtables, EXISTS(SELECT 1 FROM pg_publication_namespace pn WHERE pn.pnpubid = p.oid) "+
+		"SELECT puballtables, EXISTS(SELECT 1 FROM pg_publication_namespace pn WHERE pn.pnpubid = p.oid), "+
+			"array_remove(ARRAY[CASE WHEN NOT pubinsert THEN 'insert' END, CASE WHEN NOT pubupdate THEN 'update' END, "+
+			"CASE WHEN NOT pubdelete THEN 'delete' END, CASE WHEN EXISTS(SELECT 1 FROM pg_publication_rel pr "+
+			"WHERE pr.prpubid = p.oid AND pr.prqual IS NOT NULL) THEN 'rows outside WHERE' END], NULL) "+
 			"FROM pg_publication p WHERE pubname = $1",
 		name,
-	).Scan(&allTables, &hasSchemas)
+	).Scan(&allTables, &hasSchemas, &leftOut)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, false, nil
+		return false, false, false, nil, nil
 	}
 	if err != nil {
-		return false, false, false, fmt.Errorf("publication existence check failed (%s): %w", name, err)
+		return false, false, false, nil, fmt.Errorf("publication existence check failed (%s): %w", name, err)
 	}
-	return true, allTables, hasSchemas, nil
+	return true, allTables, hasSchemas, leftOut, nil
 }
 
 // createdMeanwhile reports whether CREATE PUBLICATION failed because another
@@ -187,7 +191,7 @@ func createdMeanwhile(err error) bool {
 // missing and WALERA_TABLES lists tables, creates it FOR TABLE. Publications
 // that stream more than a table list are refused.
 func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config, logger zerolog.Logger) error {
-	exists, allTables, hasSchemas, err := lookupPublication(ctx, conn, cfg.PublicationName)
+	exists, allTables, hasSchemas, leftOut, err := lookupPublication(ctx, conn, cfg.PublicationName)
 	if err != nil {
 		return err
 	}
@@ -209,7 +213,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 		logger.Info().Str("publication", cfg.PublicationName).Msg("creating the publication; waiting for locks on its tables")
 		_, createErr := conn.Exec(ctx, ddl)
 		if createdMeanwhile(createErr) {
-			if exists, allTables, hasSchemas, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
+			if exists, allTables, hasSchemas, leftOut, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
 				return err
 			}
 		}
@@ -244,6 +248,11 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 		return fmt.Errorf("publication %q has no tables — add tables with ALTER PUBLICATION %s ADD TABLE <list>", cfg.PublicationName, cfg.PublicationName)
 	}
 	logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(published)).Msg("publication check passed")
+	if len(leftOut) > 0 {
+		// The multi_root guard cannot see a second row that PostgreSQL does not send.
+		logger.Warn().Str("publication", cfg.PublicationName).Strs("left_out", leftOut).
+			Msg("the publication leaves out changes; child rows of one row can reach the subscribers of another (docs/postgres.md#publication)")
+	}
 	if len(cfg.Tables) > 0 {
 		bootstrapVerifyTables(cfg.PublicationName, cfg.Tables, published, logger)
 	}

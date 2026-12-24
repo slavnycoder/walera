@@ -87,6 +87,9 @@ Nothing to do for these:
 - Walera warns at startup when the connection to PostgreSQL does not verify the server
   ([docs/postgres.md](docs/postgres.md#tls)), and when a publication it has just created
   differs from `WALERA_TABLES`, as with a partitioned table.
+- It also warns about a publication with a `WHERE`, or without `insert`, `update` or
+  `delete`: child rows of one row can then reach the subscribers of another
+  ([docs/postgres.md](docs/postgres.md#publication)).
 - Messages of Go's HTTP server are JSON lines like the rest of the log.
 - Streams and refusals are sent with `Cache-Control: no-store`.
 

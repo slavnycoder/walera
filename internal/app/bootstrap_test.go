@@ -61,7 +61,7 @@ func (r fakeRow) Scan(dest ...any) error {
 	if r.err != nil {
 		return r.err
 	}
-	for i := range dest {
+	for i := range r.values { // the last columns may be left out: they stay empty
 		reflect.ValueOf(dest[i]).Elem().Set(reflect.ValueOf(r.values[i]))
 	}
 	return nil
@@ -284,6 +284,39 @@ func TestBootstrapPublication_Aliases(t *testing.T) {
 			}
 			if len(db.execSQL) != tc.creates {
 				t.Errorf("exec = %q; want %d statements", db.execSQL, tc.creates)
+			}
+		})
+	}
+}
+
+// What the publication leaves out cannot close a stream with multi_root.
+func TestBootstrapPublication_WarnsAboutChangesLeftOut(t *testing.T) {
+	missing := fakeRow{err: pgx.ErrNoRows}
+	partial := fakeRow{values: []any{false, false, []string{"delete", "rows outside WHERE"}}}
+	for name, tc := range map[string]struct {
+		answers   []fakeRow
+		createErr error
+		warn      bool
+	}{
+		"existing, complete":          {answers: []fakeRow{{values: []any{false, false, []string{}}}}},
+		"existing, partial":           {answers: []fakeRow{partial}, warn: true},
+		"created":                     {answers: []fakeRow{missing}},
+		"created by another, partial": {answers: []fakeRow{missing, partial}, createErr: &pgconn.PgError{Code: "42710"}, warn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := &fakeBootstrapDB{rowResults: tc.answers, published: []string{"public.a"}, execErr: tc.createErr}
+			var log bytes.Buffer
+			if err := bootstrapPublication(t.Context(), db, wal.Config{PublicationName: "pub", Tables: []string{"public.a"}}, zerolog.New(&log).Level(zerolog.WarnLevel)); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.warn {
+				if log.Len() > 0 {
+					t.Errorf("log = %s; want no warning", &log)
+				}
+				return
+			}
+			if got := log.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"publication":"pub","left_out":["delete","rows outside WHERE"]`) {
+				t.Errorf("log = %s; want one warning with the publication and what it leaves out", got)
 			}
 		})
 	}
