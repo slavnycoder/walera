@@ -655,6 +655,24 @@ func TestBroadcaster_MultiRoot_OneWarningPerSubscriber(t *testing.T) {
 	}
 }
 
+// An empty text primary key is a root like any other.
+func TestBroadcaster_MultiRoot_EmptyPKFirst(t *testing.T) {
+	t.Parallel()
+	b, _ := mkBroadcaster(10000)
+	sub := mkExactSub("todo_lists", "42")
+	b.Register(sub.Subscriber)
+
+	b.routeTx(mkTx(pglogrepl.LSN(0x4050), 405,
+		mkChange(wal.OpUpdate, "public", "todo_lists", ""),
+		mkChange(wal.OpUpdate, "public", "todo_lists", "42"),
+	))
+
+	expectNoFrame(t, sub)
+	if got := sub.Reason(); got != "multi_root" {
+		t.Errorf("Reason = %q; want multi_root", got)
+	}
+}
+
 // A dropped sub stays indexed until its stream deregisters; routing must skip it
 // instead of logging multi_root for every such tx.
 func TestBroadcaster_DroppedSubscriber_Skipped(t *testing.T) {
@@ -771,6 +789,10 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 		}
 
 		b.routeTx(mkTx(commit, 1, mkChange(wal.OpUpdate, "public", "users", "42")))
+		if n := len(late.frames); n != 0 {
+			t.Fatalf("late: %d frames at its start position; want 0", n)
+		}
+		b.routeTx(mkTx(commit+1, 2, mkChange(wal.OpUpdate, "public", "users", "42")))
 
 		for _, want := range []struct {
 			name   string
@@ -778,8 +800,8 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 			frames int
 			reason string
 		}{
-			{"healthy", healthy, 1, ""},
-			{"late", late, 0, ""},
+			{"healthy", healthy, 2, ""},
+			{"late", late, 1, ""},
 			{"full", full, 1, "slow_consumer"}, // the frame that filled it
 		} {
 			if n, reason := len(want.sub.frames), want.sub.Reason(); n != want.frames || reason != want.reason {
