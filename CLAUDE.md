@@ -54,7 +54,8 @@ HTTP is stdlib `net/http` (`http.ServeMux` patterns, h2c); no web framework.
 `clients/js` holds the npm packages, TypeScript and ESM: `client`
 (`@walera/client`, no runtime dependencies) and `tanstack-db`
 (`@walera/tanstack-db`, collections on top of it). They are released together,
-with one version and tag (`js-v*`); each has its own `CHANGELOG.md`.
+with one version and tag (`js-v*`); each has its own `CHANGELOG.md`. The server and
+the packages share the minor version, patches are separate.
 
 ## Commands
 

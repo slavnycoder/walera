@@ -6,11 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Before 1.0.0 a minor version may break compatibility.
 
+Walera and its JavaScript packages, `@walera/client` and `@walera/tanstack-db`, share the
+minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
+
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-24
+## [0.2.0] - 2026-12-24
 
-First public version.
+First public version, numbered like the JavaScript packages.
 
 - Streams of one row with its children, or of a whole table, over Server-Sent Events: one
   frame per committed transaction, cut down to the columns the user may see
