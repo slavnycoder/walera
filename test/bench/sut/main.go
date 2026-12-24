@@ -40,8 +40,8 @@ func main() {
 		logger.Fatal().Err(err).Msg("pprof")
 	}()
 
-	logger = logger.Level(cfg.LogLevel)
 	app.FitMemory(cfg, logger)
+	logger = logger.Level(cfg.LogLevel)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := app.PrepareDatabase(ctx, cfg.WAL, logger); err != nil {
