@@ -80,7 +80,11 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 				"has a parameter without a value", "write & in the password as %26")
 		}
 	}
-	query := u.Query()
+	query, err := url.ParseQuery(u.RawQuery) // u.Query drops what it cannot read
+	if err != nil {
+		return "", "", config.FormatError("WALERA_DATABASE_URL",
+			"has a parameter that cannot be read", "write ; as %3B and % as %25")
+	}
 	for key := range query {
 		if strings.EqualFold(key, "replication") {
 			query.Del(key)

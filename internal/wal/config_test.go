@@ -133,6 +133,19 @@ func TestDeriveDSNs_ParameterWithoutValue(t *testing.T) {
 	}
 }
 
+// net/url drops such a parameter without a word, a password or sslmode included.
+func TestDeriveDSNs_UnreadableParameter(t *testing.T) {
+	for _, url := range []string{"postgres://u@h/db?password=ab;s3cret&sslmode=disable", "postgres://u@h/db?sslmode=verify-full;s3cret=1", "postgres://u@h/db?password=%zzs3cret"} {
+		_, _, err := wal.DeriveDSNs(url)
+		if err == nil || !strings.Contains(err.Error(), "%3B") || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("err = %v; want a hint about %%3B without the text itself", err)
+		}
+	}
+	if _, repl, err := wal.DeriveDSNs("postgres://u@h/db?password=ab%3Bcd"); err != nil || !strings.Contains(repl, "ab%3Bcd") {
+		t.Errorf("escaped: %v; want it accepted", err)
+	}
+}
+
 func TestValidate_Rejects(t *testing.T) {
 	cases := []struct {
 		name   string

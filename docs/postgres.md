@@ -39,6 +39,15 @@ needs no `SELECT` privilege. To let Walera create the publication (see below),
 the role must also own the tables and have `CREATE` on the database;
 otherwise create the publication yourself.
 
+## TLS
+
+Every change of the published tables travels over the connection to PostgreSQL. Unless
+both sides share a host or a private network, add `sslmode=verify-full` to
+`WALERA_DATABASE_URL`, with `sslrootcert` if the certificate is not from a public
+authority. Without `sslmode` the connection may fall back to plain text, and `require`
+does not check who answers. Walera logs a warning at startup when the server is not
+verified; it is harmless on a private network.
+
 ## Tables
 
 Each streamed table needs:
@@ -104,7 +113,8 @@ In order; any failure stops startup with a message that says how to fix it:
 
 1. The server is PostgreSQL 15 or newer. `wal_level` is `logical`, or `replica` on
    PostgreSQL 19 and newer; `max_replication_slots` and `max_wal_senders` are at least 1.
-2. The role has `REPLICATION` or is a superuser.
+2. The role that logs in has `REPLICATION` or is a superuser. A role it switches to
+   (`ALTER ROLE … SET role`) does not count.
 3. The publication exists, or `WALERA_TABLES` is set so Walera can create it.
 4. The publication is not `FOR ALL TABLES` and does not include
    `FOR TABLES IN SCHEMA`. Both would stream tables nobody chose, including ones
@@ -113,7 +123,13 @@ In order; any failure stops startup with a message that says how to fix it:
 6. Every table with an [alias](../README.md#table-aliases) is in the publication, and no
    other table in it has a name that is an alias.
 
-If `WALERA_TABLES` is set and an existing publication lists different
+Connecting may take 30 s per address, or a shorter `connect_timeout` in
+`WALERA_DATABASE_URL`, and after that all checks together 30 s. Then Walera exits and names
+the step it waited for. Creating the publication can wait
+that long for locks on its tables: look for a migration, `CREATE INDEX` or `VACUUM` in
+`pg_stat_activity`. Ordinary writes do not block it.
+
+If `WALERA_TABLES` is set and the publication lists different
 tables, Walera logs a warning naming the missing and extra tables and keeps
 running with the publication as it is.
 

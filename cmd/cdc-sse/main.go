@@ -103,14 +103,20 @@ func healthcheckTarget(addr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-func runHealthcheckProbe(configFile string) {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + healthcheckTarget(app.ListenAddr(configFile)) + "/healthz") //nolint:gosec // G704: self-probe, address from our own config
+// No proxy: the probe asks this very container.
+var probeClient = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}
+
+func healthy(url string) bool {
+	resp, err := probeClient.Get(url) //nolint:gosec // G704: self-probe, address from our own config
 	if err != nil {
-		os.Exit(1)
+		return false
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	return resp.StatusCode == http.StatusOK
+}
+
+func runHealthcheckProbe(configFile string) {
+	if !healthy("http://" + healthcheckTarget(app.ListenAddr(configFile)) + "/healthz") {
 		os.Exit(1)
 	}
 	os.Exit(0)

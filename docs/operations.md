@@ -146,7 +146,9 @@ Connecting again gives up after 30 s per address, or after a shorter `connect_ti
 in `WALERA_DATABASE_URL`, and is repeated. Creating the slot after that has no limit,
 since it waits for open transactions; the endpoints answer `503` meanwhile.
 
-At startup and after a reconnect the endpoints stay `503` until the new slot
+The port opens only after the
+[startup checks](postgres.md#what-walera-checks-at-startup): until then probes get no
+connection. From then on, and after a reconnect, the endpoints stay `503` until the new slot
 exists. PostgreSQL creates it only after the write transactions open at that
 moment have finished, so one long transaction delays it
 (log: `creating replication slot; waiting for open transactions to finish`).
@@ -272,6 +274,9 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
+| `connecting to PostgreSQL for the startup checks` | info | If nothing follows, PostgreSQL does not answer. Walera gives up after 30 s per address. |
+| `the connection to PostgreSQL does not verify the server; set sslmode=verify-full (docs/postgres.md#tls)` | warn | Somebody in the network could read or change what PostgreSQL sends. Harmless on a private network (see [docs/postgres.md](postgres.md#tls)). |
+| `creating the publication; waiting for locks on its tables` | info | If `publication created` does not follow, another transaction holds a lock on one of the tables. Walera gives up 30 s after the checks began. |
 | `WAL reader: transient error; reconnecting` | warn | Replication connection lost, not established, or without any answer from PostgreSQL for 60 s; or PostgreSQL reported an error, for example that the publication is missing (SQLSTATE `55000`, up to PostgreSQL 17 `42704`). An error that PostgreSQL reports in the running replication is logged with its SQLSTATE only, since its text can quote row data: look in the PostgreSQL log. Errors of connecting are logged in full. Streams are closed with `replication_gap` once it is back. |
 | `creating replication slot; waiting for open transactions to finish` | info | Nothing is streamed until `replication started`. If that takes long, look for a long write transaction in `pg_stat_activity`. |
 | `replication gap: subscribers dropped` | warn | A new replication slot was created and `subscribers` streams, including those still opening, were closed (see [Health and readiness](#health-and-readiness)). |

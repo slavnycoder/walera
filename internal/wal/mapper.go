@@ -32,14 +32,16 @@ var arrayElementOID = map[uint32]uint32{
 // the database, the role or WALERA_DATABASE_URL sets. client_min_messages lets
 // runLoop see the warning about a missing publication. wal_sender_timeout bounds
 // PostgreSQL's silence: decoding a large transaction, it looks for our requests at
-// least every half of it (see maxSilentIntervals).
+// least every half of it (see maxSilentIntervals). lock_timeout would cut off the
+// wait for open transactions when the slot is created.
 const sessionSettings = `SET datestyle = 'ISO';
 SET intervalstyle = 'iso_8601';
 SET timezone = 'UTC';
 SET bytea_output = 'hex';
 SET extra_float_digits = 1;
 SET client_min_messages = 'warning';
-SET wal_sender_timeout = '60s';`
+SET wal_sender_timeout = '60s';
+SET lock_timeout = 0;`
 
 // mapValue's errors are logged, so they never carry the value, nor wrap an
 // error that quotes it.

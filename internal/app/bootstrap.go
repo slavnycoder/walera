@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,15 +25,57 @@ type bootstrapDB interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+// startupTimeout bounds connecting (per address), and then all checks together.
+// CREATE PUBLICATION waits for locks on its tables, which may never end.
+var startupTimeout = 30 * time.Second
+
 // PrepareDatabase checks PostgreSQL and creates a missing publication, over a
 // connection of its own that nothing needs afterwards.
 func PrepareDatabase(ctx context.Context, cfg wal.Config, logger zerolog.Logger) error {
-	conn, err := pgx.Connect(ctx, cfg.PostgresDSN)
+	connCfg, err := pgx.ParseConfig(cfg.PostgresDSN)
 	if err != nil {
 		return fmt.Errorf("connect to PostgreSQL: %w", config.ConnectError(err))
 	}
-	defer conn.Close(context.Background()) //nolint:errcheck
+	if connCfg.ConnectTimeout == 0 || connCfg.ConnectTimeout > startupTimeout {
+		connCfg.ConnectTimeout = startupTimeout
+	}
+	if !verifiesServer(connCfg) {
+		logger.Warn().Msg("the connection to PostgreSQL does not verify the server; set sslmode=verify-full (docs/postgres.md#tls)")
+	}
+	logger.Info().Msg("connecting to PostgreSQL for the startup checks")
+	conn, err := pgx.ConnectConfig(ctx, connCfg)
+	if err != nil {
+		return fmt.Errorf("connect to PostgreSQL: %w", config.ConnectError(err))
+	}
+	defer func() {
+		_ = conn.Close(context.Background())
+		// After a timeout pgx cancels the statement in the background. Without that
+		// PostgreSQL keeps waiting for the locks, one connection more per restart.
+		select {
+		case <-conn.PgConn().CleanupDone():
+		case <-time.After(2 * time.Second):
+		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
 	return prepareDatabase(ctx, cfg, logger, conn)
+}
+
+// verifiesServer reports whether nobody can read or change what PostgreSQL
+// sends: TLS with a checked certificate on every address, or no network at all.
+func verifiesServer(cfg *pgx.ConnConfig) bool {
+	safe := func(host string, t *tls.Config) bool {
+		if strings.HasPrefix(host, "/") || host == "localhost" || net.ParseIP(host).IsLoopback() {
+			return true
+		}
+		return t != nil && (!t.InsecureSkipVerify || t.VerifyPeerCertificate != nil || t.VerifyConnection != nil)
+	}
+	for _, f := range cfg.Fallbacks {
+		if !safe(f.Host, f.TLSConfig) {
+			return false
+		}
+	}
+	return safe(cfg.Host, cfg.TLSConfig)
 }
 
 func prepareDatabase(ctx context.Context, cfg wal.Config, logger zerolog.Logger, conn bootstrapDB) error {
@@ -91,8 +136,9 @@ func verifyReplicationRole(ctx context.Context, conn bootstrapDB, logger zerolog
 		rolreplication bool
 		rolsuper       bool
 	)
+	// PostgreSQL checks the login role; ALTER ROLE … SET role changes only current_user.
 	if err := conn.QueryRow(ctx,
-		"SELECT rolname, rolreplication, rolsuper FROM pg_roles WHERE rolname = current_user",
+		"SELECT rolname, rolreplication, rolsuper FROM pg_roles WHERE rolname = session_user",
 	).Scan(&rolname, &rolreplication, &rolsuper); err != nil {
 		return fmt.Errorf("failed to verify role replication attribute: %w", err)
 	}
@@ -159,27 +205,21 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config,
 			"CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete')",
 			cfg.PublicationName, strings.Join(cfg.Tables, ", "),
 		)
+		logger.Info().Str("publication", cfg.PublicationName).Msg("creating the publication; waiting for locks on its tables")
 		_, createErr := conn.Exec(ctx, ddl)
-		if createErr == nil {
-			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
-			if len(cfg.Aliases) == 0 {
-				return nil
-			}
-			published, err := publicationTables(ctx, conn, cfg.PublicationName)
-			if err != nil {
-				return fmt.Errorf("aliases cannot be checked: %w", err)
-			}
-			return cfg.Aliases.CheckTables(published)
-		}
 		if createdMeanwhile(createErr) {
 			if exists, allTables, hasSchemas, err = lookupPublication(ctx, conn, cfg.PublicationName); err != nil {
 				return err
 			}
 		}
-		if !exists {
+		switch {
+		case createErr == nil:
+			logger.Info().Str("publication", cfg.PublicationName).Int("table_count", len(cfg.Tables)).Msg("publication created")
+		case exists:
+			logger.Info().Str("publication", cfg.PublicationName).Msg("publication was just created by another instance; checking it")
+		default:
 			return fmt.Errorf("failed to create publication %q: %w", cfg.PublicationName, createErr)
 		}
-		logger.Info().Str("publication", cfg.PublicationName).Msg("publication was just created by another instance; checking it")
 	}
 	if allTables {
 		return fmt.Errorf(

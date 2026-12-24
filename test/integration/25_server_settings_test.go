@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // pgoutput prints values by the settings of the session, which a database can
@@ -96,4 +98,51 @@ func Test25SQLASCIIDatabase(t *testing.T) {
 			t.Errorf("s = %q; want %q", got, want)
 		}
 	}
+}
+
+// Creating the slot waits for open transactions as for a lock.
+func Test25LockTimeout(t *testing.T) {
+	t.Parallel()
+	pg := NewPG(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	mustExec(ctx, t, pg, "ALTER DATABASE walera_test SET lock_timeout = '200ms'")
+	conn, err := pgx.Connect(ctx, pg.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx) //nolint:errcheck
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO users (email) VALUES ('a')"); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := SpawnBinary(t, pg.DSN, pg.ReplicationDSN(), NewMockAuth(t).URL())
+	bin.WaitForStderr(t, "creating replication slot", 15*time.Second)
+	time.Sleep(2 * time.Second)
+	if out := bin.Stderr(); strings.Contains(out, "55P03") {
+		t.Errorf("lock_timeout ended the creation of the slot; stderr:\n%s", out)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	bin.WaitForReplication(t, 15*time.Second)
+}
+
+// PostgreSQL wants REPLICATION of the role that logs in, not of the one it becomes.
+func Test25LoginRole(t *testing.T) {
+	t.Parallel()
+	pg := NewPG(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	mustExec(ctx, t, pg, "CREATE ROLE owner")
+	mustExec(ctx, t, pg, "CREATE ROLE login LOGIN REPLICATION PASSWORD 'login' IN ROLE owner")
+	mustExec(ctx, t, pg, "ALTER ROLE login SET role = owner")
+
+	dsn := strings.Replace(pg.DSN, "walera:walera@", "login:login@", 1)
+	bin := SpawnBinary(t, dsn, pg.ReplicationDSN(), NewMockAuth(t).URL())
+	bin.WaitForReplication(t, 15*time.Second)
 }

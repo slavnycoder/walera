@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/wal"
@@ -127,6 +130,15 @@ func TestBootstrapPublication_ExistingEmptyFails(t *testing.T) {
 	}
 }
 
+// PostgreSQL accepts a partitioned table without partitions and publishes nothing.
+func TestBootstrapPublication_CreatedEmptyFails(t *testing.T) {
+	db := &fakeBootstrapDB{rowResults: []fakeRow{{err: pgx.ErrNoRows}}}
+	err := bootstrapPublication(t.Context(), db, wal.Config{PublicationName: "pub", Tables: []string{"public.a"}}, zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "has no tables") || len(db.execSQL) != 1 {
+		t.Errorf("err = %v, exec = %q; want the empty publication refused at once", err, db.execSQL)
+	}
+}
+
 // CREATE PUBLICATION MyPub creates "mypub"; the lookup on the next start must
 // use the same folded name or it never finds the publication again.
 func TestBootstrapPublication_MixedCaseNameAcrossRuns(t *testing.T) {
@@ -135,7 +147,10 @@ func TestBootstrapPublication_MixedCaseNameAcrossRuns(t *testing.T) {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 
-	first := &fakeBootstrapDB{rowResults: []fakeRow{{err: pgx.ErrNoRows}}}
+	first := &fakeBootstrapDB{
+		rowResults: []fakeRow{{err: pgx.ErrNoRows}},
+		published:  []string{"public.items", "public.tags"},
+	}
 	if err := bootstrapPublication(context.Background(), first, cfg.WAL, zerolog.Nop()); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
@@ -242,7 +257,7 @@ func TestBootstrapPublication_Aliases(t *testing.T) {
 		"existing, query fails":    {answers: existing, queryErr: boom, want: unlisted},
 		"existing, list cut off":   {answers: existing, published: fits, rowErr: boom, want: unlisted},
 		"existing, one not listed": {answers: existing, tables: fits[:1], published: fits},
-		"created, query fails":     {answers: missing, tables: fits, queryErr: boom, want: "aliases cannot be checked: " + unlisted, creates: 1},
+		"created, query fails":     {answers: missing, tables: fits, queryErr: boom, want: unlisted, creates: 1},
 		"created":                  {answers: missing, tables: fits, published: fits, creates: 1},
 		"not created without the table": {answers: missing, tables: []string{"public.tags"},
 			want: wouldCreate + "table " + notPublished},
@@ -344,5 +359,95 @@ func TestPrepareDatabase_ConnectErrorOmitsDSN(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "postgres://") {
 		t.Errorf("err = %q; contains the DSN", err)
+	}
+}
+
+// A proxy with a dead backend accepts the connection and never answers.
+func TestPrepareDatabase_SilentServer(t *testing.T) {
+	defer func(d time.Duration) { startupTimeout = d }(startupTimeout)
+	startupTimeout = 200 * time.Millisecond
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close() //nolint:errcheck
+	var log bytes.Buffer
+	start := time.Now()
+	err = PrepareDatabase(t.Context(), wal.Config{PostgresDSN: "postgres://u@" + ln.Addr().String() + "/db?sslmode=disable"}, zerolog.New(&log))
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("err = %v after %v; want an error soon", err, time.Since(start))
+	}
+	if !strings.Contains(log.String(), "connecting to PostgreSQL") {
+		t.Errorf("log = %s; want to see what Walera waits for", &log)
+	}
+}
+
+// A check that takes too long must not go on in PostgreSQL either.
+func TestPrepareDatabase_CheckTimeout(t *testing.T) {
+	defer func(d time.Duration) { startupTimeout = d }(startupTimeout)
+	startupTimeout = 200 * time.Millisecond
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close() //nolint:errcheck
+	canceled := make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close() //nolint:errcheck
+		server := pgproto3.NewBackend(conn, conn)
+		_, _ = server.ReceiveStartupMessage()
+		server.Send(&pgproto3.AuthenticationOk{})
+		server.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: make([]byte, 4)})
+		server.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+		_ = server.Flush()
+
+		second, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer second.Close() //nolint:errcheck
+		msg, _ := pgproto3.NewBackend(second, second).ReceiveStartupMessage()
+		if _, ok := msg.(*pgproto3.CancelRequest); ok {
+			close(canceled)
+		}
+	}()
+
+	err = PrepareDatabase(t.Context(), wal.Config{PostgresDSN: "postgres://u:s3cret@" + ln.Addr().String() + "/db?sslmode=disable"}, zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "prereq verification") || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "postgres://") {
+		t.Errorf("err = %v; want the step that took too long and no DSN", err)
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Error("the check was not canceled in PostgreSQL before the return")
+	}
+}
+
+func TestVerifiesServer(t *testing.T) {
+	for dsn, want := range map[string]bool{
+		"postgres://u@db.example/x":                                  false, // prefer
+		"postgres://u@db.example/x?sslmode=allow":                    false,
+		"postgres://u@db.example/x?sslmode=disable":                  false,
+		"postgres://u@db.example/x?sslmode=require":                  false,
+		"postgres://u@db.example/x?sslmode=verify-ca":                true,
+		"postgres://u@db.example/x?sslmode=verify-full":              true,
+		"postgres://u@db1.example,db2.example/x?sslmode=verify-full": true,
+		"postgres://u@localhost/x?sslmode=disable":                   true, // does not leave the host
+		"postgres://u@127.0.0.1/x?sslmode=disable":                   true,
+		"postgres://u@[::1]/x?sslmode=disable":                       true,
+		"postgres://u@localhost,db.example/x?sslmode=disable":        false,
+		"postgres://u@/x?host=/var/run/postgresql":                   true,
+	} {
+		cfg, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := verifiesServer(cfg); got != want {
+			t.Errorf("%s: %v; want %v", dsn, got, want)
+		}
 	}
 }
