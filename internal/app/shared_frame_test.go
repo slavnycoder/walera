@@ -14,7 +14,6 @@ import (
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -55,7 +54,7 @@ func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
 	newBroadcaster := func() *router.Broadcaster {
 		cfg := router.Defaults()
 		cfg.MaxChangesPerTx = 6 // some transactions are too large for some grants
-		return router.New(cfg, router.Deps{Logger: zerolog.Nop(), Metrics: registry, Encoder: sse.NewEncoder(1 << 20)})
+		return router.New(cfg, router.Deps{Logger: zerolog.Nop(), Metrics: registry, Encode: encodeTx})
 	}
 
 	grant := func() string {

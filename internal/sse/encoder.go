@@ -38,15 +38,8 @@ func txToEvent(tx wal.Tx) txEvent {
 	}
 }
 
-type Encoder struct {
-	maxPayloadBytes int
-}
-
-func NewEncoder(maxPayloadBytes int) *Encoder {
-	return &Encoder{maxPayloadBytes: maxPayloadBytes}
-}
-
-func (e *Encoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
+// EncodeTx returns the frame of a transaction, unless it is over maxBytes.
+func EncodeTx(tx wal.Tx, maxBytes int) (frame []byte, tooLarge bool) {
 	payload, err := json.Marshal(txToEvent(tx))
 	if err != nil {
 		return nil, true // no known input gets here; the caller closes the stream
@@ -54,7 +47,7 @@ func (e *Encoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
 	frame = make([]byte, 0, len(payload)+48)
 	frame = fmt.Appendf(frame, "event: tx\nid: %d\ndata: ", tx.ID)
 	frame = append(append(frame, payload...), "\n\n"...)
-	if len(frame) > e.maxPayloadBytes {
+	if len(frame) > maxBytes {
 		return nil, true
 	}
 	return frame, false

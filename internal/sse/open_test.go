@@ -79,11 +79,13 @@ func TestOpen_SlotChangesBeforeRegister(t *testing.T) {
 	}
 }
 
+func encodeTx(tx wal.Tx) (frame []byte, tooLarge bool) { return EncodeTx(tx, 1<<20) }
+
 // routeThrough swaps the fake broadcaster for a real one. The returned func
 // comes back only after its transactions have been routed.
 func routeThrough(t *testing.T, kit *testHandlerKit) (*router.Broadcaster, func(txs ...wal.Tx)) {
 	t.Helper()
-	bc := router.New(router.Config{MaxChangesPerTx: 100}, router.Deps{Logger: zerolog.Nop(), Metrics: kit.h.deps.Metrics, Encoder: NewEncoder(1 << 20)})
+	bc := router.New(router.Config{MaxChangesPerTx: 100}, router.Deps{Logger: zerolog.Nop(), Metrics: kit.h.deps.Metrics, Encode: encodeTx})
 	kit.h.deps.Broadcaster = bc
 	txCh := make(chan wal.Tx)
 	ctx, cancel := context.WithCancel(context.Background())

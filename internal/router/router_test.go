@@ -19,17 +19,8 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
-// stubEncoder's frame is the transaction itself, for drainOne to read back.
-type stubEncoder struct {
-	tooLarge bool
-	calls    int
-}
-
-func (e *stubEncoder) Encode(tx wal.Tx) (frame []byte, tooLarge bool) {
-	e.calls++
-	if e.tooLarge {
-		return nil, true
-	}
+// encodeJSON's frame is the transaction itself, for drainOne to read back.
+func encodeJSON(tx wal.Tx) (frame []byte, tooLarge bool) {
 	frame, _ = json.Marshal(tx)
 	return frame, false
 }
@@ -102,7 +93,7 @@ func mkBroadcaster(maxChanges int) (*Broadcaster, *metrics.Registry) {
 	b := New(Config{MaxChangesPerTx: maxChanges}, Deps{
 		Logger:  zerolog.Nop(),
 		Metrics: m,
-		Encoder: &stubEncoder{},
+		Encode:  encodeJSON,
 	})
 	return b, m
 }
@@ -716,7 +707,8 @@ func TestRouteTx_SchemasDoNotShareFrame(t *testing.T) {
 func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	filtered := 0
+	filtered, encoded := 0, 0
+	b.encode = func(tx wal.Tx) ([]byte, bool) { encoded++; return encodeJSON(tx) }
 	add := func(sub *testSub, grantKey string) *testSub {
 		sub.Activate(testGrant{grantKey, func(c wal.Change) (wal.Change, bool) { filtered++; return c, false }})
 		b.Register(sub.Subscriber)
@@ -738,8 +730,8 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 		drainOne(t, sub)
 	}
 	expectNoFrame(t, hidden)
-	if calls := b.enc.(*stubEncoder).calls; filtered != 2 || calls != 2 {
-		t.Errorf("two grants cost %d filter passes and %d encodings; want 2 and 2", filtered, calls)
+	if filtered != 2 || encoded != 2 {
+		t.Errorf("two grants cost %d filter passes and %d encodings; want 2 and 2", filtered, encoded)
 	}
 }
 
@@ -748,8 +740,8 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 func TestRouteTx_SharedOverflowDropsAll(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
-	enc := b.enc.(*stubEncoder)
-	enc.tooLarge = true
+	encoded := 0
+	b.encode = func(wal.Tx) ([]byte, bool) { encoded++; return nil, true }
 	subs := []*testSub{mkWildcardSub("users"), mkWildcardSub("users")}
 	for _, sub := range subs {
 		b.Register(sub.Subscriber)
@@ -763,8 +755,8 @@ func TestRouteTx_SharedOverflowDropsAll(t *testing.T) {
 		}
 		expectNoFrame(t, sub)
 	}
-	if enc.calls != 1 {
-		t.Errorf("encoded %d times; want once", enc.calls)
+	if encoded != 1 {
+		t.Errorf("encoded %d times; want once", encoded)
 	}
 }
 
@@ -806,20 +798,16 @@ func TestRouteTx_SharedFrameSeparateOutcomes(t *testing.T) {
 	}
 }
 
-type encodeFunc func(wal.Tx) ([]byte, bool)
-
-func (f encodeFunc) Encode(tx wal.Tx) (frame []byte, tooLarge bool) { return f(tx) }
-
 // Each grant is filtered, encoded and sent before the next one is touched:
 // a large transaction must not be in memory once per grant.
 func TestRouteTx_OneGrantAtATime(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	var order []string // the grant of every filter, encode and send call
-	b.enc = encodeFunc(func(tx wal.Tx) ([]byte, bool) {
+	b.encode = func(tx wal.Tx) ([]byte, bool) {
 		order = append(order, tx.Changes[1].Table)
 		return []byte("frame"), false
-	})
+	}
 	changes := []wal.Change{mkChange(wal.OpUpdate, "public", "users", "42"), mkChange(wal.OpInsert, "public", "audits", "1")}
 	grants := []string{"a", "b", "c", "d"}
 	for _, grant := range grants {

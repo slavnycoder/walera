@@ -17,12 +17,16 @@ import (
 
 const maxPayloadBytes = 10 << 20
 
+func encodeTx(tx wal.Tx) (frame []byte, tooLarge bool) {
+	return sse.EncodeTx(tx, maxPayloadBytes)
+}
+
 func InitializeApp(cfg AppConfig, logger zerolog.Logger) *App {
 	registry := metrics.New()
 	broadcaster := router.New(cfg.Router, router.Deps{
 		Logger:  logger,
 		Metrics: registry,
-		Encoder: sse.NewEncoder(maxPayloadBytes),
+		Encode:  encodeTx,
 	})
 	reader, txCh := wal.New(cfg.WAL, wal.Deps{
 		Logger: logger,

@@ -65,7 +65,7 @@ func serve(t *testing.T, srv *http.Server) (addr string) {
 func sseMux(cfg AppConfig) (*http.ServeMux, *limits.Limits) {
 	reg, lim, mux := metrics.New(), limits.New(cfg.Limits), http.NewServeMux()
 	sse.NewHandler(cfg.SSE, sse.Deps{
-		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
+		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encode: encodeTx}),
 		WAL:         connectedWAL{},
 		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
 		Limits:      lim,
