@@ -35,6 +35,7 @@ const (
 	maxGenerator = 0.80        // of the generator's CPUs
 	maxLate      = 500 * time.Millisecond
 	profileTime  = 10 * time.Second
+	minDiskFree  = 30 << 30
 )
 
 // plan is the load of one step.
@@ -117,6 +118,18 @@ func readUsage(walera, postgres *container, opt options) (usage, error) {
 	}, nil
 }
 
+// diskFree keeps the stand from filling the developer's disk.
+func diskFree(path string, want uint64) error {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(path, &fs); err != nil {
+		return err
+	}
+	if free := fs.Bavail * uint64(fs.Bsize); free < want {
+		return fmt.Errorf("only %d GB are free on %s", free>>30, path)
+	}
+	return nil
+}
+
 func startWalera(ctx context.Context, opt options) (*container, error) {
 	args := []string{
 		"-e", "WALERA_DATABASE_URL=" + pgDSN,
@@ -164,6 +177,12 @@ func runStep(ctx context.Context, opt options, postgres *container, load float64
 		return res, err
 	}
 	res = result{Load: load, Streams: len(p.streams)}
+	if err := diskFree("/", minDiskFree); err != nil {
+		return res, err
+	}
+	if err := resetDatabase(ctx); err != nil {
+		return res, err
+	}
 	ln, err := net.Listen("tcp", authAddr)
 	if err != nil {
 		return res, err

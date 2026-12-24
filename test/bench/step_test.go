@@ -126,3 +126,12 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskFree(t *testing.T) {
+	if err := diskFree("/", 1); err != nil {
+		t.Error(err)
+	}
+	if diskFree("/", 1<<62) == nil {
+		t.Error("the disk has exabytes to spare")
+	}
+}

@@ -28,8 +28,15 @@ CREATE TABLE docs (id bigint PRIMARY KEY, doc jsonb, bin bytea, nums numeric[], 
 INSERT INTO docs SELECT i FROM generate_series(1, 10) i;
 CREATE TABLE foreign_log (id bigint PRIMARY KEY, payload text);
 ALTER TABLE foreign_log ALTER payload SET STORAGE EXTERNAL;
-INSERT INTO foreign_log SELECT i, '' FROM generate_series(1, 1000) i;
 VACUUM ANALYZE;`
+
+// reset drops what the last step left: dead rows would slow the next one down,
+// and foreign-wal alone can write several gigabytes a step.
+const reset = `
+TRUNCATE foreign_log;
+INSERT INTO foreign_log SELECT i, '' FROM generate_series(1, 1000) i;
+VACUUM orders, docs, bulk;
+CHECKPOINT`
 
 const grantAll = `{"orders":["id","customer_name","total_cents","status","version","updated_at"],` +
 	`"docs":["doc","bin","nums","tags","updated_at"],"bulk":["n","note"]}`
@@ -296,9 +303,23 @@ func prepareDatabase(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close(ctx) //nolint:errcheck
-	for statement := range strings.SplitSeq(strings.TrimSuffix(schema, ";"), ";") {
+	return execAll(ctx, conn, schema)
+}
+
+func resetDatabase(ctx context.Context) error {
+	conn, err := pgx.Connect(ctx, pgDSN)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx) //nolint:errcheck
+	return execAll(ctx, conn, reset)
+}
+
+// execAll runs the statements one by one: VACUUM refuses a transaction.
+func execAll(ctx context.Context, conn *pgx.Conn, statements string) error {
+	for statement := range strings.SplitSeq(strings.TrimSuffix(statements, ";"), ";") {
 		if _, err := conn.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("schema: %w", err)
+			return fmt.Errorf("%s: %w", strings.TrimSpace(statement), err)
 		}
 	}
 	return nil
