@@ -58,6 +58,7 @@ type options struct {
 	memory    string
 	pgCPUs    string
 	env       []string
+	pgFlags   []string
 }
 
 // result is one step, as saved in result.json. CPU is in cores, over the window.

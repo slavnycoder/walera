@@ -26,6 +26,8 @@ type summary struct {
 	CPUs     string    `json:"cpus"`
 	Memory   string    `json:"memory"`
 	Env      []string  `json:"env,omitempty"`
+	PGFlags  []string  `json:"pg_flags,omitempty"`
+	PGCPUs   string    `json:"pg_cpus"`
 	Median   float64   `json:"median"`
 	Exact    bool      `json:"exact"`
 	Unstable bool      `json:"unstable"` // the runs differ by more than 15 %
@@ -48,6 +50,7 @@ func main() {
 	flag.StringVar(&opt.cpus, "cpus", "2", "CPUs of Walera")
 	flag.StringVar(&opt.memory, "memory", "1g", "memory of Walera")
 	flag.StringVar(&opt.pgCPUs, "pg-cpus", "0,1,8,9", "CPUs of PostgreSQL")
+	pgFlags := flag.String("pg-flags", "", "comma-separated settings of PostgreSQL, e.g. fsync=off")
 	flag.Parse()
 
 	if *list {
@@ -58,6 +61,9 @@ func main() {
 	}
 	if *env != "" {
 		opt.env = strings.Split(*env, ",")
+	}
+	if *pgFlags != "" {
+		opt.pgFlags = strings.Split(*pgFlags, ",")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -96,9 +102,13 @@ func run(ctx context.Context, opt options, names string, smoke bool, runs int, o
 	if err := portsFree(waleraAddr, pprofAddr, authAddr, "127.0.0.1:"+pgPort); err != nil {
 		return err
 	}
-	postgres, err := runContainer(ctx, opt.pgCPUs, "4g", "--shm-size", "1g",
+	args := []string{"--shm-size", "1g",
 		"-e", "POSTGRES_USER=walera", "-e", "POSTGRES_PASSWORD=walera", "postgres:19-alpine",
-		"-c", "port="+pgPort, "-c", "listen_addresses=127.0.0.1", "-c", "wal_level=logical", "-c", "max_connections=300")
+		"-c", "port=" + pgPort, "-c", "listen_addresses=127.0.0.1", "-c", "wal_level=logical", "-c", "max_connections=300"}
+	for _, setting := range opt.pgFlags {
+		args = append(args, "-c", setting)
+	}
+	postgres, err := runContainer(ctx, opt.pgCPUs, "4g", args...)
 	if err != nil {
 		return err
 	}
@@ -158,7 +168,7 @@ func portsFree(addrs ...string) error {
 
 // measure looks for the ceiling several times, each step on a fresh Walera.
 func measure(ctx context.Context, opt options, postgres *container, sc scenario, runs int, root string) (summary, error) {
-	s := summary{Scenario: sc.name, Unit: sc.unit, CPUs: opt.cpus, Memory: opt.memory, Env: opt.env}
+	s := summary{Scenario: sc.name, Unit: sc.unit, CPUs: opt.cpus, Memory: opt.memory, Env: opt.env, PGFlags: opt.pgFlags, PGCPUs: opt.pgCPUs}
 	n := 0
 	var broken error
 	step := func(load float64) outcome {
