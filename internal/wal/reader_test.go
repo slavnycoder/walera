@@ -79,7 +79,6 @@ func (f *fakeReplConn) ReceiveMessage(ctx context.Context) (pgproto3.BackendMess
 	}
 
 	if f.msgIdx >= len(f.messages) {
-
 		f.mu.Unlock()
 		<-ctx.Done()
 		f.mu.Lock()
@@ -112,7 +111,6 @@ func (f *fakeReplConn) AckCalls() []pglogrepl.StandbyStatusUpdate {
 }
 
 func buildKeepaliveMsg(replyRequested bool) *pgproto3.CopyData {
-
 	data := make([]byte, 18)
 	data[0] = pglogrepl.PrimaryKeepaliveMessageByteID
 
@@ -129,7 +127,6 @@ func buildKeepaliveAt(walEnd uint64, replyRequested bool) *pgproto3.CopyData {
 }
 
 func buildXLogData(walData []byte) *pgproto3.CopyData {
-
 	data := make([]byte, 25+len(walData))
 	data[0] = pglogrepl.XLogDataByteID
 	copy(data[25:], walData)
@@ -149,7 +146,6 @@ func encodeCommitMsg(commitLSN uint64) []byte {
 }
 
 func encodeRelationMsg(relID uint32, schema, table string, columns []testColumn) []byte {
-
 	var buf []byte
 	buf = append(buf, 'R')
 	buf = binary.BigEndian.AppendUint32(buf, relID)
@@ -196,7 +192,6 @@ type testColumn struct {
 }
 
 func TestRunResetsTxBufferOnErrorReturn(t *testing.T) {
-
 	relWAL := encodeRelationMsg(42, "public", "events", []testColumn{
 		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
 		{flags: 0x00, name: "payload", dataType: pgtype.TextOID},
@@ -228,7 +223,6 @@ func TestRunResetsTxBufferOnErrorReturn(t *testing.T) {
 	case tx := <-r.txCh:
 		t.Errorf("unexpected Tx on txCh after aborted run: ID=%d", tx.ID)
 	default:
-
 	}
 
 	commitWAL := encodeCommitMsg(1001)
@@ -395,7 +389,6 @@ func TestProcessWALMessageBadWALData(t *testing.T) {
 }
 
 func TestRunLoopProcessWALError(t *testing.T) {
-
 	relWAL := encodeRelationMsg(55, "public", "things", []testColumn{
 		{flags: 0x01, name: "id", dataType: pgtype.Int4OID},
 	})

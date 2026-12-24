@@ -141,7 +141,6 @@ func computeBackoff(attempt int) time.Duration {
 var setupTimeout = 30 * time.Second
 
 func (r *Reader) runOnce(ctx context.Context) error {
-
 	defer r.connected.Store(false)
 
 	cfg, err := pgconn.ParseConfig(r.cfg.ReplicationDSN)
@@ -189,7 +188,6 @@ const maxSilentIntervals = 12
 // runLoop is the only goroutine that touches replConn: PgConn is not safe for
 // concurrent use, and a receive deadline firing breaks any in-flight write.
 func (r *Reader) runLoop(ctx context.Context) error {
-
 	txBld := &txBuilder{}
 	r.ackLSN = 0 // per connection: a new temporary slot starts past any old position
 	relCache := newRelationCache(r.cfg.Aliases)

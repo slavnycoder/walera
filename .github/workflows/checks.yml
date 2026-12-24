@@ -11,7 +11,6 @@
 #   - test-race         go test -race -timeout 5m ./... (unit tests; no integration)
 #   - integration       make test-integration on PostgreSQL 18 and 19
 #   - deps-check        make deps-check
-#   - changelog-date-test  scripts/check-changelog-date_test.sh
 #   - js                types, tests and build of clients/js
 #
 # Relationship to existing workflows:
@@ -178,21 +177,6 @@ jobs:
 
       - name: make deps-check
         run: make deps-check
-
-  changelog-date-test:
-    name: changelog-date-test
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: scripts/check-changelog-date_test.sh
-        # Pure bash + grep; no setup-go required. The unit test exercises
-        # the guard's exit codes against synthetic fixtures so a future
-        # contributor cannot disable the release-tag placeholder check
-        # without this job failing. See
-        # .github/workflows/release.yml (`Extract CHANGELOG section`).
-        run: bash scripts/check-changelog-date_test.sh
 
   js:
     name: js

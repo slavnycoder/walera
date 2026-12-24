@@ -10,7 +10,6 @@ import (
 )
 
 func TestMapValue(t *testing.T) {
-
 	type testCase struct {
 		name   string
 		oid    uint32
@@ -20,7 +19,6 @@ func TestMapValue(t *testing.T) {
 	}
 
 	cases := []testCase{
-
 		{name: "null_int4", oid: pgtype.Int4OID, raw: []byte("42"), isNull: true, want: nil},
 
 		{name: "int2_pos", oid: pgtype.Int2OID, raw: []byte("32767"), want: 32767},

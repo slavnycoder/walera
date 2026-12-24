@@ -116,7 +116,6 @@ func TestHandleInsertMapsTypes(t *testing.T) {
 }
 
 func TestHandleUpdateAbsenceNotNull(t *testing.T) {
-
 	relMsg := &pglogrepl.RelationMessage{
 		RelationID:   99,
 		Namespace:    "public",

@@ -59,14 +59,7 @@ jobs:
             echo "::error::No CHANGELOG section for [$VERSION]"
             exit 1
           fi
-          # Write the extracted section to a tempfile so the line numbers
-          # in the guard's ::error annotations refer to lines within the
-          # extracted [$VERSION] section (which is what an operator wants
-          # to fix in CHANGELOG.md). See
-          # scripts/check-changelog-date.sh.
-          section_file="$RUNNER_TEMP/changelog-section.md"
-          printf '%s\n' "$section" > "$section_file"
-          if ! bash scripts/check-changelog-date.sh "$section_file"; then
+          if grep -qF 'YYYY-MM-DD' <<< "$section"; then
             echo "::error::CHANGELOG section for [$VERSION] still contains the YYYY-MM-DD placeholder. Update CHANGELOG.md with the release date before pushing the v* tag."
             exit 1
           fi

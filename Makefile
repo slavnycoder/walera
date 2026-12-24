@@ -1,4 +1,4 @@
-.PHONY: build test test-integration test-all lint vet clean docker hooks deps-check check-changelog-date check-changelog-date-test
+.PHONY: build test test-integration test-all lint vet clean docker hooks deps-check
 
 BINARY := cdc-sse
 CMD     := ./cmd/cdc-sse
@@ -67,23 +67,6 @@ deps-check:
 		echo "deps-check: FAIL - internal/health imports auth, router, sse, or wal"; exit 1; \
 	fi; \
 	echo "deps-check: OK"
-
-# CHANGELOG date-placeholder guard:
-# release.yml fails fast at tag-cut time on a residual `YYYY-MM-DD`
-# placeholder. The CI gate `changelog-date-test` in
-# .github/workflows/checks.yml runs the unit test on every PR and push
-# to master so the guard cannot be silently disabled. Local invocation
-# with no argument scans CHANGELOG.md at the repo root; until the v2.0
-# tag is cut and the placeholder is replaced with a real date, this
-# target is currently expected to exit 1 (fail-fast on placeholder).
-check-changelog-date:
-	@bash scripts/check-changelog-date.sh
-
-# Shell-level unit test for scripts/check-changelog-date.sh. Asserts
-# exit codes and annotation output against five synthetic fixtures
-# (clean / single-placeholder / mixed / empty-file / missing-file).
-check-changelog-date-test:
-	@bash scripts/check-changelog-date_test.sh
 
 # Build the production container image as `walera:dev`; the CI
 # pipeline retags with the release semver before pushing to a registry.
