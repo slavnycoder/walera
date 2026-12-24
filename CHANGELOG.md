@@ -17,10 +17,11 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
   `slow_consumer` when a write to it stays blocked for 5 s. Writes now block once about
   128 KiB wait in the kernel; it used to be up to 4 MB, and a few hundred such clients could
   exhaust the memory. Linux only.
-- Slower clients are kept: the write limit is 64 KiB in 5 s instead of 256 KiB, so about
-  13 KB/s is enough instead of 52. On every system.
-- A transaction with too many changes for a stream always closes it with `tx_too_large`. It
-  could be `replication_gap` when one of the changes could not be decoded.
+- Clients about four times slower are kept: the write limit is 64 KiB in 5 s instead of
+  256 KiB. On every system.
+- A transaction with too many changes for a stream no longer closes it with
+  `replication_gap` when one of the changes could not be decoded; the reason is
+  `tx_too_large`.
 
 ### Changed
 

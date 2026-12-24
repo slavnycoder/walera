@@ -32,7 +32,9 @@ Keep the proxy's read timeout above 30 s: a stream can wait 10 s for
 
 Between a proxy on the same network and Walera prefer HTTP/1.1 (nginx:
 `proxy_http_version 1.1`, the default only since 1.29.7): h2c costs about twice the
-CPU time for the same frames. Browsers still get HTTP/2 from the proxy.
+CPU time for the same frames. Browsers still get HTTP/2 from the proxy, but each stream
+takes a connection to Walera, and one proxy address has about 28,000 ports by default on
+Linux.
 
 Let the public proxy pass only `/sse/`: `/metrics`, `/healthz` and `/readyz` answer
 without credentials on the same port.
@@ -284,8 +286,9 @@ limit of its container or (cgroup v2 only) systemd unit at startup:
   fit only logs a warning.
 
 Snapshots come on top, see above. So does a transaction, held in memory until it commits even
-if nobody watches its tables: about 1 KB per changed row, more for wide rows. If you have bulk
-updates, set `WALERA_MAX_CONNECTIONS` lower, give Walera more memory or split the update.
+if nobody watches its tables: about 1 KB per changed row of a few columns, several times that
+with 20 or more columns or long values. If you have bulk updates, set
+`WALERA_MAX_CONNECTIONS` lower, give Walera more memory or split the update.
 
 ## Logs
 
