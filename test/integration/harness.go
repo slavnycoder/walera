@@ -79,7 +79,7 @@ func WithBootstrapAuto(tables ...string) SpawnBinaryOption {
 	return func(c *spawnConfig) { c.bootstrapAutoTables = tables }
 }
 
-// WithConfigFile sets WALERA_CONFIG. The harness sets its own variables, and
+// WithConfigFile passes --config. The harness sets its own variables, and
 // those win over the file.
 func WithConfigFile(path string) SpawnBinaryOption {
 	return func(c *spawnConfig) { c.configFile = path }
@@ -205,12 +205,13 @@ func SpawnBinary(t *testing.T, pgDSN, replicationDSN, mockAuthURL string, opts .
 		env = append(env, "WALERA_AUTH_FORWARD_HEADERS="+strings.Join(sc.forwardedHeaders, ","))
 	}
 
+	var args []string
 	if sc.configFile != "" {
-		env = append(env, "WALERA_CONFIG="+sc.configFile)
+		args = append(args, "--config", sc.configFile)
 	}
 
 	stderrBuf := &syncBuffer{}
-	cmd := exec.Command(binaryPath()) //nolint:gosec // G204: fixed repo-relative test binary path, no external input
+	cmd := exec.Command(binaryPath(), args...) //nolint:gosec // G204: fixed repo-relative test binary path, no external input
 	cmd.Stderr = stderrBuf
 	cmd.Stdout = nil
 	// Host WALERA_* variables would either override the fixture or, being

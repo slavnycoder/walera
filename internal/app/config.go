@@ -19,6 +19,7 @@ import (
 // AppConfig holds the whole Config of each package, so InitializeApp only passes
 // them on.
 type AppConfig struct {
+	File     string // the configuration file in use, if any
 	LogLevel zerolog.Level
 	Addr     string
 	WAL      wal.Config

@@ -9,13 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Settings can come from a TOML file named by `WALERA_CONFIG`; variables win over it
+- Settings can come from a TOML file, `walera.toml` in the working directory (`/walera` in
+  the image) or the one named by `--config`; variables win over it
   ([README](README.md#configuration-file)).
 - Table aliases, set in that file: clients and the auth backend see `orders` instead of
   `shop_order` ([README](README.md#table-aliases)).
 
 ### Changed
 
+- The working directory of the image is `/walera`, not `/home/nonroot`: a relative path,
+  such as `sslrootcert` in the database URL, is resolved there.
+- An argument that is not a flag stops startup and fails `--healthcheck`; it used to be
+  ignored together with every flag after it.
 - A transaction is filtered and encoded once for each different set of allowed tables and
   columns, not once for every stream, so many streams with the same rights cost
   far less CPU ([docs/architecture.md](docs/architecture.md#filtering)).

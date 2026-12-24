@@ -174,8 +174,8 @@ change that.
 
 ## Configuration
 
-Walera reads environment variables and, if `WALERA_CONFIG` names one, a TOML file.
-There is no command-line configuration.
+Walera reads environment variables and, if there is one, a TOML
+[configuration file](#configuration-file).
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
@@ -192,13 +192,15 @@ There is no command-line configuration.
 | `WALERA_MAX_CONNECTIONS` | no | `50000` | Maximum concurrent SSE connections; beyond it new ones get `503`. Per instance. |
 | `WALERA_MAX_STREAMS_PER_USER` | no | `100` | Maximum concurrent streams of one `user_id`, over all tabs and devices; beyond it new ones get `429`. Per instance. |
 | `WALERA_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error`. |
-| `WALERA_CONFIG` | no | empty | Path of a [configuration file](#configuration-file). |
 
 Startup fails on any other `WALERA_*` variable, so a typo or an outdated
 name never silently falls back to a default. Configuration errors name the
 variable but never print its value.
 
 ### Configuration file
+
+Walera reads `walera.toml` in its working directory (`/walera` in the image) if it
+exists. With `--config` it reads that file instead, and the file must exist.
 
 ```toml
 # walera.toml

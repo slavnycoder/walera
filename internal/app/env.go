@@ -27,7 +27,7 @@ var envVars = []string{
 	"WALERA_TABLES", "WALERA_CORS_ORIGINS", "WALERA_AUTH_TTL",
 	"WALERA_AUTH_FORWARD_COOKIES", "WALERA_AUTH_FORWARD_HEADERS",
 	"WALERA_AUTH_ALLOW_PLAINTEXT", "WALERA_MAX_CONNECTIONS",
-	"WALERA_MAX_STREAMS_PER_USER", "WALERA_LOG_LEVEL", "WALERA_CONFIG",
+	"WALERA_MAX_STREAMS_PER_USER", "WALERA_LOG_LEVEL",
 }
 
 // k8sServiceLinkRe matches the docker-link-style variables Kubernetes injects
@@ -39,10 +39,10 @@ var k8sServiceLinkRe = regexp.MustCompile(
 	`^WALERA_([A-Z0-9][A-Z0-9_]*_)?(SERVICE_HOST|SERVICE_PORT(_[A-Z0-9][A-Z0-9_]*)?|PORT(_[0-9]+_(TCP|UDP|SCTP)(_(PROTO|PORT|ADDR))?)?)$`,
 )
 
-// LoadFromEnv builds the configuration from environ (os.Environ() format) and
-// from the file WALERA_CONFIG names; a variable that is set wins over the file.
+// LoadConfig builds the configuration from environ (os.Environ() format) and the
+// configuration file, see readFile; a variable that is set wins over the file.
 // Errors name variables, never their values.
-func LoadFromEnv(environ []string) (*AppConfig, error) {
+func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 	env := map[string]string{}
 	var unknown []string
 	for _, kv := range environ {
@@ -60,18 +60,15 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 		errs = append(errs, fmt.Errorf("unknown environment variables: %s (see README for the list)", strings.Join(unknown, ", ")))
 	}
 
-	var aliases wal.Aliases
-	if path := env["WALERA_CONFIG"]; path != "" {
-		file, err := readFile(path)
-		if err != nil {
-			// Checking the rest would report everything the file sets as missing.
-			return nil, fmt.Errorf("config: %w", errors.Join(append(errs, err)...))
-		}
-		errs = append(errs, file.fillEnv(env)...)
-		aliases = file.Aliases
+	file, used, err := readFile(configFile)
+	if err != nil {
+		// Checking the rest would report everything the file sets as missing.
+		return nil, fmt.Errorf("config: %w", errors.Join(append(errs, err)...))
 	}
+	errs = append(errs, file.fillEnv(env)...)
 
 	cfg := &AppConfig{
+		File:     used,
 		LogLevel: zerolog.InfoLevel,
 		Addr:     ":8080",
 		WAL:      wal.Defaults(),
@@ -82,7 +79,6 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	}
 
 	// DeriveDSNs reports a missing WALERA_DATABASE_URL itself.
-	var err error
 	cfg.WAL.PostgresDSN, cfg.WAL.ReplicationDSN, err = wal.DeriveDSNs(env["WALERA_DATABASE_URL"]) // never echoes the DSN
 	errs = append(errs, err)
 	cfg.Auth.BackendURL = env["WALERA_AUTH_URL"] // auth.Validate reports it missing
@@ -91,8 +87,8 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	// too or catalog lookups by the configured name miss what CREATE made.
 	cfg.WAL.PublicationName = strings.ToLower(cmp.Or(env["WALERA_PUBLICATION"], cfg.WAL.PublicationName))
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
-	cfg.WAL.Aliases = aliases
-	cfg.SSE.Aliases = aliases
+	cfg.WAL.Aliases = file.Aliases
+	cfg.SSE.Aliases = file.Aliases
 	cfg.SSE.CORSOrigins = splitList(env["WALERA_CORS_ORIGINS"])
 	cfg.Auth.ForwardedCookies = splitList(env["WALERA_AUTH_FORWARD_COOKIES"])
 	cfg.Auth.ForwardedHeaders = splitList(env["WALERA_AUTH_FORWARD_HEADERS"])
@@ -136,6 +132,9 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 
 	errs = append(errs, cfg.WAL.Validate(), cfg.Auth.Validate(), validateHTTP(cfg))
 	if err := errors.Join(errs...); err != nil {
+		if used != "" { // a variable named below may have its value from there
+			return nil, fmt.Errorf("config, with the file %s: %w", used, err)
+		}
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil

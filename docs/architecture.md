@@ -163,7 +163,7 @@ forces exit if anything hangs, and so does a second signal.
 
 | Package | Role |
 | --- | --- |
-| `cmd/cdc-sse` | Entry point, `--healthcheck`, `--dev-log`. |
+| `cmd/cdc-sse` | Entry point, `--config`, `--healthcheck`, `--dev-log`. |
 | `internal/app` | Configuration from the environment and a file, PostgreSQL startup checks, wiring, HTTP server, shutdown. |
 | `internal/wal` | Replication reader, `pgoutput` decoding, value mapping. |
 | `internal/router` | Subscriber index, per-transaction routing and filtering. |

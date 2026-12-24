@@ -31,7 +31,7 @@ connection. If a user may have more than about 100 streams, raise the proxy's li
 of streams per connection too (nginx: `http2_max_concurrent_streams`, 128 by
 default); beyond it further requests to that host wait.
 
-Two flags exist besides the environment:
+Three flags exist besides the environment:
 
 - `--healthcheck` — request `/healthz` at the configured address (127.0.0.1 when
   the host is empty or a wildcard) and exit 0 on `200`, 1 otherwise. The image has no shell or
@@ -43,29 +43,36 @@ Two flags exist besides the environment:
     interval: 10s
   ```
 
+- `--config` — path of the [configuration file](#configuration-file). `--healthcheck` takes
+  it too, but needs it only for an address set in a file elsewhere.
 - `--dev-log` — human-readable console logs instead of JSON.
 
 ## Configuration file
 
-Mount the file read-only and name it in `WALERA_CONFIG`. The database URL stays in the
-environment:
+Mount the file read-only as `/walera/walera.toml`, where the image looks for it. The
+database URL stays in the environment:
 
 ```yaml
 services:
   walera:
     image: ghcr.io/slavnycoder/walera:latest
+    command: ["--config", "/walera/walera.toml"]
     environment:
-      WALERA_CONFIG: /etc/walera/walera.toml
       WALERA_DATABASE_URL: ${WALERA_DATABASE_URL}
     volumes:
-      - ./walera.toml:/etc/walera/walera.toml:ro
+      - ./walera.toml:/walera/walera.toml:ro
 ```
 
-In Kubernetes put the file into a `ConfigMap`, mount it as a volume, and take
-`WALERA_DATABASE_URL` from a `Secret`.
+`command` is optional here, but with it Walera refuses to start without the file. Without
+it a missing file is only logged (`no walera.toml in the working directory`), and Walera
+runs on the environment alone, without your [aliases](../README.md#table-aliases).
+
+In Kubernetes put the file into a `ConfigMap` under the key `walera.toml`, mount it as a
+volume at `/walera`, set `args` like `command` above, and take `WALERA_DATABASE_URL` from
+a `Secret`.
 
 - The image runs as UID 65532, so the file must be readable by others (`chmod 644`).
-- `cannot read the file: is a directory` usually means that the file did not exist on
+- `configuration file: read …: is a directory` usually means that the file did not exist on
   the host: Docker then creates a directory in its place.
 - Restart Walera after an edit (`docker compose restart walera`): `docker compose up`
   may not notice a change inside a mounted file.
