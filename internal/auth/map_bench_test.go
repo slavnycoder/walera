@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// BenchmarkParseWhitelist is what one permission check costs besides HTTP.
+// BenchmarkParseWhitelist is what a re-check with an unchanged answer costs besides HTTP.
 func BenchmarkParseWhitelist(b *testing.B) {
 	for _, size := range []struct{ tables, columns int }{{3, 6}, {50, 30}} {
 		b.Run(fmt.Sprintf("tables=%d/columns=%d", size.tables, size.columns), func(b *testing.B) {

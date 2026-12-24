@@ -43,7 +43,7 @@ func BenchmarkFanOut(b *testing.B) {
 				})
 				frames := 0
 				for i := range size.subs {
-					grant, err := auth.ParseWhitelist(fmt.Appendf(nil, benchGrant, i%size.grants)) // each stream parses its own
+					grant, err := auth.ParseWhitelist(fmt.Appendf(nil, benchGrant, i%size.grants))
 					if err != nil {
 						b.Fatal(err)
 					}
