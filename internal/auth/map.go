@@ -27,10 +27,10 @@ type Whitelist struct {
 	InitialData json.RawMessage
 }
 
-// Key is equal for two grants only if they expose the same tables and columns,
-// so that their streams can share frames and a re-check can tell a changed
-// grant. It is the full list, not a hash: a collision would show one user the
-// columns of another.
+// Key is equal for two grants if and only if they expose the same tables and
+// columns, so that their streams can share frames and a re-check can tell a
+// changed grant. It is the full list, not a hash: a collision would show one
+// user the columns of another.
 func (m *Whitelist) Key() string {
 	key, _ := json.Marshal(m.Tables) // sorts the keys at every level; strings cannot fail
 	return string(key)

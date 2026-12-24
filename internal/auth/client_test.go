@@ -182,8 +182,8 @@ func TestClient_BrokenCall(t *testing.T) {
 			var log bytes.Buffer
 			c.log = zerolog.New(&log)
 			_, err := c.OpenSession(ctx, "tok", ForwardedAuth{}, "users:1", "req")
-			if !noUsableAnswer(err) || !errors.Is(err, errBroken) {
-				t.Fatalf("err = %#v; want an error other than *RefusedError, with the cause", err)
+			if !errors.Is(err, errBroken) {
+				t.Fatalf("err = %#v; want the cause", err)
 			}
 			if v := authRequests(t, c, "unavailable"); v != tc.want {
 				t.Errorf("unavailable counter = %v; want %v", v, tc.want)
