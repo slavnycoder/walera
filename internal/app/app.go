@@ -6,36 +6,15 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/walera/walera/internal/auth"
-	"github.com/walera/walera/internal/limits"
-	"github.com/walera/walera/internal/metrics"
 	"github.com/walera/walera/internal/router"
-	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
 
 type App struct {
-	Config *AppConfig
-
-	Logger zerolog.Logger
-
-	Metrics *metrics.Registry
-
-	WalReader *wal.Reader
-
-	TxCh <-chan wal.Tx
-
-	AuthClient *auth.Client
-
-	Limits *limits.Limits
-
-	Encoder *sse.Encoder
-
-	RouterIndex *router.Broadcaster
-
-	SSEHandler *sse.Handler
-
-	HTTPServer *http.Server
+	logger      zerolog.Logger
+	txCh        <-chan wal.Tx
+	broadcaster *router.Broadcaster
+	httpServer  *http.Server
 
 	// runs are the parts of the service; an error from one stops them all.
 	runs []func(context.Context) error

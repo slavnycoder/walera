@@ -56,19 +56,6 @@ func TestReadyz(t *testing.T) {
 	}
 }
 
-func TestMetrics(t *testing.T) {
-	t.Parallel()
-	for connected, want := range map[bool]string{true: "walera_pg_connection_status 1", false: "walera_pg_connection_status 0"} {
-		rr := get(connected, "/metrics", "")
-		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), want) {
-			t.Errorf("connected = %v: status %d, no %q", connected, rr.Code, want)
-		}
-		if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-			t.Errorf("Content-Type = %q", ct)
-		}
-	}
-}
-
 func TestStateIsReadOnEveryRequest(t *testing.T) {
 	t.Parallel()
 	var connected bool

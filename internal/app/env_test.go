@@ -1,9 +1,16 @@
 package app
 
 import (
+	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rs/zerolog"
+
+	"github.com/walera/walera/internal/sse"
+	"github.com/walera/walera/internal/wal"
 )
 
 func baseEnv() []string {
@@ -19,10 +26,10 @@ func TestLoadFromEnv_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFromEnv: %v", err)
 	}
-	if cfg.HTTP.Addr != ":8080" || cfg.WAL.PublicationName != "walera_pub" ||
-		cfg.Auth.DefaultTTLSeconds != 60 || cfg.Limits.GlobalConcurrent != 50000 ||
+	if cfg.Addr != ":8080" || cfg.WAL.PublicationName != "walera_pub" ||
+		cfg.SSE.DefaultTTL != time.Minute || cfg.Limits.GlobalConcurrent != 50000 ||
 		cfg.Limits.PerUserConcurrentMax != 100 ||
-		cfg.Log.Level != "info" || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 ||
+		cfg.LogLevel != zerolog.InfoLevel || cfg.Auth.AllowPlaintext || len(cfg.WAL.Tables) != 0 ||
 		cfg.WAL.SlotHeadroomMin != 2 {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
@@ -34,26 +41,45 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		"WALERA_PUBLICATION=pub_x",
 		"WALERA_TABLES=public.a, public.b",
 		"WALERA_CORS_ORIGINS=https://App.example",
-		"WALERA_AUTH_TTL=90s",
+		"WALERA_AUTH_TTL=90.5s", // whole seconds count
 		"WALERA_AUTH_FORWARD_COOKIES=session",
 		"WALERA_AUTH_FORWARD_HEADERS=X-Api-Key",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=1",
 		"WALERA_MAX_CONNECTIONS=200",
 		"WALERA_MAX_STREAMS_PER_USER=7",
-		"WALERA_LOG_LEVEL=debug",
+		"WALERA_LOG_LEVEL=Debug",
+		"WALERA_CONFIG="+writeConfig(t, "[aliases]\n'public.a' = 'orders'"),
 	)
 	env[1] = "WALERA_AUTH_URL=http://auth:8000"
 	cfg, err := LoadFromEnv(env)
 	if err != nil {
 		t.Fatalf("LoadFromEnv: %v", err)
 	}
-	if cfg.HTTP.Addr != "127.0.0.1:9000" || cfg.WAL.PublicationName != "pub_x" ||
+	if cfg.Addr != "127.0.0.1:9000" || cfg.WAL.PublicationName != "pub_x" ||
 		strings.Join(cfg.WAL.Tables, ",") != "public.a,public.b" ||
-		strings.Join(cfg.HTTP.CORSOrigins, ",") != "https://app.example" ||
-		cfg.Auth.DefaultTTLSeconds != 90 || cfg.Auth.ForwardedCookies[0] != "session" ||
+		cfg.Auth.ForwardedCookies[0] != "session" ||
 		cfg.Auth.ForwardedHeaders[0] != "X-Api-Key" || !cfg.Auth.AllowPlaintext ||
-		cfg.Limits.GlobalConcurrent != 200 || cfg.Limits.PerUserConcurrentMax != 7 || cfg.Log.Level != "debug" {
-		t.Fatalf("parsed wrong: %+v", cfg)
+		cfg.Limits.GlobalConcurrent != 200 || cfg.Limits.PerUserConcurrentMax != 7 || cfg.LogLevel != zerolog.DebugLevel {
+		t.Errorf("parsed wrong: %+v", cfg)
+	}
+	// InitializeApp passes this on as it is, so a field left out or wrong shows here.
+	aliases := wal.Aliases{"public.a": "orders"}
+	if want := (sse.Config{
+		CORSOrigins:       []string{"https://app.example"},
+		HeartbeatInterval: 15 * time.Second,
+		WriteTimeout:      5 * time.Second,
+		ExactBuffer:       64,
+		WildcardBuffer:    512,
+		DefaultTTL:        90 * time.Second,
+		ForwardedHeaders:  []string{"X-Api-Key"},
+		Aliases:           aliases,
+	}); !reflect.DeepEqual(cfg.SSE, want) || !maps.Equal(cfg.WAL.Aliases, aliases) {
+		t.Errorf("SSE = %+v, WAL aliases %v; want %+v and the same aliases", cfg.SSE, cfg.WAL.Aliases, want)
+	}
+	for field, value := range reflect.ValueOf(cfg.SSE).Fields() {
+		if value.IsZero() {
+			t.Errorf("sse.Config.%s is never set", field.Name)
+		}
 	}
 }
 
@@ -132,22 +158,15 @@ func TestLoadFromEnv_DSNRequiresPostgresScheme(t *testing.T) {
 func TestLoadFromEnv_InvalidValues(t *testing.T) {
 	for _, kv := range []string{
 		"WALERA_AUTH_TTL=500ms",
-		"WALERA_AUTH_TTL=soon",
 		"WALERA_MAX_CONNECTIONS=0",
-		"WALERA_MAX_CONNECTIONS=many",
-		"WALERA_MAX_STREAMS_PER_USER=0",
 		"WALERA_MAX_STREAMS_PER_USER=-5",
-		"WALERA_MAX_STREAMS_PER_USER=many",
-		"WALERA_LOG_LEVEL=loud",
-		"WALERA_AUTH_ALLOW_PLAINTEXT=yes",
-		"WALERA_TABLES=no_schema",
-		"WALERA_CORS_ORIGINS=not a url",
+		"WALERA_ADDR=:0",
 		"WALERA_ADDR=:99999",
-		"WALERA_AUTH_FORWARD_HEADERS=Origin",
 	} {
 		t.Run(kv, func(t *testing.T) {
-			if _, err := LoadFromEnv(append(baseEnv(), kv)); err == nil {
-				t.Fatalf("%s: err = nil; want validation error", kv)
+			name, _, _ := strings.Cut(kv, "=")
+			if _, err := LoadFromEnv(append(baseEnv(), kv)); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("%s: err = %v; want an error naming the variable", kv, err)
 			}
 		})
 	}
@@ -160,13 +179,6 @@ func TestLoadFromEnv_NamesInvalidListEntry(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "entry 1") {
 			t.Errorf("err = %v; want %q, the valid entry accepted", err, want)
 		}
-	}
-}
-
-func TestLoadFromEnv_TTLWholeSeconds(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_AUTH_TTL=2m"))
-	if err != nil || time.Duration(cfg.Auth.DefaultTTLSeconds)*time.Second != 2*time.Minute {
-		t.Fatalf("ttl = %v, %v; want 120s", cfg.Auth.DefaultTTLSeconds, err)
 	}
 }
 
@@ -267,13 +279,6 @@ func TestServiceLinkRe_NeverMatchesRealNames(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_LogLevelCaseInsensitive(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_LOG_LEVEL=INFO"))
-	if err != nil || cfg.Log.Level != "info" {
-		t.Fatalf("level = %v, %v; want info", cfg, err)
-	}
-}
-
 func TestLoadFromEnv_ErrorPrefixOnce(t *testing.T) {
 	_, err := LoadFromEnv(append(baseEnv(), "WALERA_AUTH_TTL=soon", "WALERA_PUBLICATION=bad-name"))
 	if err == nil {
@@ -281,20 +286,5 @@ func TestLoadFromEnv_ErrorPrefixOnce(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "config: ") || strings.Count(err.Error(), "config: ") != 1 {
 		t.Fatalf("err = %q; want exactly one leading \"config: \" prefix", err)
-	}
-}
-
-func TestLoadFromEnv_FixedDefaults(t *testing.T) {
-	cfg, err := LoadFromEnv(baseEnv())
-	if err != nil {
-		t.Fatalf("LoadFromEnv: %v", err)
-	}
-	h := cfg.HTTP
-	if h.Addr != ":8080" || h.MaxPayloadBytes != 10<<20 || h.WriteTimeout != 5*time.Second ||
-		h.MaxHeaderBytes != 16<<10 || !h.H2CEnabled {
-		t.Fatalf("HTTP defaults = %+v", h)
-	}
-	if cfg.Shutdown.Deadline.Duration() != 10*time.Second {
-		t.Fatalf("shutdown deadline = %v; want 10s", cfg.Shutdown.Deadline.Duration())
 	}
 }

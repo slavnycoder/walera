@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"time"
+
+	"github.com/rs/zerolog"
 
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/config"
@@ -15,66 +16,32 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
+// AppConfig holds the whole Config of each package, so InitializeApp only passes
+// them on.
 type AppConfig struct {
-	Log      LogConfig
+	LogLevel zerolog.Level
+	Addr     string
 	WAL      wal.Config
-	HTTP     HTTPConfig
 	Router   router.Config
 	Auth     auth.Config
+	SSE      sse.Config
 	Limits   limits.Config
-	Shutdown ShutdownConfig
-}
-
-type LogConfig struct {
-	Level string
-}
-
-type HTTPConfig struct {
-	Addr string
-
-	CORSOrigins []string
-
-	MaxPayloadBytes int
-
-	WriteTimeout time.Duration
-
-	MaxHeaderBytes int
-
-	H2CEnabled bool
-}
-
-type ShutdownConfig struct {
-	Deadline ShutdownDeadline
-}
-
-// defaultHTTP holds the HTTP settings; only Addr and CORSOrigins are
-// configurable.
-func defaultHTTP() HTTPConfig {
-	return HTTPConfig{
-		Addr:            ":8080",
-		MaxPayloadBytes: 10 << 20,
-		WriteTimeout:    5 * time.Second,
-		MaxHeaderBytes:  16 << 10,
-		H2CEnabled:      true,
-	}
 }
 
 // validateHTTP checks Addr and CORSOrigins and, when valid, rewrites
 // CORSOrigins to canonical scheme://host form. Errors never echo values.
-func validateHTTP(c *HTTPConfig) error {
+func validateHTTP(c *AppConfig) error {
 	var errs []error
-	if c.Addr == "" {
-		errs = append(errs, errors.New("WALERA_ADDR is required"))
-	} else if _, portStr, err := net.SplitHostPort(c.Addr); err != nil {
-		errs = append(errs, config.FormatError("WALERA_ADDR", "", "is not a valid host:port", `use ":8080" or "host:8080"`))
+	if _, portStr, err := net.SplitHostPort(c.Addr); err != nil {
+		errs = append(errs, config.FormatError("WALERA_ADDR", "is not a valid host:port", `use ":8080" or "host:8080"`))
 	} else if port, err := strconv.ParseUint(portStr, 10, 16); err != nil || port == 0 {
-		errs = append(errs, config.FormatError("WALERA_ADDR", "", "port must be in [1, 65535]", `use ":8080" or "host:8080"`))
+		errs = append(errs, config.FormatError("WALERA_ADDR", "port must be in [1, 65535]", `use ":8080" or "host:8080"`))
 	}
-	canon := make([]string, 0, len(c.CORSOrigins))
-	for i, raw := range c.CORSOrigins {
+	var canon []string
+	for i, raw := range c.SSE.CORSOrigins {
 		o, ok := sse.CanonicalOrigin(raw)
 		if !ok {
-			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_CORS_ORIGINS entry %d", i+1), "", "is not a valid URL with scheme and host", "e.g. https://app.example"))
+			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_CORS_ORIGINS entry %d", i+1), "is not a valid URL with scheme and host", "e.g. https://app.example"))
 			continue
 		}
 		canon = append(canon, o)
@@ -82,6 +49,6 @@ func validateHTTP(c *HTTPConfig) error {
 	if len(errs) > 0 {
 		return fmt.Errorf("http config: validation failed: %w", errors.Join(errs...))
 	}
-	c.CORSOrigins = canon
+	c.SSE.CORSOrigins = canon
 	return nil
 }

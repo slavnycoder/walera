@@ -1,114 +1,68 @@
 package metrics
 
 import (
+	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
-
-	dto "github.com/prometheus/client_model/go"
 )
 
-func TestRegistry_ExactlyFiveFamilies(t *testing.T) {
-	r := New()
-	r.SubscribersActive("exact").Set(1)
-	r.EventsSent("exact").Inc()
-	r.SubscriberDisconnects("client_closed").Inc()
-	r.AuthRequests("ok").Inc()
-	r.PGConnectionStatus().Set(1)
-	fams, err := r.Gatherer().Gather()
+// waleraSeries lists every walera_* series with its value.
+func waleraSeries(t *testing.T, r *Registry) []string {
+	t.Helper()
+	families, err := r.Gatherer().Gather()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var walera []string
-	for _, f := range fams {
-		if strings.HasPrefix(f.GetName(), "walera_") {
-			walera = append(walera, f.GetName())
+	var out []string
+	for _, f := range families {
+		if !strings.HasPrefix(f.GetName(), "walera_") {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			series := f.GetName()
+			for _, l := range m.GetLabel() {
+				series += fmt.Sprintf("{%s=%q}", l.GetName(), l.GetValue())
+			}
+			out = append(out, fmt.Sprintf("%s %g", series, m.GetCounter().GetValue()+m.GetGauge().GetValue()))
 		}
 	}
-	sort.Strings(walera)
-	want := []string{
-		"walera_auth_requests_total",
-		"walera_events_sent_total",
-		"walera_pg_connection_status",
-		"walera_subscriber_disconnects_total",
-		"walera_subscribers_active",
-	}
-	if !slices.Equal(walera, want) {
-		t.Fatalf("walera families = %v; want %v", walera, want)
-	}
+	return out
 }
 
-func TestRegistry_DisconnectsShutdownLabelPreTouched(t *testing.T) {
-	t.Parallel()
+func TestRegistry_Series(t *testing.T) {
 	r := New()
-
-	mfs, err := r.Gatherer().Gather()
-	if err != nil {
-		t.Fatalf("Gather: %v", err)
+	initial := []string{
+		"walera_pg_connection_status 0",
+		`walera_subscriber_disconnects_total{reason="auth_revoked"} 0`,
+		`walera_subscriber_disconnects_total{reason="auth_unavailable"} 0`,
+		`walera_subscriber_disconnects_total{reason="client_closed"} 0`,
+		`walera_subscriber_disconnects_total{reason="grants_changed"} 0`,
+		`walera_subscriber_disconnects_total{reason="multi_root"} 0`,
+		`walera_subscriber_disconnects_total{reason="replication_gap"} 0`,
+		`walera_subscriber_disconnects_total{reason="shutdown"} 0`,
+		`walera_subscriber_disconnects_total{reason="slow_consumer"} 0`,
+		`walera_subscriber_disconnects_total{reason="tx_too_large"} 0`,
 	}
-	var family *dto.MetricFamily
-	for _, mf := range mfs {
-		if mf.GetName() == "walera_subscriber_disconnects_total" {
-			family = mf
-			break
-		}
-	}
-	if family == nil {
-		t.Fatal("walera_subscriber_disconnects_total family missing from Gather() output")
-	}
-
-	foundShutdown := false
-	for _, m := range family.GetMetric() {
-		labels := m.GetLabel()
-		if len(labels) != 1 || labels[0].GetName() != "reason" {
-			continue
-		}
-		if labels[0].GetValue() != "shutdown" {
-			continue
-		}
-		foundShutdown = true
-		if got := m.GetCounter().GetValue(); got != 0 {
-			t.Errorf("disconnects_total{reason=shutdown}: got value %v; want 0", got)
-		}
-		break
-	}
-	if !foundShutdown {
-
-		var present []string
-		for _, m := range family.GetMetric() {
-			for _, l := range m.GetLabel() {
-				if l.GetName() == "reason" {
-					present = append(present, l.GetValue())
-				}
-			}
-		}
-		t.Errorf("disconnects_total{reason=shutdown} not pre-touched (present reasons: %v)", present)
+	if got := waleraSeries(t, r); !slices.Equal(got, initial) {
+		t.Errorf("a new registry has\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(initial, "\n"))
 	}
 
-	wantReasons := map[string]bool{
-		"slow_consumer":    false,
-		"tx_too_large":     false,
-		"client_closed":    false,
-		"shutdown":         false,
-		"auth_revoked":     false,
-		"auth_unavailable": false,
-		"grants_changed":   false,
-		"multi_root":       false,
-		"replication_gap":  false,
-	}
-	for _, m := range family.GetMetric() {
-		for _, l := range m.GetLabel() {
-			if l.GetName() == "reason" {
-				if _, ok := wantReasons[l.GetValue()]; ok {
-					wantReasons[l.GetValue()] = true
-				}
-			}
-		}
-	}
-	for reason, present := range wantReasons {
-		if !present {
-			t.Errorf("documented disconnect reason %q not pre-touched in New()", reason)
+	r.SubscribersActive("exact").Set(2)
+	r.EventsSent("wildcard").Add(3)
+	r.SubscriberDisconnects("shutdown").Inc()
+	r.AuthRequests("ok").Inc()
+	r.PGConnectionStatus().Set(1)
+	got := waleraSeries(t, r)
+	for _, want := range []string{
+		`walera_subscribers_active{type="exact"} 2`,
+		`walera_events_sent_total{type="wildcard"} 3`,
+		`walera_subscriber_disconnects_total{reason="shutdown"} 1`,
+		`walera_auth_requests_total{result="ok"} 1`,
+		"walera_pg_connection_status 1",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, strings.Join(got, "\n"))
 		}
 	}
 }

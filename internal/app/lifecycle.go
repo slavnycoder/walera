@@ -26,29 +26,31 @@ func (a *App) Run(ctx context.Context) error {
 	return context.Cause(runCtx)
 }
 
+const shutdownCap = 10 * time.Second
+
 // Shutdown ends the streams and closes the connections. It follows Run, which
 // has told the WAL reader to stop.
 func (a *App) Shutdown() {
 	shutdownStart := time.Now()
-	forceTimer := time.AfterFunc(a.Config.Shutdown.Deadline.Duration(), func() {
-		a.Logger.Error().
-			Dur("deadline", a.Config.Shutdown.Deadline.Duration()).
+	forceTimer := time.AfterFunc(shutdownCap, func() {
+		a.logger.Error().
+			Dur("deadline", shutdownCap).
 			Msg("shutdown: hard cap reached; forced exit")
 		os.Exit(1)
 	})
 	defer forceTimer.Stop()
 
-	a.RouterIndex.Shutdown() // ends the streams the HTTP server waits for
+	a.broadcaster.Shutdown() // ends the streams the HTTP server waits for
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
-	if err := a.HTTPServer.Shutdown(ctx); err != nil {
-		a.Logger.Error().Err(err).Str("step", "http").Msg("srv.Shutdown error")
+	if err := a.httpServer.Shutdown(ctx); err != nil {
+		a.logger.Error().Err(err).Str("step", "http").Msg("srv.Shutdown error")
 	}
 
-	for range a.TxCh { // wait for the reader: it closes its connection, then the channel
+	for range a.txCh { // wait for the reader: it closes its connection, then the channel
 	}
 
-	a.Logger.Info().
+	a.logger.Info().
 		Int64("elapsed_ms", time.Since(shutdownStart).Milliseconds()).
 		Msg("shutdown complete")
 }

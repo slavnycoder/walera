@@ -60,16 +60,9 @@ func New() *Registry {
 		r.subscriberDisconnects,
 		r.authRequestsTotal,
 		r.pgConnectionStatus,
+		collectors.NewGoCollector(collectors.WithGoCollectorRuntimeMetrics(collectors.MetricsAll)),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
-
-	reg.MustRegister(collectors.NewGoCollector(
-		collectors.WithGoCollectorRuntimeMetrics(collectors.MetricsAll),
-	))
-	reg.MustRegister(collectors.NewProcessCollector(
-		collectors.ProcessCollectorOpts{
-			ReportErrors: false,
-		},
-	))
 
 	// increase() misses the first event of a series that starts with it.
 	for _, reason := range []string{

@@ -15,20 +15,14 @@ import (
 	"github.com/walera/walera/internal/wal"
 )
 
-type bootstrapConfig struct {
-	PublicationName string
-	Tables          []string
-	Aliases         wal.Aliases
-}
-
 type bootstrapDB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) error {
-
+// verifyPGPrereqs returns max_replication_slots.
+func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logger) (maxSlots int, err error) {
 	readPGSetting := func(name string) (string, error) {
 		var setting string
 		if err := conn.QueryRow(ctx,
@@ -45,44 +39,43 @@ func verifyPGPrereqs(ctx context.Context, conn bootstrapDB, logger zerolog.Logge
 			name, setting, required,
 		)
 	}
-	verifyAtLeastOne := func(name string) error {
+	verifyAtLeastOne := func(name string) (int, error) {
 		setting, err := readPGSetting(name)
 		if err != nil {
-			return err
+			return 0, err
 		}
-
 		n, err := strconv.Atoi(setting)
 		if err != nil || n < 1 {
-			return failPGSetting(name, setting, ">= 1")
+			return 0, failPGSetting(name, setting, ">= 1")
 		}
 		logger.Info().Str("setting", name).Str("value", setting).Msg("postgres prereq verified")
-		return nil
+		return n, nil
 	}
 	setting, err := readPGSetting("wal_level")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if setting != "logical" {
 		version, err := serverVersion(ctx, conn)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		// PostgreSQL 19 raises replica to logical by itself while a slot exists.
 		if version < 190000 {
-			return failPGSetting("wal_level", setting, "logical")
+			return 0, failPGSetting("wal_level", setting, "logical")
 		}
 		if setting != "replica" {
-			return failPGSetting("wal_level", setting, "replica or logical")
+			return 0, failPGSetting("wal_level", setting, "replica or logical")
 		}
 	}
 	logger.Info().Str("setting", "wal_level").Str("value", setting).Msg("postgres prereq verified")
-	if err := verifyAtLeastOne("max_replication_slots"); err != nil {
-		return err
+	if maxSlots, err = verifyAtLeastOne("max_replication_slots"); err != nil {
+		return 0, err
 	}
-	if err := verifyAtLeastOne("max_wal_senders"); err != nil {
-		return err
+	if _, err := verifyAtLeastOne("max_wal_senders"); err != nil {
+		return 0, err
 	}
-	return nil
+	return maxSlots, nil
 }
 
 // serverVersion returns server_version_num, for example 190000.
@@ -185,7 +178,7 @@ func createdMeanwhile(err error) bool {
 // bootstrapPublication verifies an existing publication or, when it is
 // missing and WALERA_TABLES lists tables, creates it FOR TABLE. Publications
 // that stream more than a table list are refused.
-func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapConfig, logger zerolog.Logger) error {
+func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg wal.Config, logger zerolog.Logger) error {
 	exists, allTables, err := lookupPublication(ctx, conn, cfg.PublicationName)
 	if err != nil {
 		return err
@@ -245,7 +238,7 @@ func bootstrapPublication(ctx context.Context, conn bootstrapDB, cfg bootstrapCo
 	return checkAliases(ctx, conn, cfg)
 }
 
-func checkAliases(ctx context.Context, conn bootstrapDB, cfg bootstrapConfig) error {
+func checkAliases(ctx context.Context, conn bootstrapDB, cfg wal.Config) error {
 	if len(cfg.Aliases) == 0 {
 		return nil
 	}
@@ -272,14 +265,8 @@ func publicationTables(ctx context.Context, conn bootstrapDB, publication string
 	return tables, nil
 }
 
-func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, headroomMin int, logger zerolog.Logger) {
-	var maxSlots, usedSlots int
-	if err := conn.QueryRow(ctx,
-		"SELECT setting::int FROM pg_settings WHERE name = 'max_replication_slots'",
-	).Scan(&maxSlots); err != nil {
-		logger.Warn().Err(err).Msg("could not query max_replication_slots; skipping headroom check")
-		return
-	}
+func checkSlotHeadroom(ctx context.Context, conn bootstrapDB, maxSlots, headroomMin int, logger zerolog.Logger) {
+	var usedSlots int
 	if err := conn.QueryRow(ctx,
 		"SELECT count(*) FROM pg_replication_slots",
 	).Scan(&usedSlots); err != nil {
@@ -309,17 +296,8 @@ func bootstrapVerifyTables(ctx context.Context, conn bootstrapDB, publication st
 			Msg("bootstrap: could not compare the publication with WALERA_TABLES")
 		return
 	}
-	var missing, extra []string
-	for _, t := range want {
-		if !slices.Contains(published, t) {
-			missing = append(missing, t)
-		}
-	}
-	for _, t := range published {
-		if !slices.Contains(want, t) {
-			extra = append(extra, t)
-		}
-	}
+	missing := slices.DeleteFunc(slices.Clone(want), func(t string) bool { return slices.Contains(published, t) })
+	extra := slices.DeleteFunc(published, func(t string) bool { return slices.Contains(want, t) })
 	slices.Sort(missing)
 	slices.Sort(extra)
 	if len(missing) == 0 && len(extra) == 0 {

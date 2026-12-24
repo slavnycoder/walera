@@ -13,14 +13,6 @@ func validCfg() auth.Config {
 	return cfg
 }
 
-func TestValidate_RejectsZeroTTL(t *testing.T) {
-	cfg := validCfg()
-	cfg.DefaultTTLSeconds = 0
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "WALERA_AUTH_TTL") {
-		t.Fatalf("Validate: err = %v; want WALERA_AUTH_TTL rejected", err)
-	}
-}
-
 func TestValidate_ForwardedHeaders_RejectsReserved(t *testing.T) {
 	for _, name := range []string{
 		"Authorization", "Host", "Content-Length", "Content-Type", "Accept",

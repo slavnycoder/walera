@@ -99,12 +99,7 @@ func (g testGrant) Filter(c wal.Change) (wal.Change, bool) { return g.filter(c) 
 
 func mkBroadcaster(maxChanges int) (*Broadcaster, *metrics.Registry) {
 	m := metrics.New()
-	b := New(Config{
-		ExactBuffer:       64,
-		WildcardBuffer:    512,
-		MaxChangesPerTx:   maxChanges,
-		HeartbeatInterval: 15 * time.Second,
-	}, Deps{
+	b := New(Config{MaxChangesPerTx: maxChanges}, Deps{
 		Logger:  zerolog.Nop(),
 		Metrics: m,
 		Encoder: &stubEncoder{},

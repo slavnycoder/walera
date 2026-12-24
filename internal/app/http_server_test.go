@@ -20,24 +20,6 @@ import (
 	"github.com/walera/walera/internal/sse"
 )
 
-func TestHTTPServerConstructors(t *testing.T) {
-	cfg := AppConfig{}
-	cfg.HTTP.Addr = "127.0.0.1:0"
-	cfg.HTTP.MaxHeaderBytes = 12345
-	cfg.HTTP.H2CEnabled = true
-
-	main := newMainHTTPServer(cfg, http.NewServeMux(), zerolog.Nop())
-	if main.Addr != cfg.HTTP.Addr || main.MaxHeaderBytes != cfg.HTTP.MaxHeaderBytes || main.Protocols == nil {
-		t.Fatalf("main server = addr %q maxHeader %d protocols %v", main.Addr, main.MaxHeaderBytes, main.Protocols)
-	}
-
-	cfg.HTTP.H2CEnabled = false
-	plain := newMainHTTPServer(cfg, http.NewServeMux(), zerolog.Nop())
-	if plain.Protocols != nil {
-		t.Fatalf("plain protocols = %v, want nil", plain.Protocols)
-	}
-}
-
 // h2cRequest is a raw HTTP/2 GET whose sender grants the largest flow-control
 // window there is, so only TCP can hold the response back.
 func h2cRequest(path string) []byte {
@@ -66,30 +48,23 @@ type connectedWAL struct{}
 func (connectedWAL) Connected() bool           { return true }
 func (connectedWAL) CurrentLSN() pglogrepl.LSN { return 0 }
 
-// streamServer is the main server without PostgreSQL behind it.
+// streamServer is InitializeApp without PostgreSQL behind it.
 func streamServer(cfg AppConfig) (*http.Server, *limits.Limits) {
 	reg := metrics.New()
 	lim := limits.New(cfg.Limits, limits.Deps{Logger: zerolog.Nop()})
-	enc := sse.NewEncoder(cfg.HTTP.MaxPayloadBytes)
 	mux := http.NewServeMux()
-	sse.NewHandler(sse.Config{
-		HeartbeatInterval: cfg.Router.HeartbeatInterval,
-		WriteTimeout:      cfg.HTTP.WriteTimeout,
-		ExactBuffer:       cfg.Router.ExactBuffer,
-		WildcardBuffer:    cfg.Router.WildcardBuffer,
-		DefaultTTL:        time.Minute,
-	}, sse.Deps{
-		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: enc}),
+	sse.NewHandler(cfg.SSE, sse.Deps{
+		Broadcaster: router.New(cfg.Router, router.Deps{Logger: zerolog.Nop(), Metrics: reg, Encoder: sse.NewEncoder(maxPayloadBytes)}),
 		WAL:         connectedWAL{},
 		Auth:        auth.New(cfg.Auth, auth.Deps{Logger: zerolog.Nop(), Metrics: reg}),
 		Limits:      lim,
 		Logger:      zerolog.Nop(),
 		Metrics:     reg,
 	}).Routes(mux)
-	return newMainHTTPServer(cfg, mux, zerolog.Nop()), lim
+	return newHTTPServer(cfg, mux), lim
 }
 
-func TestMainHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
+func TestHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 	big := strings.Repeat("x", 8<<20)
 	for _, tc := range []struct {
 		name   string
@@ -108,16 +83,11 @@ func TestMainHTTPServer_H2CClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 			}))
 			defer backend.Close()
 
-			cfg := newSingletonTestConfig(t)
-			cfg.HTTP.H2CEnabled = true
-			cfg.HTTP.WriteTimeout = 300 * time.Millisecond
+			cfg := AppConfig{Auth: auth.Defaults(), SSE: sse.Defaults(), Limits: limits.Defaults()}
 			cfg.Auth.BackendURL = backend.URL
-			cfg.Auth.OpenTimeout = 5 * time.Second
+			cfg.SSE.WriteTimeout = 300 * time.Millisecond
 			cfg.Limits.GlobalConcurrent = 1
-			cfg.Limits.PerUserConcurrentMax = 1
-			cfg.Limits.OpeningMax = 1
-			cfg.Limits.OpenWait = time.Second
-			srv, lim := streamServer(*cfg)
+			srv, lim := streamServer(cfg)
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)

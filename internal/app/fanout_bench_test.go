@@ -39,7 +39,7 @@ func BenchmarkFanOut(b *testing.B) {
 		for _, size := range []struct{ subs, grants int }{{1, 1}, {100, 1}, {1000, 1}, {1000, 10}, {1000, 1000}} {
 			b.Run(fmt.Sprintf("changes=%d/subs=%d/grants=%d", len(changes), size.subs, size.grants), func(b *testing.B) {
 				bc := router.New(router.Defaults(), router.Deps{
-					Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(defaultHTTP().MaxPayloadBytes),
+					Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(maxPayloadBytes),
 				})
 				frames := 0
 				for i := range size.subs {

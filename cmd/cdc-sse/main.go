@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -26,13 +27,11 @@ func main() {
 		runHealthcheckProbe()
 	}
 
-	var logger zerolog.Logger
+	var out io.Writer = os.Stderr
 	if *devLog {
-		logger = zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr}).
-			With().Timestamp().Caller().Logger()
-	} else {
-		logger = zerolog.New(os.Stderr).With().Timestamp().Caller().Logger()
+		out = zerolog.ConsoleWriter{Out: os.Stderr}
 	}
+	logger := zerolog.New(out).With().Timestamp().Caller().Logger()
 
 	undo, err := maxprocs.Set(maxprocs.Logger(func(format string, args ...interface{}) {
 		logger.Info().Msgf("maxprocs: "+format, args...)
@@ -47,13 +46,11 @@ func main() {
 	if err != nil {
 		logger.Fatal().Err(err).Msg("failed to load configuration")
 	}
-	if level, lvlErr := zerolog.ParseLevel(cfg.Log.Level); lvlErr == nil { // LoadFromEnv validated it
-		logger = logger.Level(level)
-	}
+	logger = logger.Level(cfg.LogLevel)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := app.PrepareDatabase(ctx, cfg, logger); err != nil {
+	if err := app.PrepareDatabase(ctx, cfg.WAL, logger); err != nil {
 		if ctx.Err() != nil {
 			logger.Info().Err(err).Msg("shutdown signal received during the startup checks")
 			return

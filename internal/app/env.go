@@ -9,10 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
+
 	"github.com/walera/walera/internal/auth"
 	"github.com/walera/walera/internal/config"
 	"github.com/walera/walera/internal/limits"
 	"github.com/walera/walera/internal/router"
+	"github.com/walera/walera/internal/sse"
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -73,13 +76,13 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	}
 
 	cfg := &AppConfig{
-		Log:      LogConfig{Level: "info"},
-		HTTP:     defaultHTTP(),
+		LogLevel: zerolog.InfoLevel,
+		Addr:     ":8080",
 		WAL:      wal.Defaults(),
-		Auth:     auth.Defaults(),
-		Limits:   limits.Defaults(),
 		Router:   router.Defaults(),
-		Shutdown: ShutdownConfig{Deadline: ShutdownDeadline(10 * time.Second)},
+		Auth:     auth.Defaults(),
+		SSE:      sse.Defaults(),
+		Limits:   limits.Defaults(),
 	}
 
 	// DeriveDSNs reports a missing WALERA_DATABASE_URL itself.
@@ -90,7 +93,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	cfg.WAL.PostgresDSN, cfg.WAL.ReplicationDSN = admin, repl
 	cfg.Auth.BackendURL = env["WALERA_AUTH_URL"] // auth.Validate reports it missing
 	if v := env["WALERA_ADDR"]; v != "" {
-		cfg.HTTP.Addr = v
+		cfg.Addr = v
 	}
 	// Unquoted identifiers: PostgreSQL folds them to lower case, so fold here
 	// too or catalog lookups by the configured name miss what CREATE made.
@@ -99,16 +102,18 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	}
 	cfg.WAL.Tables = splitList(strings.ToLower(env["WALERA_TABLES"]))
 	cfg.WAL.Aliases = aliases
-	cfg.HTTP.CORSOrigins = splitList(env["WALERA_CORS_ORIGINS"])
+	cfg.SSE.Aliases = aliases
+	cfg.SSE.CORSOrigins = splitList(env["WALERA_CORS_ORIGINS"])
 	cfg.Auth.ForwardedCookies = splitList(env["WALERA_AUTH_FORWARD_COOKIES"])
 	cfg.Auth.ForwardedHeaders = splitList(env["WALERA_AUTH_FORWARD_HEADERS"])
+	cfg.SSE.ForwardedHeaders = cfg.Auth.ForwardedHeaders
 
 	if v := env["WALERA_AUTH_TTL"]; v != "" {
 		d, err := time.ParseDuration(v)
 		if err != nil || d < time.Second {
-			errs = append(errs, config.FormatError("WALERA_AUTH_TTL", "", "must be a duration >= 1s", "e.g. 60s or 5m"))
+			errs = append(errs, config.FormatError("WALERA_AUTH_TTL", "must be a duration >= 1s", "e.g. 60s or 5m"))
 		} else {
-			cfg.Auth.DefaultTTLSeconds = int(d / time.Second)
+			cfg.SSE.DefaultTTL = d.Truncate(time.Second)
 		}
 	}
 	switch env["WALERA_AUTH_ALLOW_PLAINTEXT"] {
@@ -116,13 +121,13 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	case "1":
 		cfg.Auth.AllowPlaintext = true
 	default:
-		errs = append(errs, config.FormatError("WALERA_AUTH_ALLOW_PLAINTEXT", "", "must be 0 or 1", ""))
+		errs = append(errs, config.FormatError("WALERA_AUTH_ALLOW_PLAINTEXT", "must be 0 or 1", ""))
 	}
 	setLimit := func(name string, limit *int) {
 		if v := env[name]; v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n <= 0 {
-				errs = append(errs, config.FormatError(name, "", "must be a positive integer", ""))
+				errs = append(errs, config.FormatError(name, "must be a positive integer", ""))
 			} else {
 				*limit = n
 			}
@@ -133,9 +138,9 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 	if v := env["WALERA_LOG_LEVEL"]; v != "" {
 		switch lv := strings.ToLower(v); lv {
 		case "debug", "info", "warn", "error":
-			cfg.Log.Level = lv
+			cfg.LogLevel, _ = zerolog.ParseLevel(lv)
 		default:
-			errs = append(errs, config.FormatError("WALERA_LOG_LEVEL", "", "must be debug, info, warn or error", ""))
+			errs = append(errs, config.FormatError("WALERA_LOG_LEVEL", "must be debug, info, warn or error", ""))
 		}
 	}
 
@@ -144,7 +149,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 			errs = append(errs, err)
 		}
 	}
-	if err := validateHTTP(&cfg.HTTP); err != nil {
+	if err := validateHTTP(cfg); err != nil {
 		errs = append(errs, err)
 	}
 	if len(errs) > 0 {
@@ -155,7 +160,7 @@ func LoadFromEnv(environ []string) (*AppConfig, error) {
 
 func splitList(s string) []string {
 	var out []string
-	for _, p := range strings.Split(s, ",") {
+	for p := range strings.SplitSeq(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}

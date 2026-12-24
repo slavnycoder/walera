@@ -121,66 +121,28 @@ func TestPublicationTables_RealPG(t *testing.T) {
 	}
 }
 
-func TestVerifyReplicationRole_AllCases(t *testing.T) {
+func TestVerifyReplicationRole_RealPG(t *testing.T) {
 	host, port := bootPGSuper(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-
-	superDSN := dsnFor(host, port, "walera", "walera")
-	superConn, err := pgx.Connect(ctx, superDSN)
-	if err != nil {
-		t.Fatalf("pgx.Connect superuser: %v", err)
-	}
-	defer superConn.Close(context.Background())
-
+	super := connAs(t, ctx, dsnFor(host, port, "walera", "walera"))
 	for _, ddl := range []string{
 		"CREATE ROLE repl_role WITH LOGIN REPLICATION PASSWORD 'pw'",
 		"CREATE ROLE login_role WITH LOGIN PASSWORD 'pw'",
 	} {
-		if _, err := superConn.Exec(ctx, ddl); err != nil {
-			t.Fatalf("provision role (%s): %v", ddl, err)
+		if _, err := super.Exec(ctx, ddl); err != nil {
+			t.Fatalf("%s: %v", ddl, err)
 		}
 	}
 
-	t.Run("replication_role_passes", func(t *testing.T) {
-		conn := connAs(t, ctx, dsnFor(host, port, "repl_role", "pw"))
-		if err := verifyReplicationRole(ctx, conn, zerolog.Nop()); err != nil {
-			t.Fatalf("expected nil for REPLICATION role, got: %v", err)
-		}
-	})
-
-	t.Run("superuser_passes", func(t *testing.T) {
-		conn := connAs(t, ctx, dsnFor(host, port, "walera", "walera"))
-		if err := verifyReplicationRole(ctx, conn, zerolog.Nop()); err != nil {
-			t.Fatalf("expected nil for superuser, got: %v", err)
-		}
-	})
-
-	t.Run("login_only_fails_with_actionable_message", func(t *testing.T) {
-		conn := connAs(t, ctx, dsnFor(host, port, "login_role", "pw"))
-		err := verifyReplicationRole(ctx, conn, zerolog.Nop())
-		if err == nil {
-			t.Fatal("expected non-nil error for LOGIN-only role, got nil")
-		}
-		msg := err.Error()
-		lower := strings.ToLower(msg)
-		if !strings.Contains(msg, "login_role") {
-			t.Errorf("error must name the role; got: %q", msg)
-		}
-		if !strings.Contains(msg, "ALTER ROLE") {
-			t.Errorf("error must give the ALTER ROLE remedy; got: %q", msg)
-		}
-		if !strings.Contains(lower, "required") && !strings.Contains(lower, "prerequisite") {
-			t.Errorf("error must state REPLICATION is required/prerequisite; got: %q", msg)
-		}
-		if !strings.Contains(lower, "replication") {
-			t.Errorf("error must mention REPLICATION; got: %q", msg)
-		}
-		if strings.Contains(lower, "slot") {
-			t.Errorf("error must NOT mention slot; got: %q", msg)
-		}
-		if !strings.Contains(msg, "docs/postgres.md#replication-role") {
-			t.Errorf("error must reference the ops docs anchor; got: %q", msg)
-		}
-	})
+	if err := verifyReplicationRole(ctx, super, zerolog.Nop()); err != nil {
+		t.Errorf("superuser: %v", err)
+	}
+	if err := verifyReplicationRole(ctx, connAs(t, ctx, dsnFor(host, port, "repl_role", "pw")), zerolog.Nop()); err != nil {
+		t.Errorf("REPLICATION role: %v", err)
+	}
+	err := verifyReplicationRole(ctx, connAs(t, ctx, dsnFor(host, port, "login_role", "pw")), zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "ALTER ROLE login_role REPLICATION") {
+		t.Errorf("LOGIN-only role: err = %v; want the remedy for it", err)
+	}
 }

@@ -68,7 +68,7 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 	if !strings.HasPrefix(base, "postgres://") && !strings.HasPrefix(base, "postgresql://") {
 		return "", "", errors.New("WALERA_DATABASE_URL must be a postgres:// URL; see README.md#configuration")
 	}
-	invalid := config.FormatError("WALERA_DATABASE_URL", "",
+	invalid := config.FormatError("WALERA_DATABASE_URL",
 		"is not a valid PostgreSQL URL (bad host/port/option)", "see README.md#configuration")
 	u, err := url.Parse(base)
 	if err != nil {
@@ -76,7 +76,7 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 	}
 	for _, param := range strings.Split(u.RawQuery, "&") {
 		if param != "" && !strings.Contains(param, "=") {
-			return "", "", config.FormatError("WALERA_DATABASE_URL", "",
+			return "", "", config.FormatError("WALERA_DATABASE_URL",
 				"has a parameter without a value", "write & in the password as %26")
 		}
 	}
@@ -109,7 +109,6 @@ func (c Config) Validate() error {
 	if !pgIdentRe.MatchString(c.PublicationName) {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",
-			"",
 			"must match PG identifier regex [A-Za-z_][A-Za-z0-9_]{0,62}",
 			"choose an unquoted PostgreSQL identifier",
 		))
@@ -118,7 +117,6 @@ func (c Config) Validate() error {
 		if !pgQualifiedTableRe.MatchString(t) {
 			errs = append(errs, config.FormatError(
 				fmt.Sprintf("WALERA_TABLES entry %d", i+1),
-				"",
 				"must be schema-qualified `schema.table` with each segment matching "+pgIdentRe.String(),
 				"qualify each table as `<schema>.<table>`",
 			))
@@ -128,7 +126,6 @@ func (c Config) Validate() error {
 	if c.SlotNamePrefix == c.PublicationName {
 		errs = append(errs, config.FormatError(
 			"WALERA_PUBLICATION",
-			"",
 			fmt.Sprintf("must differ from the replication slot prefix %q", c.SlotNamePrefix),
 			"choose another publication name",
 		))

@@ -46,17 +46,15 @@ func TestApp_Shutdown(t *testing.T) {
 		var log bytes.Buffer
 		txCh := make(chan wal.Tx, 1)
 		a := &App{
-			Config: &AppConfig{},
-			Logger: zerolog.New(&log),
-			TxCh:   txCh,
-			RouterIndex: router.New(router.Config{}, router.Deps{
+			logger: zerolog.New(&log),
+			txCh:   txCh,
+			broadcaster: router.New(router.Config{}, router.Deps{
 				Logger: zerolog.Nop(), Metrics: metrics.New(), Encoder: sse.NewEncoder(1024),
 			}),
-			HTTPServer: &http.Server{},
+			httpServer: &http.Server{},
 		}
-		a.Config.Shutdown.Deadline = ShutdownDeadline(5 * time.Second)
 		sub := router.NewSubscriber(router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "t"})
-		a.RouterIndex.Register(sub)
+		a.broadcaster.Register(sub)
 		const readerStops = time.Second
 		go func() {
 			txCh <- wal.Tx{} // nobody routes any more
@@ -72,7 +70,7 @@ func TestApp_Shutdown(t *testing.T) {
 		if got := sub.Reason(); got != "shutdown" {
 			t.Errorf("subscriber dropped with %q, want shutdown", got)
 		}
-		if err := a.HTTPServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		if err := a.httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			t.Errorf("HTTP server after Shutdown: %v, want %v", err, http.ErrServerClosed)
 		}
 		if !strings.Contains(log.String(), "shutdown complete") {

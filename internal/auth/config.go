@@ -26,8 +26,6 @@ var reservedHeaders = []string{
 type Config struct {
 	BackendURL string
 
-	DefaultTTLSeconds int
-
 	// OpenTimeout covers opening a stream, when the backend also reads the
 	// snapshot; RequestTimeout covers permission refreshes.
 	OpenTimeout    time.Duration
@@ -47,13 +45,11 @@ type Config struct {
 // docsURL goes to the log with every failed refresh.
 const docsURL = "https://github.com/slavnycoder/walera/blob/master/docs/auth.md"
 
-// Defaults are the auth settings used when the corresponding WALERA_*
-// variables are unset; the timeouts are not configurable.
+// Defaults are the timeouts, which are not configurable.
 func Defaults() Config {
 	return Config{
-		DefaultTTLSeconds: 60,
-		OpenTimeout:       10 * time.Second,
-		RequestTimeout:    2 * time.Second,
+		OpenTimeout:    10 * time.Second,
+		RequestTimeout: 2 * time.Second,
 	}
 }
 
@@ -67,17 +63,14 @@ func (c Config) Validate() error {
 		u, err := url.Parse(c.BackendURL)
 		switch {
 		case err != nil:
-			errs = append(errs, config.FormatError("WALERA_AUTH_URL", "", "is not a valid URL", "provide an absolute https:// URL"))
+			errs = append(errs, config.FormatError("WALERA_AUTH_URL", "is not a valid URL", "provide an absolute https:// URL"))
 		case u.Scheme != "http" && u.Scheme != "https":
-			errs = append(errs, config.FormatError("WALERA_AUTH_URL", "", "scheme must be http or https", "use https://<host>/<base-path>"))
+			errs = append(errs, config.FormatError("WALERA_AUTH_URL", "scheme must be http or https", "use https://<host>/<base-path>"))
 		case u.Host == "":
-			errs = append(errs, config.FormatError("WALERA_AUTH_URL", "", "host is empty", "include host[:port] in the URL"))
+			errs = append(errs, config.FormatError("WALERA_AUTH_URL", "host is empty", "include host[:port] in the URL"))
 		case u.Scheme != "https" && !c.AllowPlaintext:
 			errs = append(errs, errors.New("WALERA_AUTH_URL must use https:// (set WALERA_AUTH_ALLOW_PLAINTEXT=1 for dev)"))
 		}
-	}
-	if c.DefaultTTLSeconds < 1 {
-		errs = append(errs, config.FormatError("WALERA_AUTH_TTL", "", "must be >= 1s: live streams must re-check permissions so revocations propagate", "omit it (default 60s) or use a positive duration"))
 	}
 
 	// Forwarded-credential allowlists. Cookie names follow RFC 6265 tokens;
@@ -85,17 +78,17 @@ func (c Config) Validate() error {
 	// Walera and can never be forwarded.
 	for i, name := range c.ForwardedCookies {
 		if !fieldNameRe.MatchString(name) {
-			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_AUTH_FORWARD_COOKIES entry %d", i+1), "", "is not a valid RFC 6265 cookie name token", "use only letters, digits, and ! # $ % & ' * + - . ^ _ | ~ `"))
+			errs = append(errs, config.FormatError(fmt.Sprintf("WALERA_AUTH_FORWARD_COOKIES entry %d", i+1), "is not a valid RFC 6265 cookie name token", "use only letters, digits, and ! # $ % & ' * + - . ^ _ | ~ `"))
 		}
 	}
 	for i, name := range c.ForwardedHeaders {
 		key := fmt.Sprintf("WALERA_AUTH_FORWARD_HEADERS entry %d", i+1)
 		if !fieldNameRe.MatchString(name) {
-			errs = append(errs, config.FormatError(key, "", "is not a valid HTTP header field-name token", "use only letters, digits, and ! # $ % & ' * + - . ^ _ | ~ `"))
+			errs = append(errs, config.FormatError(key, "is not a valid HTTP header field-name token", "use only letters, digits, and ! # $ % & ' * + - . ^ _ | ~ `"))
 			continue
 		}
 		if slices.Contains(reservedHeaders, http.CanonicalHeaderKey(name)) {
-			errs = append(errs, config.FormatError(key, "", "is a reserved header managed by Walera and cannot be forwarded", "remove it; Walera sets it on every backend call"))
+			errs = append(errs, config.FormatError(key, "is a reserved header managed by Walera and cannot be forwarded", "remove it; Walera sets it on every backend call"))
 		}
 	}
 
