@@ -235,9 +235,9 @@ func TestBootstrapPublication_MissingIsCreatedFromTables(t *testing.T) {
 // CREATE PUBLICATION MyPub creates "mypub"; the lookup on the next start must
 // use the same folded name or it never finds the publication again.
 func TestBootstrapPublication_MixedCaseNameAcrossRuns(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_PUBLICATION=MyPub", "WALERA_TABLES=Public.Items"))
+	cfg, err := LoadConfig(append(baseEnv(), "WALERA_PUBLICATION=MyPub", "WALERA_TABLES=Public.Items"), "")
 	if err != nil {
-		t.Fatalf("LoadFromEnv: %v", err)
+		t.Fatalf("LoadConfig: %v", err)
 	}
 	bc := bootstrapConfig{PublicationName: string(cfg.WAL.PublicationName), Tables: cfg.WAL.Tables}
 

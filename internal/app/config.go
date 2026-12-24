@@ -17,6 +17,8 @@ import (
 )
 
 type AppConfig struct {
+	File string // the configuration file in use, if any
+
 	Log      LogConfig
 	WAL      wal.Config
 	HTTP     HTTPConfig

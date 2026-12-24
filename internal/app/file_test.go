@@ -38,7 +38,7 @@ max_connections = 200
 max_streams_per_user = 7
 log_level = "debug"
 `)
-	file, err := readFile(path)
+	file, _, err := readFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +48,11 @@ log_level = "debug"
 			t.Errorf("the test does not set %s", field.Name)
 		}
 	}
-	fromFile, err := LoadFromEnv([]string{databaseURL, "WALERA_CONFIG=" + path})
+	fromFile, err := LoadConfig([]string{databaseURL}, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromEnv, err := LoadFromEnv([]string{
+	fromEnv, err := LoadConfig([]string{
 		databaseURL,
 		"WALERA_AUTH_URL=http://auth:8000",
 		"WALERA_ADDR=127.0.0.1:9000",
@@ -66,23 +66,24 @@ log_level = "debug"
 		"WALERA_MAX_CONNECTIONS=200",
 		"WALERA_MAX_STREAMS_PER_USER=7",
 		"WALERA_LOG_LEVEL=debug",
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	fromFile.File = ""
 	if !reflect.DeepEqual(fromFile, fromEnv) {
 		t.Errorf("file: %+v\nenv:  %+v", fromFile, fromEnv)
 	}
 }
 
-// Every variable but these two has a key, so a new one cannot be forgotten.
+// Every variable but one has a key, so a new one cannot be forgotten.
 func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
 	keys := map[string]bool{}
 	for f := range reflect.TypeFor[fileConfig]().Fields() {
 		keys["WALERA_"+strings.ToUpper(f.Tag.Get("toml"))] = true
 	}
 	for _, name := range envVars {
-		if want := name != "WALERA_DATABASE_URL" && name != "WALERA_CONFIG"; keys[name] != want {
+		if want := name != "WALERA_DATABASE_URL"; keys[name] != want {
 			t.Errorf("%s has a key in the file: %v; want %v", name, keys[name], want)
 		}
 	}
@@ -90,12 +91,12 @@ func TestConfigFile_HasKeyForEveryVariable(t *testing.T) {
 
 // Aliases are matched exactly; WALERA_TABLES is folded and replaced on its own.
 func TestConfigFile_Aliases(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_TABLES=public.x", "WALERA_CONFIG="+writeConfig(t, `
+	cfg, err := LoadConfig(append(baseEnv(), "WALERA_TABLES=public.x"), writeConfig(t, `
 tables = ["public.shop_order"]
 [aliases]
 "public.shop_order" = "orders"
 "public.Item" = "items"
-`)))
+`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,13 +112,13 @@ tables = ["public.a", "public.b"]
 max_connections = 5
 auth_allow_plaintext = true
 `)
-	cfg, err := LoadFromEnv([]string{
-		databaseURL, "WALERA_CONFIG=" + path,
+	cfg, err := LoadConfig([]string{
+		databaseURL,
 		"WALERA_AUTH_URL=", // empty counts as not set, as docker compose passes it
 		"WALERA_TABLES=public.c",
 		"WALERA_MAX_CONNECTIONS=9",
 		"WALERA_AUTH_ALLOW_PLAINTEXT=0",
-	})
+	}, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestConfigFile_Errors(t *testing.T) {
 		"comma in a list":   {"cors_origins = ['https://a.example,https://" + secret + "']", `WALERA_CORS_ORIGINS: an entry`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadFromEnv([]string{databaseURL, "WALERA_AUTH_URL=", "WALERA_CONFIG=" + writeConfig(t, tc.content)})
+			_, err := LoadConfig([]string{databaseURL, "WALERA_AUTH_URL="}, writeConfig(t, tc.content))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v; want %q", err, tc.want)
 			}
@@ -164,15 +165,44 @@ func TestConfigFile_Errors(t *testing.T) {
 	}
 }
 
+// Without --config the file is walera.toml in the working directory, if any.
+func TestConfigFile_Default(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg, err := LoadConfig(baseEnv(), "")
+	if err != nil || cfg.File != "" {
+		t.Fatalf("no file: used %q, %v; want none and no error", cfg.File, err)
+	}
+	if err := os.WriteFile("walera.toml", []byte("max_connections = 7"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(baseEnv(), "")
+	if err != nil || cfg.File != "walera.toml" || cfg.Limits.GlobalConcurrent != 7 {
+		t.Fatalf("walera.toml: %+v, %v; want it used", cfg, err)
+	}
+	cfg, err = LoadConfig(baseEnv(), writeConfig(t, "max_connections = 8"))
+	if err != nil || cfg.Limits.GlobalConcurrent != 8 {
+		t.Fatalf("a named file: %+v, %v; want it instead of walera.toml", cfg, err)
+	}
+	if err := os.Remove("walera.toml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("walera.toml", 0o700); err != nil { // what docker mounts for a missing file
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(baseEnv(), ""); err == nil || !strings.Contains(err.Error(), "is a directory") {
+		t.Errorf("a directory: err = %v; want a refusal", err)
+	}
+}
+
 func TestConfigFile_Unreadable(t *testing.T) {
 	dir := t.TempDir()
 	for path, want := range map[string]string{
-		dir:                          "is a directory", // what docker mounts for a missing file
+		dir:                          "is a directory",
 		filepath.Join(dir, "absent"): "no such file",
 	} {
-		_, err := LoadFromEnv(append(baseEnv(), "WALERA_CONFIG="+path))
-		if err == nil || !strings.Contains(err.Error(), "WALERA_CONFIG: cannot read the file: "+want) || strings.Contains(err.Error(), dir) {
-			t.Errorf("err = %v; want %q without the path", err, want)
+		_, err := LoadConfig(baseEnv(), path)
+		if err == nil || !strings.Contains(err.Error(), path+": "+want) {
+			t.Errorf("err = %v; want %q and the path", err, want)
 		}
 	}
 }
@@ -187,8 +217,7 @@ func TestListenAddr(t *testing.T) {
 		{"", broken, ""},
 	} {
 		t.Setenv("WALERA_ADDR", tc.env)
-		t.Setenv("WALERA_CONFIG", tc.file)
-		if got := ListenAddr(); got != tc.want {
+		if got := ListenAddr(tc.file); got != tc.want {
 			t.Errorf("ListenAddr with %+v = %q; want %q", tc, got, tc.want)
 		}
 	}

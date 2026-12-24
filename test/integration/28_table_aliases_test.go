@@ -116,7 +116,7 @@ func Test28TableAliases(t *testing.T) {
 	}
 
 	// The same publication is refused at the next start.
-	refused := exec.CommandContext(ctx, binaryPath()) //nolint:gosec // G204: fixed test binary path
+	refused := exec.CommandContext(ctx, binaryPath(), bin.cmd.Args[1:]...) //nolint:gosec // G204: fixed test binary path
 	refused.Env = bin.cmd.Env
 	out, err := refused.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "is published under its own name") {
@@ -124,8 +124,8 @@ func Test28TableAliases(t *testing.T) {
 	}
 
 	addr := strings.TrimPrefix(bin.BaseURL(), "http://")
-	probe := exec.CommandContext(ctx, binaryPath(), "--healthcheck") //nolint:gosec // G204: fixed test binary path
-	probe.Env = []string{"WALERA_CONFIG=" + writeTOML(t, "addr = '"+addr+"'")}
+	probe := exec.CommandContext(ctx, binaryPath(), "--healthcheck", "--config", writeTOML(t, "addr = '"+addr+"'")) //nolint:gosec // G204: fixed test binary path
+	probe.Env = []string{}
 	if err := probe.Run(); err != nil {
 		t.Errorf("--healthcheck with addr from the file: %v", err)
 	}

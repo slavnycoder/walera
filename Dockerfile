@@ -41,6 +41,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # --- Runtime stage: distroless static, nonroot user.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/cdc-sse /cdc-sse
+# Where Walera looks for walera.toml.
+WORKDIR /walera
 USER nonroot:nonroot
 EXPOSE 8080
 ENTRYPOINT ["/cdc-sse"]

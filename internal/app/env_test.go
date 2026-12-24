@@ -14,10 +14,10 @@ func baseEnv() []string {
 	}
 }
 
-func TestLoadFromEnv_Defaults(t *testing.T) {
-	cfg, err := LoadFromEnv(baseEnv())
+func TestLoadConfig_Defaults(t *testing.T) {
+	cfg, err := LoadConfig(baseEnv(), "")
 	if err != nil {
-		t.Fatalf("LoadFromEnv: %v", err)
+		t.Fatalf("LoadConfig: %v", err)
 	}
 	if cfg.HTTP.Addr != ":8080" || string(cfg.WAL.PublicationName) != "walera_pub" ||
 		cfg.Auth.DefaultTTLSeconds != 60 || cfg.Limits.GlobalConcurrent != 50000 ||
@@ -27,7 +27,7 @@ func TestLoadFromEnv_Defaults(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_AllVars(t *testing.T) {
+func TestLoadConfig_AllVars(t *testing.T) {
 	env := append(baseEnv(),
 		"WALERA_ADDR=127.0.0.1:9000",
 		"WALERA_PUBLICATION=pub_x",
@@ -42,9 +42,9 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 		"WALERA_LOG_LEVEL=debug",
 	)
 	env[1] = "WALERA_AUTH_URL=http://auth:8000"
-	cfg, err := LoadFromEnv(env)
+	cfg, err := LoadConfig(env, "")
 	if err != nil {
-		t.Fatalf("LoadFromEnv: %v", err)
+		t.Fatalf("LoadConfig: %v", err)
 	}
 	if cfg.HTTP.Addr != "127.0.0.1:9000" || string(cfg.WAL.PublicationName) != "pub_x" ||
 		strings.Join(cfg.WAL.Tables, ",") != "public.a,public.b" ||
@@ -56,8 +56,8 @@ func TestLoadFromEnv_AllVars(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_RequiredVars(t *testing.T) {
-	_, err := LoadFromEnv([]string{"PATH=/usr/bin"})
+func TestLoadConfig_RequiredVars(t *testing.T) {
+	_, err := LoadConfig([]string{"PATH=/usr/bin"}, "")
 	if err == nil || !strings.Contains(err.Error(), "WALERA_DATABASE_URL") || !strings.Contains(err.Error(), "WALERA_AUTH_URL") {
 		t.Fatalf("err = %v; want both required vars named", err)
 	}
@@ -65,12 +65,12 @@ func TestLoadFromEnv_RequiredVars(t *testing.T) {
 
 // v3 names and config-file era variables must fail loudly, naming the
 // variable but never echoing its value.
-func TestLoadFromEnv_RejectsUnknownVars(t *testing.T) {
+func TestLoadConfig_RejectsUnknownVars(t *testing.T) {
 	env := append(baseEnv(),
 		"WALERA_AUTH_BACKEND_URL=https://old.example",
 		"WALERA_WAL_PUBLICATION_NAME=secretish-value",
 	)
-	_, err := LoadFromEnv(env)
+	_, err := LoadConfig(env, "")
 	if err == nil {
 		t.Fatal("err = nil; want unknown-variable rejection")
 	}
@@ -84,7 +84,7 @@ func TestLoadFromEnv_RejectsUnknownVars(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_InvalidDSNRedactsPassword(t *testing.T) {
+func TestLoadConfig_InvalidDSNRedactsPassword(t *testing.T) {
 	for _, dsn := range []string{
 		"postgres://walera:s3cret@db:notaport/app",
 		"postgres://walera@db:99999999/app?password=s3cret",
@@ -96,7 +96,7 @@ func TestLoadFromEnv_InvalidDSNRedactsPassword(t *testing.T) {
 		t.Run(dsn, func(t *testing.T) {
 			env := baseEnv()
 			env[0] = "WALERA_DATABASE_URL=" + dsn
-			_, err := LoadFromEnv(env)
+			_, err := LoadConfig(env, "")
 			if err == nil {
 				t.Fatal("err = nil; want invalid DSN error")
 			}
@@ -110,11 +110,11 @@ func TestLoadFromEnv_InvalidDSNRedactsPassword(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_DSNRequiresPostgresScheme(t *testing.T) {
+func TestLoadConfig_DSNRequiresPostgresScheme(t *testing.T) {
 	for _, dsn := range []string{"host=db user=walera dbname=app", "mysql://db/app", "db:5432/app"} {
 		env := baseEnv()
 		env[0] = "WALERA_DATABASE_URL=" + dsn
-		_, err := LoadFromEnv(env)
+		_, err := LoadConfig(env, "")
 		if err == nil || !strings.Contains(err.Error(), "WALERA_DATABASE_URL must be a postgres:// URL") {
 			t.Fatalf("%q: err = %v; want scheme error", dsn, err)
 		}
@@ -122,13 +122,13 @@ func TestLoadFromEnv_DSNRequiresPostgresScheme(t *testing.T) {
 	for _, dsn := range []string{"postgres://db/app", "postgresql://db/app"} {
 		env := baseEnv()
 		env[0] = "WALERA_DATABASE_URL=" + dsn
-		if _, err := LoadFromEnv(env); err != nil {
+		if _, err := LoadConfig(env, ""); err != nil {
 			t.Fatalf("%q: %v", dsn, err)
 		}
 	}
 }
 
-func TestLoadFromEnv_InvalidValues(t *testing.T) {
+func TestLoadConfig_InvalidValues(t *testing.T) {
 	for _, kv := range []string{
 		"WALERA_AUTH_TTL=500ms",
 		"WALERA_AUTH_TTL=soon",
@@ -145,24 +145,24 @@ func TestLoadFromEnv_InvalidValues(t *testing.T) {
 		"WALERA_AUTH_FORWARD_HEADERS=Origin",
 	} {
 		t.Run(kv, func(t *testing.T) {
-			if _, err := LoadFromEnv(append(baseEnv(), kv)); err == nil {
+			if _, err := LoadConfig(append(baseEnv(), kv), ""); err == nil {
 				t.Fatalf("%s: err = nil; want validation error", kv)
 			}
 		})
 	}
 }
 
-func TestLoadFromEnv_TTLWholeSeconds(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_AUTH_TTL=2m"))
+func TestLoadConfig_TTLWholeSeconds(t *testing.T) {
+	cfg, err := LoadConfig(append(baseEnv(), "WALERA_AUTH_TTL=2m"), "")
 	if err != nil || time.Duration(cfg.Auth.DefaultTTLSeconds)*time.Second != 2*time.Minute {
 		t.Fatalf("ttl = %v, %v; want 120s", cfg.Auth.DefaultTTLSeconds, err)
 	}
 }
 
-func TestLoadFromEnv_PlaintextAuthURLNeedsOptIn(t *testing.T) {
+func TestLoadConfig_PlaintextAuthURLNeedsOptIn(t *testing.T) {
 	env := baseEnv()
 	env[1] = "WALERA_AUTH_URL=http://auth:8000"
-	_, err := LoadFromEnv(env)
+	_, err := LoadConfig(env, "")
 	if err == nil || !strings.Contains(err.Error(), "WALERA_AUTH_ALLOW_PLAINTEXT=1") {
 		t.Fatalf("err = %v; want https requirement naming WALERA_AUTH_ALLOW_PLAINTEXT=1", err)
 	}
@@ -170,7 +170,7 @@ func TestLoadFromEnv_PlaintextAuthURLNeedsOptIn(t *testing.T) {
 
 // Invalid values are reported by variable name only; the value itself could
 // be a secret pasted into the wrong variable.
-func TestLoadFromEnv_InvalidValuesNotEchoed(t *testing.T) {
+func TestLoadConfig_InvalidValuesNotEchoed(t *testing.T) {
 	const secret = "hunter2secret"
 	for _, kv := range []string{
 		"WALERA_AUTH_URL=ftp://u:" + secret + "@auth",
@@ -188,7 +188,7 @@ func TestLoadFromEnv_InvalidValuesNotEchoed(t *testing.T) {
 	} {
 		name, _, _ := strings.Cut(kv, "=")
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadFromEnv(append(baseEnv(), kv))
+			_, err := LoadConfig(append(baseEnv(), kv), "")
 			if err == nil || !strings.Contains(err.Error(), name) {
 				t.Fatalf("err = %v; want an error naming %s", err, name)
 			}
@@ -201,7 +201,7 @@ func TestLoadFromEnv_InvalidValuesNotEchoed(t *testing.T) {
 
 // Kubernetes injects service-link variables for a Service named "walera" into
 // every pod; they must not trip the unknown-variable check.
-func TestLoadFromEnv_IgnoresKubernetesServiceLinks(t *testing.T) {
+func TestLoadConfig_IgnoresKubernetesServiceLinks(t *testing.T) {
 	env := append(baseEnv(),
 		"WALERA_SERVICE_HOST=10.0.0.1",
 		"WALERA_SERVICE_PORT=8080",
@@ -226,12 +226,12 @@ func TestLoadFromEnv_IgnoresKubernetesServiceLinks(t *testing.T) {
 		"WALERA_HEADLESS_PORT_8080_TCP=tcp://10.0.0.3:8080",
 		"WALERA_POSTGRESQL_HL_PORT_5432_UDP_ADDR=10.0.0.4",
 	)
-	if _, err := LoadFromEnv(env); err != nil {
-		t.Fatalf("LoadFromEnv with service links: %v", err)
+	if _, err := LoadConfig(env, ""); err != nil {
+		t.Fatalf("LoadConfig with service links: %v", err)
 	}
 }
 
-func TestLoadFromEnv_RejectsServiceLinkNearMisses(t *testing.T) {
+func TestLoadConfig_RejectsServiceLinkNearMisses(t *testing.T) {
 	for _, name := range []string{
 		"WALERA_PORTS", "WALERA_SERVICE", "WALERA_SERVICE_HOSTNAME",
 		"WALERA_PORT_HTTP", "WALERA_PORT_8080_HTTP", "WALERA_PORT_8080_TCP_HOST",
@@ -240,7 +240,7 @@ func TestLoadFromEnv_RejectsServiceLinkNearMisses(t *testing.T) {
 		"WALERA__SERVICE_HOST", "WALERA_PUBLICATIONS", "WALERA_DATABASE_URL_PORT_X",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := LoadFromEnv(append(baseEnv(), name+"=x"))
+			_, err := LoadConfig(append(baseEnv(), name+"=x"), "")
 			if err == nil || !strings.Contains(err.Error(), "unknown environment variables: "+name) {
 				t.Fatalf("err = %v; want %s rejected as unknown", err, name)
 			}
@@ -256,15 +256,15 @@ func TestServiceLinkRe_NeverMatchesRealNames(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_LogLevelCaseInsensitive(t *testing.T) {
-	cfg, err := LoadFromEnv(append(baseEnv(), "WALERA_LOG_LEVEL=INFO"))
+func TestLoadConfig_LogLevelCaseInsensitive(t *testing.T) {
+	cfg, err := LoadConfig(append(baseEnv(), "WALERA_LOG_LEVEL=INFO"), "")
 	if err != nil || cfg.Log.Level != "info" {
 		t.Fatalf("level = %v, %v; want info", cfg, err)
 	}
 }
 
-func TestLoadFromEnv_ErrorPrefixOnce(t *testing.T) {
-	_, err := LoadFromEnv(append(baseEnv(), "WALERA_AUTH_TTL=soon", "WALERA_PUBLICATION=bad-name"))
+func TestLoadConfig_ErrorPrefixOnce(t *testing.T) {
+	_, err := LoadConfig(append(baseEnv(), "WALERA_AUTH_TTL=soon", "WALERA_PUBLICATION=bad-name"), "")
 	if err == nil {
 		t.Fatal("err = nil; want validation error")
 	}
@@ -273,10 +273,10 @@ func TestLoadFromEnv_ErrorPrefixOnce(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnv_FixedDefaults(t *testing.T) {
-	cfg, err := LoadFromEnv(baseEnv())
+func TestLoadConfig_FixedDefaults(t *testing.T) {
+	cfg, err := LoadConfig(baseEnv(), "")
 	if err != nil {
-		t.Fatalf("LoadFromEnv: %v", err)
+		t.Fatalf("LoadConfig: %v", err)
 	}
 	h := cfg.HTTP
 	if h.Addr != ":8080" || h.MaxPayloadBytes != 10<<20 || h.WriteTimeout != 5*time.Second ||

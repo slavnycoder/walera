@@ -27,9 +27,9 @@ func healthcheckTarget(addr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-func runHealthcheckProbe() {
+func runHealthcheckProbe(configFile string) {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + healthcheckTarget(app.ListenAddr()) + "/healthz") //nolint:gosec // G704: self-probe, address from our own config
+	resp, err := client.Get("http://" + healthcheckTarget(app.ListenAddr(configFile)) + "/healthz") //nolint:gosec // G704: self-probe, address from our own config
 	if err != nil {
 		os.Exit(1)
 	}

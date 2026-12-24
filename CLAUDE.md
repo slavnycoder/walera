@@ -72,7 +72,7 @@ make deps-check                                 # one-way internal/ import graph
 
 ## Conventions
 
-- Configuration lives in `internal/app/env.go` (`envVars`, `LoadFromEnv`) and
+- Configuration lives in `internal/app/env.go` (`envVars`, `LoadConfig`) and
   `internal/app/file.go` (the same settings from a file);
   fixed limits are the `Defaults()` of each package.
 - Dependencies are passed explicitly (`Config` + `Deps` structs, hand-wired
