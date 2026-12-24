@@ -19,6 +19,8 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
   exhaust the memory. Linux only.
 - Slower clients are kept: the write limit is 64 KiB in 5 s instead of 256 KiB, so about
   13 KB/s is enough instead of 52. On every system.
+- A transaction with too many changes for a stream always closes it with `tx_too_large`. It
+  could be `replication_gap` when one of the changes could not be decoded.
 
 ### Changed
 

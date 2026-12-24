@@ -264,14 +264,16 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if !due {
 			continue // silent drop — no Drop()
 		}
-		if undecoded {
-			b.drop(sub, tx, "replication_gap").Msg("subscriber dropped: replication_gap (a change could not be decoded)")
-			continue
-		}
+		// Before undecoded: over the cap the loop above may stop early, and where
+		// it does depends on the other subscribers.
 		if tooMany {
 			b.drop(sub, tx, "tx_too_large").
 				Int("limit", b.cfg.MaxChangesPerTx).
 				Msg("subscriber dropped: tx_too_large")
+			continue
+		}
+		if undecoded {
+			b.drop(sub, tx, "replication_gap").Msg("subscriber dropped: replication_gap (a change could not be decoded)")
 			continue
 		}
 		frame, tooLarge := encode()

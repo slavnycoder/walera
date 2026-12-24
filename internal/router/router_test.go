@@ -870,10 +870,11 @@ func TestRouteTx_UndecodedChange(t *testing.T) {
 		{"a child", allowAll, []wal.Change{own, undecoded("items", "9")}, "replication_gap", 0},
 		{"a hidden table", hideItems, []wal.Change{own, undecoded("items", "9")}, "", 1},
 		{"another row", allowAll, []wal.Change{undecoded("orders", "2")}, "", 0},
+		{"in a transaction over the limit", allowAll, []wal.Change{own, undecoded("items", "9"), item, item}, "tx_too_large", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b, _ := mkBroadcaster(10000)
+			b, _ := mkBroadcaster(3)
 			sub := mkExactSub("orders", "1")
 			sub.Activate(&testGrant{tc.name, tc.filter})
 			b.Register(sub.Subscriber)
