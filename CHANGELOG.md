@@ -25,11 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `X-Request-ID` that Walera makes itself is now 26 letters and digits instead of 32
   hexadecimal digits, and so is `subscriber_id` in the logs.
 
-### Security
-
-- A very large `ttl_seconds` from the auth backend silently turned the re-checks of a
-  live stream off. It is now capped.
-
 ### Fixed
 
 - A stream of one row could receive another row of its table when a transaction changed
@@ -38,8 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the network to PostgreSQL was lost without an error, Walera kept reporting ready
   and opened streams that never received a change, for up to 15 minutes, and behind a TCP
   proxy without end. It now reconnects after 60 s without an answer from PostgreSQL, and
-  an attempt to reconnect the replication gives up after 30 s instead of waiting without
-  end ([docs/operations.md](docs/operations.md#health-and-readiness)). For its replication
+  connecting again gives up after 30 s per address
+  ([docs/operations.md](docs/operations.md#health-and-readiness)). For its replication
   connection Walera sets `wal_sender_timeout` to 60 s
   ([docs/postgres.md](docs/postgres.md#replication-slot)).
 - After a failover to a server with a lower WAL position, a new stream could receive

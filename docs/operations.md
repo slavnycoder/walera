@@ -131,7 +131,8 @@ PostgreSQL for an answer every 5 s, and 60 s without one count as a lost connect
 Until then the endpoints answer `200`. A healthy PostgreSQL answers in time even while
 it decodes a huge transaction: at most 39 s passed in a test with 4000 `CREATE TABLE`.
 Connecting again gives up after 30 s per address, or after a shorter `connect_timeout`
-in `WALERA_DATABASE_URL`, and is repeated.
+in `WALERA_DATABASE_URL`, and is repeated. Creating the slot after that has no limit,
+since it waits for open transactions; the endpoints answer `503` meanwhile.
 
 At startup and after a reconnect the endpoints stay `503` until the new slot
 exists. PostgreSQL creates it only after the write transactions open at that
