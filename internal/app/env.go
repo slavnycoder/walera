@@ -119,6 +119,7 @@ func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 		}
 	}
 	setLimit("WALERA_MAX_CONNECTIONS", &cfg.Limits.GlobalConcurrent)
+	cfg.connectionsSet = env["WALERA_MAX_CONNECTIONS"] != ""
 	setLimit("WALERA_MAX_STREAMS_PER_USER", &cfg.Limits.PerUserConcurrentMax)
 	if v := env["WALERA_LOG_LEVEL"]; v != "" {
 		switch lv := strings.ToLower(v); lv {

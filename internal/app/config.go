@@ -29,6 +29,8 @@ type AppConfig struct {
 	Auth     auth.Config
 	SSE      sse.Config
 	Limits   limits.Config
+
+	connectionsSet bool // WALERA_MAX_CONNECTIONS is not the default
 }
 
 // validateHTTP checks Addr and CORSOrigins and, when valid, rewrites

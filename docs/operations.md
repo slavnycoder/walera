@@ -239,7 +239,7 @@ All limits are per instance.
 
 | Limit | Value | When exceeded |
 | --- | --- | --- |
-| Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
+| Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000, or [what fits the memory](#memory)) | `503`, `Retry-After: 5` |
 | Streams per `user_id` | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
 | Streams being opened with the same credentials | 10 at once; the rest wait up to 10 s, at most `WALERA_MAX_STREAMS_PER_USER` in all | `429` |
 | Streams being opened in all | 200 at once; the rest wait within the same 10 s | `429` |
@@ -267,6 +267,23 @@ which a slow client can draw out for minutes; nothing of it stays after that. Pl
 600 times your usual snapshot for the openings, plus one for each open stream whose
 client is still receiving its snapshot. One user can hold up to
 `WALERA_MAX_STREAMS_PER_USER` snapshots: lower the limit if yours are large.
+
+## Memory
+
+An open stream takes about 60 KB, more with a large grant that no other stream shares.
+Beyond its memory limit the kernel kills Walera and ends every stream, so Walera reads the
+limit of its container or systemd unit at startup:
+
+- The Go runtime collects garbage harder from 90 % of it. `GOMEMLIMIT` overrides this.
+- `WALERA_MAX_CONNECTIONS`, unless you set it, is at most 90 % of the limit divided by 64 KB:
+  3,686 streams with 256 MB. Further clients get `503` and try again. A number of your own
+  that does not fit only logs a warning.
+
+Snapshots come on top, see above. A transaction is held in memory until it commits, even if
+nobody watches its tables: split an `UPDATE` of more than 100,000 rows if you have 256 MB.
+
+Between a proxy on the same network and Walera prefer HTTP/1.1, the default of nginx: h2c
+costs about twice the CPU time for the same frames. Browsers still get HTTP/2 from the proxy.
 
 ## Logs
 

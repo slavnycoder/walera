@@ -64,6 +64,7 @@ func main() {
 	logger = logger.Level(cfg.LogLevel)
 	log.SetFlags(0)
 	log.SetOutput(app.StdLog{Logger: logger})
+	app.FitMemory(cfg, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

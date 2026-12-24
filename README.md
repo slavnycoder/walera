@@ -190,7 +190,7 @@ Walera reads environment variables and, if there is one, a TOML
 | `WALERA_AUTH_FORWARD_COOKIES` | no | empty | Comma-separated cookie names forwarded from the client to the auth backend when a stream opens. |
 | `WALERA_AUTH_FORWARD_HEADERS` | no | empty | Comma-separated header names forwarded from the client to the auth backend when a stream opens. |
 | `WALERA_AUTH_ALLOW_PLAINTEXT` | no | `0` | `1` allows an `http://` auth URL. For local development only. |
-| `WALERA_MAX_CONNECTIONS` | no | `50000` | Maximum concurrent SSE connections; beyond it new ones get `503`. Per instance. |
+| `WALERA_MAX_CONNECTIONS` | no | `50000`, or fewer if the container has less memory | Maximum concurrent SSE connections; beyond it new ones get `503`. Per instance. |
 | `WALERA_MAX_STREAMS_PER_USER` | no | `100` | Maximum concurrent streams of one `user_id`, over all tabs and devices; beyond it new ones get `429`. Per instance. |
 | `WALERA_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error`. |
 

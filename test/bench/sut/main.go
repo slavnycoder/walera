@@ -41,6 +41,7 @@ func main() {
 	}()
 
 	logger = logger.Level(cfg.LogLevel)
+	app.FitMemory(cfg, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := app.PrepareDatabase(ctx, cfg.WAL, logger); err != nil {
