@@ -23,8 +23,9 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 ### Changed
 
 - Streams whose `tables` the backend sends with the same text share one copy of them, and a
-  re-check with an unchanged answer no longer parses it. With 50 tables of 30 columns a check
-  costs about a tenth of the CPU time, and each further stream about 140 KB less memory.
+  re-check with an unchanged answer no longer parses them. With 50 tables of 30 columns
+  reading such an answer takes about a tenth of the CPU time it did, and each further stream
+  about 140 KB less memory.
 
 ## [0.3.0] - 2026-12-24
 

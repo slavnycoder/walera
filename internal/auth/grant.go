@@ -93,8 +93,8 @@ func parseGrant(tables []byte) (*Grant, error) {
 }
 
 // grantCache keeps one grant for equal answers while any stream uses it: a large
-// one costs hundreds of kilobytes, and parsing it is most of a re-check. Answers
-// are compared as text, not by hash, for the reason given at Key.
+// one takes far more memory than its text, and much longer to parse than to look
+// up. Answers are compared as text, not by hash, for the reason given at Key.
 type grantCache struct {
 	mu     sync.Mutex
 	grants map[string]weak.Pointer[Grant]

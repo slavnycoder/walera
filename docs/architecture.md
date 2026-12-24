@@ -151,7 +151,8 @@ forces exit if anything hangs, and so does a second signal.
 
 - **Fail closed.** No credentials, no grant, an unreachable or confused
   auth backend, an unknown table: the stream is refused or ended. There is
-  no cached or default grant and no circuit breaker that opens access.
+  no cached or default grant and no circuit breaker that opens access. Every
+  check asks the backend; equal answers only share one parsed copy in memory.
 - **Credentials are used once.** After the opening Walera neither uses nor stores them:
   `Authorization`, `Cookie` and forwarded headers are removed from the request, which
   lives as long as the stream. A dump of its memory can still show those of clients
