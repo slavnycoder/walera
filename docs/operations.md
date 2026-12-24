@@ -67,11 +67,12 @@ services:
 it a missing file is only logged (`no walera.toml in the working directory`), and Walera
 runs on the environment alone, without your [aliases](../README.md#table-aliases).
 
-In Kubernetes put the file into a `ConfigMap`, mount it as a volume at `/walera`, set
-`args` as above, and take `WALERA_DATABASE_URL` from a `Secret`.
+In Kubernetes put the file into a `ConfigMap` under the key `walera.toml`, mount it as a
+volume at `/walera`, set `args` like `command` above, and take `WALERA_DATABASE_URL` from
+a `Secret`.
 
 - The image runs as UID 65532, so the file must be readable by others (`chmod 644`).
-- `configuration file: … is a directory` usually means that the file did not exist on
+- `configuration file: read …: is a directory` usually means that the file did not exist on
   the host: Docker then creates a directory in its place.
 - Restart Walera after an edit (`docker compose restart walera`): `docker compose up`
   may not notice a change inside a mounted file.

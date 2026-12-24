@@ -200,7 +200,7 @@ variable but never print its value.
 ### Configuration file
 
 Walera reads `walera.toml` in its working directory (`/walera` in the image) if it
-exists, or the file named by `--config`, which must exist.
+exists. With `--config` it reads that file instead, and the file must exist.
 
 ```toml
 # walera.toml

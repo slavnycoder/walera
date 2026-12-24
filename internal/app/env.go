@@ -144,8 +144,11 @@ func LoadConfig(environ []string, configFile string) (*AppConfig, error) {
 	if err := validateHTTP(&cfg.HTTP); err != nil {
 		errs = append(errs, err)
 	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("config: %w", errors.Join(errs...))
+	if err := errors.Join(errs...); err != nil {
+		if used != "" { // a variable named below may have its value from there
+			return nil, fmt.Errorf("config, with the file %s: %w", used, err)
+		}
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil
 }

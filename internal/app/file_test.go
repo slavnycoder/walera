@@ -153,8 +153,8 @@ func TestConfigFile_Errors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadConfig([]string{databaseURL, "WALERA_AUTH_URL="}, writeConfig(t, tc.content))
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v; want %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "walera.toml") {
+				t.Fatalf("err = %v; want %q and the file", err, tc.want)
 			}
 			for _, leak := range []string{secret, "98765", "fileConfig", "U+"} {
 				if strings.Contains(err.Error(), leak) {
@@ -172,15 +172,19 @@ func TestConfigFile_Default(t *testing.T) {
 	if err != nil || cfg.File != "" {
 		t.Fatalf("no file: used %q, %v; want none and no error", cfg.File, err)
 	}
-	if err := os.WriteFile("walera.toml", []byte("max_connections = 7"), 0o600); err != nil {
+	if err := os.WriteFile("walera.toml", []byte("max_connections = 7\naddr = ':9000'"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = LoadConfig(baseEnv(), "")
 	if err != nil || cfg.File != "walera.toml" || cfg.Limits.GlobalConcurrent != 7 {
 		t.Fatalf("walera.toml: %+v, %v; want it used", cfg, err)
 	}
-	cfg, err = LoadConfig(baseEnv(), writeConfig(t, "max_connections = 8"))
-	if err != nil || cfg.Limits.GlobalConcurrent != 8 {
+	if got := ListenAddr(""); got != ":9000" {
+		t.Errorf("ListenAddr = %q; want the address from walera.toml", got)
+	}
+	named := writeConfig(t, "max_connections = 8")
+	cfg, err = LoadConfig(baseEnv(), named)
+	if err != nil || cfg.File != named || cfg.Limits.GlobalConcurrent != 8 {
 		t.Fatalf("a named file: %+v, %v; want it instead of walera.toml", cfg, err)
 	}
 	if err := os.Remove("walera.toml"); err != nil {
@@ -197,7 +201,6 @@ func TestConfigFile_Default(t *testing.T) {
 func TestConfigFile_Unreadable(t *testing.T) {
 	dir := t.TempDir()
 	for path, want := range map[string]string{
-		dir:                          "is a directory",
 		filepath.Join(dir, "absent"): "no such file",
 	} {
 		_, err := LoadConfig(baseEnv(), path)

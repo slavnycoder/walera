@@ -65,7 +65,7 @@ func readFile(path string) (f fileConfig, used string, err error) {
 			if key := unknown.Errors[i].Key(); len(key) == 1 && strings.EqualFold(key[0], "database_url") {
 				problem = "holds a password, so it is read only from WALERA_DATABASE_URL"
 			}
-			errs = append(errs, fileError(&unknown.Errors[i], problem))
+			errs = append(errs, fileError(used, &unknown.Errors[i], problem))
 		}
 		return fileConfig{}, "", errors.Join(errs...)
 	case errors.As(err, &invalid):
@@ -73,19 +73,19 @@ func readFile(path string) (f fileConfig, used string, err error) {
 		if key := invalid.Key(); len(key) > 1 && strings.EqualFold(key[0], "aliases") {
 			problem = `must be "public.<table>" = "<alias>", both in quotes; put other settings above [aliases]`
 		}
-		return fileConfig{}, "", fileError(invalid, problem)
+		return fileConfig{}, "", fileError(used, invalid, problem)
 	case err != nil:
-		return fileConfig{}, "", errors.New("configuration file: not valid TOML")
+		return fileConfig{}, "", fmt.Errorf("configuration file %s: not valid TOML", used)
 	}
 	return f, used, nil
 }
 
-func fileError(e *toml.DecodeError, problem string) error {
+func fileError(path string, e *toml.DecodeError, problem string) error {
 	line, _ := e.Position()
 	if key := e.Key(); len(key) > 0 {
-		return fmt.Errorf("configuration file, line %d, key %q: %s", line, strings.Join(key, "."), problem)
+		return fmt.Errorf("configuration file %s, line %d, key %q: %s", path, line, strings.Join(key, "."), problem)
 	}
-	return fmt.Errorf("configuration file, line %d: %s", line, problem)
+	return fmt.Errorf("configuration file %s, line %d: %s", path, line, problem)
 }
 
 // fillEnv sets the variables that env lacks, so that both sources go through

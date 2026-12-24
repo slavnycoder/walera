@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The working directory of the image is `/walera`, not `/home/nonroot`: a relative path,
+  such as `sslrootcert` in the database URL, is resolved there.
+- An argument that is not a flag stops startup; it used to be ignored together with every
+  flag after it.
 - A transaction is filtered and encoded once for each different set of allowed tables and
   columns, not once for every stream, so many streams with the same rights cost
   far less CPU ([docs/architecture.md](docs/architecture.md#filtering)).
