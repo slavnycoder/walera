@@ -189,13 +189,15 @@ func TestSession_RefreshLoop(t *testing.T) {
 	}
 }
 
-// Seconds that overflow a Duration must not become a negative or tiny TTL.
-func TestSession_HugeTTL(t *testing.T) {
+// Milliseconds, a timestamp or an overflow must not switch the re-checks off.
+func TestSession_TTLCap(t *testing.T) {
 	t.Parallel()
-	for _, seconds := range []int{math.MaxInt, 1e10, 2e10} {
-		s := newTestSession(t, seconds, nil, nil)
-		if s.ttl < 100*365*24*time.Hour {
-			t.Errorf("ttl_seconds %d: ttl = %v; want centuries", seconds, s.ttl)
+	for seconds, want := range map[int]time.Duration{
+		3599: 3599 * time.Second, 3600: time.Hour, 3601: time.Hour,
+		60_000: time.Hour, 1_766_500_000: time.Hour, 2e10: time.Hour, math.MaxInt: time.Hour,
+	} {
+		if got := newTestSession(t, seconds, nil, nil).ttl; got != want {
+			t.Errorf("ttl_seconds %d: ttl = %v; want %v", seconds, got, want)
 		}
 	}
 }

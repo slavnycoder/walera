@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"math"
 	mathrand "math/rand/v2"
 	"time"
 
@@ -13,6 +12,10 @@ import (
 	"github.com/walera/walera/internal/router"
 )
 
+// maxBackendTTL bounds how long a revoked right can outlive a mistake in
+// ttl_seconds, such as milliseconds or a timestamp.
+const maxBackendTTL = time.Hour
+
 var refreshBackoffs = []time.Duration{1 * time.Second, 3 * time.Second, 9 * time.Second}
 
 type SessionConfig struct {
@@ -20,7 +23,7 @@ type SessionConfig struct {
 
 	Channel string
 
-	// DefaultTTL applies unless the backend sent its own.
+	// DefaultTTL applies unless the backend sent its own; it is not capped.
 	DefaultTTL time.Duration
 
 	// Bearer and Forwarded are the client's own credentials, replayed on every
@@ -58,8 +61,7 @@ func NewSession(cfg SessionConfig, deps SessionDeps) *Session {
 	validateSessionDeps(deps)
 	ttl := cfg.DefaultTTL
 	if s := int64(cfg.InitialMap.TTLSeconds); s > 0 {
-		// Capped: an overflow would be a negative TTL.
-		ttl = time.Duration(min(s, math.MaxInt64/int64(time.Second))) * time.Second
+		ttl = time.Duration(min(s, int64(maxBackendTTL/time.Second))) * time.Second
 	}
 	return &Session{cfg: cfg, deps: deps, ttl: ttl}
 }

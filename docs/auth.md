@@ -68,7 +68,7 @@ gets `401` from Walera without a backend call.
 | --- | --- |
 | `user_id` | Required, non-empty. Used in logs and for the limit of streams per user (`WALERA_MAX_STREAMS_PER_USER`). |
 | `tables` | Table name (no schema), or its [alias](#table-aliases) if it has one → columns the user may receive. The subscribed table must be present, otherwise the handshake gets `403 {"reason":"not_allowed"}`. Changes to tables not listed here are never sent; the primary key is always sent. Users with exactly the same tables and columns share the work of filtering and encoding, so give users of one role identical lists. |
-| `ttl_seconds` | Optional refresh interval for this stream. Read from the handshake only. |
+| `ttl_seconds` | Optional refresh interval for this stream, at most 3600: Walera takes a larger number as one hour, so that a mistake here cannot switch the re-checks off. Read from the handshake only. |
 | `initial_data` | Optional. Sent to the client as the first frame (`event: initial_data`), see [Snapshot](#snapshot). |
 
 A body over 10 MiB, one Walera cannot parse, or one without `user_id` counts

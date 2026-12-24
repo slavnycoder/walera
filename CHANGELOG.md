@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ttl_seconds` from the auth backend is limited to one hour. A larger number, such as
+  milliseconds or a timestamp by mistake, used to put off the re-check of a live stream's
+  rights for as long ([docs/auth.md](docs/auth.md#response)).
 - The working directory of the image is `/walera`, not `/home/nonroot`: a relative path,
   such as `sslrootcert` in the database URL, is resolved there.
 - An argument that is not a flag stops startup and fails `--healthcheck`; it used to be
