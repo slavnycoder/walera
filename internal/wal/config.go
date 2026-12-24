@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/walera/walera/internal/config"
 )
@@ -88,13 +87,11 @@ func DeriveDSNs(base string) (admin, replication string, err error) {
 		}
 	}
 	u.RawQuery = query.Encode()
+	if u.Path == "" {
+		u.Path = "/" // without a host too, String would drop the // and pgx ignore the URL
+	}
 	admin = u.String()
 
-	// Not covered by the next check: without a host and a path, u.String drops the
-	// slashes of postgres://?..., and pgx no longer reads the result as a URL.
-	if _, err := pgconn.ParseConfig(base); err != nil {
-		return "", "", invalid
-	}
 	if _, err := pgx.ParseConfig(admin); err != nil { // stricter than pgconn, and what pgx.Connect uses
 		return "", "", invalid
 	}

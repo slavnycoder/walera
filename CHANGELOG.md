@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the rest of the password could get into the log. A parameter without `=` now stops
   the start with a hint to write `&` as `%26`. A rest that contains `=` still cannot be
   told from a parameter.
+- With the host only in a parameter and no database in the path, as in
+  `postgres://?host=db&user=walera`, Walera ignored all of `WALERA_DATABASE_URL` and
+  tried the local socket.
 - `SIGTERM` or `SIGINT` during the startup checks of PostgreSQL gave exit status 1 and a
   `fatal` log line. The status is now 0.
 

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/walera/walera/internal/wal"
 )
 
@@ -72,6 +74,22 @@ func TestDeriveDSNs(t *testing.T) {
 			t.Errorf("repl = %q; want sslmode=disable preserved", repl)
 		}
 	})
+}
+
+func TestDeriveDSNs_SettingsOnlyInParameters(t *testing.T) {
+	admin, repl, err := wal.DeriveDSNs("postgres://?host=db&user=u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, dsn := range map[string]string{"ordinary": admin, "replication": repl} {
+		cfg, err := pgconn.ParseConfig(dsn)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if cfg.Host != "db" || cfg.User != "u" {
+			t.Errorf("%s connection goes to host %q as %q; want db and u", name, cfg.Host, cfg.User)
+		}
+	}
 }
 
 func TestDeriveDSNs_PgxOnlyParameters(t *testing.T) {
