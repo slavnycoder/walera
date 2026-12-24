@@ -32,11 +32,13 @@ func TestJudge(t *testing.T) {
 		{"the lag is a saw", with(func(r *result) { r.LagMB = []int64{0, 30, 10, 30, 10} }), false, passed},
 		{"good in spite of the noise", with(func(r *result) { r.ForeignCPU, r.GeneratorCPU = 2, 4 }), false, passed},
 		{"slow with noise", with(func(r *result) { r.P99ms, r.ForeignCPU = 1001, 0.2 }), false, invalid},
+		{"slow with noise beside PostgreSQL", with(func(r *result) { r.P99ms, r.ForeignPG = 1001, 0.5 }), false, invalid},
+		{"slow, PostgreSQL has room enough", with(func(r *result) { r.P99ms, r.ForeignPG = 1001, 0.3 }), false, failed},
 		{"slow with a busy generator", with(func(r *result) { r.P99ms, r.GeneratorCPU = 1001, 3.3 }), false, invalid},
 		{"dead, whatever the noise", with(func(r *result) { r.Died, r.ForeignCPU, r.LateMs = "out of memory", 2, 600 }), true, failed},
 		{"the load was not there", with(func(r *result) { r.LateMs = 600 }), false, invalid},
 	} {
-		if got, why := judge(tc.r, tc.anyLatency, 4); got != tc.want {
+		if got, why := judge(tc.r, tc.anyLatency, 4, 4); got != tc.want {
 			t.Errorf("%s: got %d %v, want %d", tc.name, got, why, tc.want)
 		}
 	}

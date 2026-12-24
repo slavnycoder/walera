@@ -108,8 +108,8 @@ func ticks(s string) time.Duration {
 	return time.Duration(n) * 10 * time.Millisecond
 }
 
-// busy is the time the given CPUs were not idle, whoever used them.
-func busy(cpus string) (time.Duration, error) {
+// cpuNames turns "0,2-3" into the names of /proc/stat.
+func cpuNames(cpus string) (map[string]bool, error) {
 	want := make(map[string]bool)
 	for part := range strings.SplitSeq(cpus, ",") {
 		lo, hi, ok := strings.Cut(part, "-")
@@ -119,11 +119,25 @@ func busy(cpus string) (time.Duration, error) {
 		a, err1 := strconv.Atoi(lo)
 		b, err2 := strconv.Atoi(hi)
 		if err1 != nil || err2 != nil {
-			return 0, fmt.Errorf("CPU list %q", cpus)
+			return nil, fmt.Errorf("CPU list %q", cpus)
 		}
 		for ; a <= b; a++ {
 			want["cpu"+strconv.Itoa(a)] = true
 		}
+	}
+	return want, nil
+}
+
+func countCPUs(cpus string) int {
+	names, _ := cpuNames(cpus)
+	return len(names)
+}
+
+// busy is the time the given CPUs were not idle, whoever used them.
+func busy(cpus string) (time.Duration, error) {
+	want, err := cpuNames(cpus)
+	if err != nil {
+		return 0, err
 	}
 	f, err := os.Open("/proc/stat")
 	if err != nil {

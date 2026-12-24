@@ -30,7 +30,8 @@ const (
 	pgDSN      = "postgres://walera:walera@127.0.0.1:" + pgPort + "/walera?sslmode=disable"
 
 	maxLatency   = time.Second // p99
-	maxForeign   = 0.10        // of one CPU, taken by other programs
+	maxForeign   = 0.10        // of one CPU, taken by other programs beside Walera
+	maxForeignPG = 0.10        // of all CPUs of PostgreSQL, which has room to spare
 	maxGenerator = 0.80        // of the generator's CPUs
 	maxLate      = 500 * time.Millisecond
 	profileTime  = 10 * time.Second
@@ -79,7 +80,8 @@ type result struct {
 	PostgresCPU  float64 `json:"postgres_cpu"`
 	WalsenderCPU float64 `json:"walsender_cpu"`
 	GeneratorCPU float64 `json:"generator_cpu"`
-	ForeignCPU   float64 `json:"foreign_cpu"` // on the CPUs of Walera and PostgreSQL
+	ForeignCPU   float64 `json:"foreign_cpu"`    // on the CPUs of Walera
+	ForeignPG    float64 `json:"foreign_pg_cpu"` // on the CPUs of PostgreSQL
 
 	PeakMB   int64              `json:"walera_peak_mb"`
 	AnonMB   int64              `json:"walera_anon_mb"` // heap and stacks at the end
@@ -93,11 +95,15 @@ type result struct {
 type usage struct {
 	at                                time.Time
 	walera, postgres, walsender, self time.Duration
-	allCPUs                           time.Duration
+	waleraCPUs, pgCPUs                time.Duration // busy with anything
 }
 
 func readUsage(walera, postgres *container, opt options) (usage, error) {
-	all, err := busy(opt.cpus + "," + opt.pgCPUs)
+	waleraCPUs, err := busy(opt.cpus)
+	if err != nil {
+		return usage{}, err
+	}
+	pgCPUs, err := busy(opt.pgCPUs)
 	if err != nil {
 		return usage{}, err
 	}
@@ -107,7 +113,7 @@ func readUsage(walera, postgres *container, opt options) (usage, error) {
 	}
 	return usage{
 		at: time.Now(), walera: walera.cpu(), postgres: postgres.cpu(), walsender: postgres.walsenderCPU(),
-		self: time.Duration(ru.Utime.Nano() + ru.Stime.Nano()), allCPUs: all,
+		self: time.Duration(ru.Utime.Nano() + ru.Stime.Nano()), waleraCPUs: waleraCPUs, pgCPUs: pgCPUs,
 	}, nil
 }
 
@@ -281,7 +287,8 @@ func finish(ctx context.Context, res result, p plan, cl *clients, walera *contai
 		res.PostgresCPU = cores(before.postgres, after.postgres)
 		res.WalsenderCPU = cores(before.walsender, after.walsender)
 		res.GeneratorCPU = cores(before.self, after.self)
-		res.ForeignCPU = max(0, round(cores(before.allCPUs, after.allCPUs)-res.WaleraCPU-res.PostgresCPU))
+		res.ForeignCPU = max(0, round(cores(before.waleraCPUs, after.waleraCPUs)-res.WaleraCPU))
+		res.ForeignPG = max(0, round(cores(before.pgCPUs, after.pgCPUs)-res.PostgresCPU))
 		window := time.Duration(cl.to.Load() - cl.from.Load()).Seconds()
 		res.FramesPS = round(float64(cl.frames.Load()) / window)
 		res.MBPS = round(float64(cl.bytes.Load()) / window / 1e6)
@@ -296,7 +303,7 @@ func finish(ctx context.Context, res result, p plan, cl *clients, walera *contai
 	_ = os.WriteFile(filepath.Join(dir, "walera.log"), []byte(logs), 0o600)
 
 	var out outcome
-	out, res.Reasons = judge(res, p.anyLatency, runtime.NumCPU())
+	out, res.Reasons = judge(res, p.anyLatency, runtime.NumCPU(), countCPUs(opt.pgCPUs))
 	res.Outcome = [...]string{"passed", "failed", "invalid"}[out]
 	raw, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
@@ -308,7 +315,7 @@ func finish(ctx context.Context, res result, p plan, cl *clients, walera *contai
 // judge applies the rules of the spec. Trouble of the stand cannot make Walera
 // look better or kill it, so it spoils only the other failures; a late writer
 // spoils everything, because the load was not there.
-func judge(r result, anyLatency bool, generatorCPUs int) (outcome, []string) {
+func judge(r result, anyLatency bool, generatorCPUs, pgCPUs int) (outcome, []string) {
 	var why, spoiled []string
 	if r.P99ms > ms(maxLatency) && !anyLatency {
 		why = append(why, fmt.Sprintf("p99 %.0f ms", r.P99ms))
@@ -336,13 +343,22 @@ func judge(r result, anyLatency bool, generatorCPUs int) (outcome, []string) {
 	if r.GeneratorCPU > maxGenerator*float64(generatorCPUs) {
 		spoiled = append(spoiled, fmt.Sprintf("the generator takes %.1f CPU", r.GeneratorCPU))
 	}
-	if r.ForeignCPU > maxForeign {
-		spoiled = append(spoiled, fmt.Sprintf("other programs take %.2f CPU", r.ForeignCPU))
-	}
+	spoiled = append(spoiled, noise(r, pgCPUs)...)
 	if len(spoiled) > 0 {
 		return invalid, append(why, spoiled...)
 	}
 	return failed, why
+}
+
+// noise is what other programs took; it may be gone on the next try.
+func noise(r result, pgCPUs int) (why []string) {
+	if r.ForeignCPU > maxForeign {
+		why = append(why, fmt.Sprintf("other programs take %.2f CPU beside Walera", r.ForeignCPU))
+	}
+	if r.ForeignPG > maxForeignPG*float64(pgCPUs) {
+		why = append(why, fmt.Sprintf("other programs take %.2f CPU beside PostgreSQL", r.ForeignPG))
+	}
+	return why
 }
 
 // lagGrows ignores the usual saw: positions are confirmed every 5 s.

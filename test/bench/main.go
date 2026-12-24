@@ -186,7 +186,7 @@ func measure(ctx context.Context, opt options, postgres *container, sc scenario,
 				}
 				return failed
 			}
-			if r.ForeignCPU <= maxForeign || try == 3 {
+			if len(noise(r, countCPUs(opt.pgCPUs))) == 0 || try == 3 {
 				return invalid
 			}
 		}
@@ -222,8 +222,8 @@ func summarize(runs []ceiling) (median float64, exact, unstable bool) {
 }
 
 func printStep(sc scenario, r result) {
-	fmt.Printf("%-22s %8.4g %s: %s; %.0f frames/s, p99 %.0f ms, open p99 %.0f ms, CPU walera %.2f pg %.2f gen %.2f foreign %.2f, peak %d MB %s\n",
-		sc.name, r.Load, sc.unit, r.Outcome, r.FramesPS, r.P99ms, r.OpenP99, r.WaleraCPU, r.PostgresCPU, r.GeneratorCPU, r.ForeignCPU, r.PeakMB,
+	fmt.Printf("%-22s %8.4g %s: %s; %.0f frames/s, p99 %.0f ms, open p99 %.0f ms, CPU walera %.2f pg %.2f gen %.2f foreign %.2f+%.2f, peak %d MB %s\n",
+		sc.name, r.Load, sc.unit, r.Outcome, r.FramesPS, r.P99ms, r.OpenP99, r.WaleraCPU, r.PostgresCPU, r.GeneratorCPU, r.ForeignCPU, r.ForeignPG, r.PeakMB,
 		strings.Join(r.Reasons, "; "))
 }
 
