@@ -537,6 +537,39 @@ func TestOpen_RefusedClientNotReading_ReleasesGlobalSlot(t *testing.T) {
 	waitFor(t, "global slot", kit.limits.AcquireGlobal)
 }
 
+// The opening slots are shared by all clients: one that does not read its
+// refusal must not keep the others waiting.
+func TestOpen_RefusedClientNotReading_FreesOpeningSlot(t *testing.T) {
+	t.Parallel()
+	for refusedCall, name := range map[int64]string{1: "first_read", 2: "second_read"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 2, PerUserConcurrentMax: 2, OpeningMax: 2, OpenWait: 2 * time.Second, OpeningGlobalMax: 1})
+			_, route := routeThrough(t, kit)
+			kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+				n := kit.backend.hits.Load()
+				if n == refusedCall {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write(make([]byte, 10<<20))
+					return
+				}
+				if n < refusedCall {
+					route(userTx(0x200, "new")) // makes a second read necessary
+				}
+				writeSession(w, "x")
+			})
+			srv := newTestServer(t, kit.h)
+			dialRaw(t, srv.Listener.Addr().String(), rawRequest)
+			waitFor(t, "the refusal", func() bool { return kit.backend.hits.Load() == refusedCall })
+
+			resp := openStream(t, http.DefaultClient, srv.URL+"/sse/v1/users/42")
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status = %d; want 200 while the other client does not read", resp.StatusCode)
+			}
+		})
+	}
+}
+
 func TestOpen_RefusalDeadlineDoesNotOutliveResponse(t *testing.T) {
 	t.Parallel()
 	kit := newTestHandler(t, nil)

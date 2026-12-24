@@ -83,6 +83,9 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 
 	grant, snapshot, err := h.fetchSession(ctx, cr, channel)
 	if err != nil {
+		// A refusal can be large, and its reader slow: it must not hold up the
+		// others. Shorter answers are sent after the handler has returned.
+		releaseOpen()
 		h.writeAuthError(w, r, err)
 		return
 	}
@@ -125,6 +128,7 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request, sc router.
 		// now, so a second snapshot cannot be older than the stream.
 		var fresh *auth.Whitelist
 		if fresh, snapshot, err = h.fetchSession(ctx, cr, channel); err != nil {
+			releaseOpen()
 			h.writeAuthError(w, r, err)
 			return
 		}
