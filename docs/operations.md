@@ -276,8 +276,8 @@ limit of its container or systemd unit at startup:
 
 - The Go runtime collects garbage harder from 90 % of it. `GOMEMLIMIT` overrides this.
 - `WALERA_MAX_CONNECTIONS`, unless you set it, is at most 90 % of the limit divided by 64 KB:
-  3,686 streams with 256 MB. Further clients get `503` and try again. A number of your own
-  that does not fit only logs a warning.
+  3,686 streams with 256 MB. Further clients get `503`. A number of your own that does not
+  fit only logs a warning.
 
 Snapshots come on top, see above. A transaction is held in memory until it commits, even if
 nobody watches its tables: split an `UPDATE` of more than 100,000 rows if you have 256 MB.

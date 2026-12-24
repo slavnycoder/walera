@@ -19,7 +19,7 @@ type Config struct {
 }
 
 // Defaults are Walera's admission limits, each per instance. Only
-// WALERA_MAX_CONNECTIONS and WALERA_MAX_STREAMS_PER_USER change them.
+// WALERA_MAX_CONNECTIONS, WALERA_MAX_STREAMS_PER_USER and app.FitMemory change them.
 func Defaults() Config {
 	return Config{
 		GlobalConcurrent:     50000,

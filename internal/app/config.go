@@ -30,7 +30,7 @@ type AppConfig struct {
 	SSE      sse.Config
 	Limits   limits.Config
 
-	connectionsSet bool // WALERA_MAX_CONNECTIONS is not the default
+	connectionsSet bool // by the operator: a variable or the file
 }
 
 // validateHTTP checks Addr and CORSOrigins and, when valid, rewrites
