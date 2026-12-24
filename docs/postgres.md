@@ -46,8 +46,9 @@ Each streamed table needs:
 - a single-column primary key of type `smallint`, `integer`, `bigint`,
   `uuid` or `text`;
 - `REPLICA IDENTITY DEFAULT` (the default), so updates and deletes carry
-  the primary key. With `FULL` every column is sent as key and with
-  `NOTHING` none is; Walera skips such tables and logs
+  the primary key. With any other setting something else is sent as key: every
+  column (`FULL`), the columns of an index (`USING INDEX`) or none (`NOTHING`).
+  Walera skips such tables, also when the setting changes while it runs, and logs
   `relation skipped: PK constraint not met`.
 
 Only tables in the `public` schema can be subscribed to.

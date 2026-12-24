@@ -9,7 +9,7 @@ import (
 )
 
 func makeRelMsg(id uint32, schema, table string, cols ...testColumn) *pglogrepl.RelationMessage {
-	msg := &pglogrepl.RelationMessage{RelationID: id, Namespace: schema, RelationName: table}
+	msg := &pglogrepl.RelationMessage{RelationID: id, Namespace: schema, RelationName: table, ReplicaIdentity: 'd'}
 	for _, c := range cols {
 		msg.Columns = append(msg.Columns, &pglogrepl.RelationMessageColumn{Flags: c.flags, Name: c.name, DataType: c.dataType})
 	}
@@ -217,5 +217,26 @@ func TestRejectedRelation_RowsAreNotDecodedByOldLayout(t *testing.T) {
 	_ = b.HandleDelete(&pglogrepl.DeleteMessage{RelationID: 600, OldTuple: row}, cache)
 	if tx := b.HandleCommit(fakeCommitMsg(0x100)); len(tx.Changes) != 0 {
 		t.Errorf("changes = %+v; want them skipped", tx.Changes)
+	}
+}
+
+// Only DEFAULT flags the primary key. The setting can change while Walera runs.
+func TestRelationCacheReplicaIdentity(t *testing.T) {
+	t.Parallel()
+	msg := makeRelMsg(700, "public", "users",
+		testColumn{name: "id", dataType: pgtype.Int4OID}, testColumn{flags: 1, name: "email", dataType: pgtype.TextOID},
+	)
+	for _, identity := range "ifn" {
+		cache := newRelationCache(nil)
+		if err := cache.Update(makeRelMsg(700, "public", "users", testColumn{flags: 1, name: "id", dataType: pgtype.Int4OID})); err != nil {
+			t.Fatal(err)
+		}
+		msg.ReplicaIdentity = uint8(identity)
+		if err := cache.Update(msg); !errors.Is(err, errReplicaIdentity) {
+			t.Errorf("%c: err = %v; want errReplicaIdentity", identity, err)
+		}
+		if _, ok := cache.Get(700); ok {
+			t.Errorf("%c: the table is still decoded", identity)
+		}
 	}
 }

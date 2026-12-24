@@ -24,9 +24,10 @@ func fakeCommitMsg(commitLSN pglogrepl.LSN) *pglogrepl.CommitMessage {
 
 func fakeRelationCache() (*relationCache, *pglogrepl.RelationMessage) {
 	relMsg := &pglogrepl.RelationMessage{
-		RelationID:   42,
-		Namespace:    "public",
-		RelationName: "test_table",
+		RelationID:      42,
+		Namespace:       "public",
+		RelationName:    "test_table",
+		ReplicaIdentity: 'd',
 		Columns: []*pglogrepl.RelationMessageColumn{
 			{Name: "id", DataType: pgtype.Int4OID, Flags: 0x01},
 			{Name: "name", DataType: pgtype.TextOID, Flags: 0x00},
@@ -119,9 +120,10 @@ func TestHandleInsertMapsTypes(t *testing.T) {
 
 func TestHandleUpdateAbsenceNotNull(t *testing.T) {
 	relMsg := &pglogrepl.RelationMessage{
-		RelationID:   99,
-		Namespace:    "public",
-		RelationName: "multi_col",
+		RelationID:      99,
+		Namespace:       "public",
+		RelationName:    "multi_col",
+		ReplicaIdentity: 'd',
 		Columns: []*pglogrepl.RelationMessageColumn{
 			{Name: "id", DataType: pgtype.Int4OID, Flags: 0x01},
 			{Name: "a", DataType: pgtype.TextOID, Flags: 0x00},

@@ -18,6 +18,8 @@ var allowedPKOIDs = map[uint32]bool{
 
 var errUnsupportedPKType = errors.New("relation: PK column OID not in allowed scalar set (int2/int4/int8/uuid/text)")
 
+var errReplicaIdentity = errors.New("relation: REPLICA IDENTITY DEFAULT required")
+
 var errCompositePK = errors.New("relation: composite PK not supported — single-column scalar PK required")
 
 type relationInfo struct {
@@ -48,6 +50,12 @@ func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
 		return errNameTaken
 	}
 
+	// The flags below mark the replica identity. With USING INDEX it is another
+	// column than the primary key, and clients always get the key.
+	if msg.ReplicaIdentity != 'd' {
+		return fmt.Errorf("%w: table %q", errReplicaIdentity, msg.Namespace+"."+msg.RelationName)
+	}
+
 	var pkCols []*pglogrepl.RelationMessageColumn
 	for _, col := range msg.Columns {
 		if col.Flags&0x01 != 0 {
@@ -56,7 +64,7 @@ func (c *relationCache) Update(msg *pglogrepl.RelationMessage) error {
 	}
 
 	if len(pkCols) != 1 {
-		return fmt.Errorf("%w: table %q has %d PK columns (check REPLICA IDENTITY)",
+		return fmt.Errorf("%w: table %q has %d PK columns",
 			errCompositePK, msg.Namespace+"."+msg.RelationName, len(pkCols))
 	}
 
