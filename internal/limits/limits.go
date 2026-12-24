@@ -11,7 +11,8 @@ type Limits struct {
 	cfg Config
 	log zerolog.Logger
 
-	globalSem chan struct{}
+	globalSem  chan struct{}
+	openingSem chan struct{}
 
 	mu      sync.Mutex
 	perUser map[string]int      // no zero entries
@@ -30,11 +31,12 @@ type Deps struct {
 
 func New(cfg Config, deps Deps) *Limits {
 	return &Limits{
-		cfg:       cfg,
-		log:       deps.Logger,
-		globalSem: make(chan struct{}, cfg.GlobalConcurrent),
-		perUser:   make(map[string]int),
-		opening:   make(map[string]*opening),
+		cfg:        cfg,
+		log:        deps.Logger,
+		globalSem:  make(chan struct{}, cfg.GlobalConcurrent),
+		openingSem: make(chan struct{}, cfg.OpeningGlobalMax),
+		perUser:    make(map[string]int),
+		opening:    make(map[string]*opening),
 	}
 }
 
@@ -79,9 +81,10 @@ func (l *Limits) ReleasePerUser(key string) {
 	}
 }
 
-// AcquireOpening waits for one of the key's OpeningMax slots. It refuses at once
-// when PerUserConcurrentMax requests already hold or await one, and otherwise
-// after OpenWait or when ctx is done. The key must never be logged.
+// AcquireOpening waits for one of the key's OpeningMax slots, then for one of the
+// OpeningGlobalMax. It refuses at once when PerUserConcurrentMax requests of the
+// key already hold or await one, and otherwise after OpenWait in all or when ctx
+// is done. The key must never be logged.
 func (l *Limits) AcquireOpening(ctx context.Context, key string) (release func(), ok bool) {
 	l.mu.Lock()
 	o := l.opening[key]
@@ -107,12 +110,21 @@ func (l *Limits) AcquireOpening(ctx context.Context, key string) (release func()
 	defer cancel()
 	select {
 	case o.slots <- struct{}{}:
-		return sync.OnceFunc(func() {
-			<-o.slots
-			leave()
-		}), true
 	case <-ctx.Done():
 		leave()
 		return nil, false
 	}
+	// Second, so that one key never waits here with more than its own slots.
+	select {
+	case l.openingSem <- struct{}{}:
+	case <-ctx.Done():
+		<-o.slots
+		leave()
+		return nil, false
+	}
+	return sync.OnceFunc(func() {
+		<-l.openingSem
+		<-o.slots
+		leave()
+	}), true
 }

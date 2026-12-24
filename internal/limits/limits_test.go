@@ -80,7 +80,7 @@ func TestLimits_ReleasePerUser_NeverLogsKey(t *testing.T) {
 }
 
 func openingLimits(perUser, opening int) *Limits {
-	return New(Config{GlobalConcurrent: 100, PerUserConcurrentMax: perUser, OpeningMax: opening, OpenWait: time.Minute},
+	return New(Config{GlobalConcurrent: 100, PerUserConcurrentMax: perUser, OpeningMax: opening, OpenWait: time.Minute, OpeningGlobalMax: 100},
 		Deps{Logger: zerolog.Nop()})
 }
 
@@ -182,5 +182,44 @@ func TestLimits_AcquireOpening_Concurrent(t *testing.T) {
 	wg.Wait()
 	if n := len(l.opening); n != 0 {
 		t.Errorf("%d keys kept", n)
+	}
+}
+
+// Clients choose the keys, so many keys must not mean many answers in memory.
+func TestLimits_AcquireOpening_Overall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		l := New(Config{PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: time.Minute, OpeningGlobalMax: 2}, Deps{Logger: zerolog.Nop()})
+		first, _ := l.AcquireOpening(t.Context(), "a")
+		second, _ := l.AcquireOpening(t.Context(), "b")
+		var third func()
+		go func() { // waits for the slot of the same key, which the refusal below must free
+			time.Sleep(time.Second)
+			third, _ = l.AcquireOpening(t.Context(), "c")
+		}()
+		start := time.Now()
+		if _, ok := l.AcquireOpening(t.Context(), "c"); ok || time.Since(start) != time.Minute {
+			t.Fatalf("third: admitted = %v after %v; want a refusal after a minute", ok, time.Since(start))
+		}
+		synctest.Wait()
+		first()
+		first() // harmless
+		synctest.Wait()
+		if third == nil {
+			t.Fatal("the third still waits")
+		}
+		second()
+		third()
+		if len(l.openingSem) != 0 || len(l.opening) != 0 {
+			t.Errorf("%d slots and %d keys kept", len(l.openingSem), len(l.opening))
+		}
+	})
+}
+
+// docs/operations.md promises these numbers.
+func TestDefaults(t *testing.T) {
+	want := Config{GlobalConcurrent: 50000, PerUserConcurrentMax: 100, OpeningMax: 10, OpenWait: 10 * time.Second, OpeningGlobalMax: 200}
+	if got := Defaults(); got != want {
+		t.Errorf("Defaults = %+v; want %+v", got, want)
 	}
 }

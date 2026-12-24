@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -257,7 +258,7 @@ func (c waitingContext) Done() <-chan struct{} {
 // has not read the first one yet.
 func TestOpen_ExtraStreamWaits(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 2, OpeningMax: 1, OpenWait: 10 * time.Second})
+	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 1, PerUserConcurrentMax: 2, OpeningMax: 1, OpenWait: 10 * time.Second, OpeningGlobalMax: 100})
 	_, route := routeThrough(t, kit)
 	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) { writeSession(w, "x") })
 	release, _ := kit.limits.AcquireOpening(t.Context(), credentials{bearer: "valid"}.limitKey())
@@ -285,7 +286,7 @@ func TestOpen_ExtraStreamWaits(t *testing.T) {
 // The open stream does not.
 func TestOpen_SecondReadKeepsSlot(t *testing.T) {
 	t.Parallel()
-	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond})
+	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: 100, PerUserConcurrentMax: 100, OpeningMax: 1, OpenWait: 20 * time.Millisecond, OpeningGlobalMax: 100})
 	_, route := routeThrough(t, kit)
 	key := credentials{bearer: "valid"}.limitKey()
 	kit.backend.SetResp(func(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +306,43 @@ func TestOpen_SecondReadKeepsSlot(t *testing.T) {
 	if _, ok := kit.limits.AcquireOpening(t.Context(), key); !ok {
 		t.Error("the open stream still holds the opening slot")
 	}
+}
+
+// The cookie is what the backend accepts; the client varies the rest to get a
+// new limit key for each stream.
+func TestOpen_VariedCredentials_OverallLimit(t *testing.T) {
+	t.Parallel()
+	const limit, streams = 3, 30
+	kit := newTestHandler(t, &limits.Config{GlobalConcurrent: streams, PerUserConcurrentMax: streams, OpeningMax: 1, OpenWait: 10 * time.Second, OpeningGlobalMax: limit})
+	var now atomic.Int64
+	kit.backend.SetResp(func(w http.ResponseWriter, _ *http.Request) {
+		if n := now.Add(1); n > limit {
+			t.Errorf("%d backend calls at once; want at most %d", n, limit)
+		}
+		time.Sleep(5 * time.Millisecond)
+		now.Add(-1)
+		writeSession(w, "x")
+	})
+	srv := newTestServer(t, kit.h)
+
+	var wg sync.WaitGroup
+	for i := range streams {
+		req := validRequest(t, srv.URL+"/sse/v1/users/42").WithContext(t.Context())
+		req.Header.Set("Cookie", "session=s1")
+		req.Header.Set("Authorization", "Bearer "+strconv.Itoa(i))
+		wg.Go(func() {
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status = %d; want 200", resp.StatusCode)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestCredentials_LimitKey(t *testing.T) {

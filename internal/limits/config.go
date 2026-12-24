@@ -12,6 +12,10 @@ type Config struct {
 	// PerUserConcurrentMax.
 	OpeningMax int
 	OpenWait   time.Duration
+
+	// OpeningGlobalMax is how many streams may open at once in all: clients can
+	// vary the credentials, and every answer of the backend is held in memory.
+	OpeningGlobalMax int
 }
 
 // Defaults are Walera's admission limits, each per instance. Only
@@ -22,5 +26,6 @@ func Defaults() Config {
 		PerUserConcurrentMax: 100,
 		OpeningMax:           10,
 		OpenWait:             10 * time.Second,
+		OpeningGlobalMax:     200,
 	}
 }

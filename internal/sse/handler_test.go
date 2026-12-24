@@ -124,7 +124,7 @@ func newTestHandler(t *testing.T, lcfg *limits.Config) *testHandlerKit {
 }
 
 func testLimits(global, perUser int) *limits.Config {
-	return &limits.Config{GlobalConcurrent: global, PerUserConcurrentMax: perUser, OpeningMax: 10, OpenWait: time.Second}
+	return &limits.Config{GlobalConcurrent: global, PerUserConcurrentMax: perUser, OpeningMax: 10, OpenWait: time.Second, OpeningGlobalMax: 100}
 }
 
 func newTestServer(t *testing.T, h *Handler) *httptest.Server {

@@ -233,6 +233,7 @@ All limits are per instance.
 | Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
 | Streams per `user_id` | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
 | Streams being opened with the same credentials | 10 at once; the rest wait up to 10 s, at most `WALERA_MAX_STREAMS_PER_USER` in all | `429` |
+| Streams being opened in all | 200 at once; the rest wait within the same 10 s | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
 | Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |
@@ -251,7 +252,8 @@ All limits are per instance.
 A stream that misses the write limit, or is closed in the middle of a large
 frame, ends without a final `error` or `shutdown` frame.
 
-Memory peaks at about three copies of a snapshot per stream being opened. An open
+Memory peaks at about three copies of a snapshot per stream being opened, for at most
+200 streams at a time: plan for 600 times your usual snapshot. An open
 stream holds one copy until its client has taken it, which a slow client can draw
 out for minutes; nothing of it stays after that. So one user can hold up to
 `WALERA_MAX_STREAMS_PER_USER` snapshots: lower the limit if yours are large.
