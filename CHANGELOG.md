@@ -11,6 +11,8 @@ minor version: 0.2.x works with 0.2.x. Patch versions are released separately.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
 ### Security
 
 All of this concerns 0.2.0. The first two entries are leaks to users: update if their

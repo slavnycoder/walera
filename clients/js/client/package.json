@@ -1,6 +1,6 @@
 {
   "name": "@walera/client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Live screens from your own PostgreSQL: the browser client for Walera",
   "keywords": ["postgresql", "realtime", "sse", "react", "walera"],
   "homepage": "https://github.com/slavnycoder/walera/tree/master/clients/js/client#readme",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Fixed: a saved row was gone from the screen while another write to the same
   collection was still pending.

@@ -1,6 +1,6 @@
 {
   "name": "@walera/tanstack-db",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TanStack DB collections kept live by Walera, from your own PostgreSQL",
   "keywords": ["postgresql", "realtime", "sse", "tanstack", "react", "walera"],
   "homepage": "https://github.com/slavnycoder/walera/tree/master/clients/js/tanstack-db#readme",
