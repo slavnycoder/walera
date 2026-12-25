@@ -11,6 +11,11 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 
 ## [Unreleased]
 
+### Added
+
+- `docs/operations.md` has a [Capacity](docs/operations.md#capacity) section: how much one
+  and two CPUs carry, measured with the new load stand (`make bench-capacity`).
+
 ### Fixed
 
 - A client that stops reading, a laptop gone to sleep for example, is dropped with
