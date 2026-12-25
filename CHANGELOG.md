@@ -11,6 +11,8 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-25
+
 ### Added
 
 - `docs/operations.md` has a [Capacity](docs/operations.md#capacity) section: how much one
