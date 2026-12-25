@@ -293,8 +293,8 @@ var scenarios = []scenario{
 	{"mixed", "x (2000 streams, 50 tx/s)", 0.5, 16, mixed},
 }
 
-// slowClientsRate is half the ceiling of shared-table on one CPU; see the report.
-var slowClientsRate = 50.0
+// slowClientsRate is half the ceiling of shared-table on one CPU, 850 tx/s.
+var slowClientsRate = 425.0
 
 func prepareDatabase(ctx context.Context) error {
 	for range 300 { // the server restarts once while it is being initialized
