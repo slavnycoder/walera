@@ -1,4 +1,4 @@
-.PHONY: build test test-integration test-all lint clean docker
+.PHONY: build test test-integration test-all lint clean docker bench bench-stand bench-load bench-capacity
 
 BINARY := cdc-sse
 CMD     := ./cmd/cdc-sse
@@ -28,6 +28,31 @@ test-integration: testbin/cdc-sse
 # `test-all` runs the unit suite first (fast feedback) then integration. It
 # has no recipe — Make handles the prerequisite chain.
 test-all: test test-integration
+
+# In-memory benchmarks of the hot path; CI compares their allocations with the base branch.
+bench:
+	go test -run '^$$' -bench . -benchtime 50ms -count 6 ./internal/...
+
+# The load stand (test/bench) needs Linux, Docker, 8 cores and an otherwise idle machine. It
+# takes CPUs 2-5 for Walera, 0-1 for PostgreSQL and 6-7 for itself, the last two with
+# their second threads, and writes to testbin/bench. More flags: BENCH_FLAGS="-cpus 2-3 -runs 1".
+BENCH_RUN = taskset -c 6,7,14,15 testbin/bench-stand
+
+bench-stand:
+	@mkdir -p testbin
+	CGO_ENABLED=0 go build -o testbin/bench-sut ./test/bench/sut
+	go build -o testbin/bench-stand ./test/bench
+
+# Finds the ceiling of SCENARIO (all by default) with profiles.
+bench-load: bench-stand
+	$(BENCH_RUN) -scenario "$(SCENARIO)" $(BENCH_FLAGS)
+
+# The numbers of docs/operations.md: the real image within real limits.
+CAPACITY = shared-table,distinct-grants,own-row,idle,bulk-update,bulk-memory,mixed
+bench-capacity: bench-stand
+	docker build -q -t walera:bench .
+	$(BENCH_RUN) -image walera:bench -cpus 2 -memory 256m -scenario "$(or $(SCENARIO),$(CAPACITY))" $(BENCH_FLAGS)
+	$(BENCH_RUN) -image walera:bench -cpus 2-3 -memory 512m -scenario "$(or $(SCENARIO),$(CAPACITY))" $(BENCH_FLAGS)
 
 lint:
 	@command -v golangci-lint >/dev/null 2>&1 || { \

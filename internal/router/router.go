@@ -101,6 +101,7 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 	// A row or a table with subscribers is looked up once: they may be many.
 	watched := make(map[string]struct{}, 1)
 	roots := make(map[tableName]*tableRoots, 1)
+	var tables []string // of roots, in one order for all grants
 	for _, ch := range tx.Changes {
 		key := ch.Key()
 		if _, done := watched[key]; !done {
@@ -112,11 +113,14 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 		table := tableName{ch.Schema, ch.Table}
 		if r := roots[table]; r == nil {
 			roots[table] = &tableRoots{first: ch.PK}
+			tables = append(tables, ch.Table)
 			add(b.wildcard.Lookup(ch.WildcardKey()))
 		} else if r.first != ch.PK {
 			r.several = true
 		}
 	}
+
+	keys := make(map[Grant]string, 1) // most often many subscribers have the same one
 
 	groups := make(map[frameKey][]*Subscriber, 1)
 	for sub := range eligible {
@@ -126,11 +130,16 @@ func (b *Broadcaster) routeTx(tx wal.Tx) {
 			several = r != nil && r.several
 		}
 		if b.accepts(tx, sub, several) {
-			key := frameKey{sub.Schema, sub.grantKey}
+			grant, ok := keys[sub.grant]
+			if !ok {
+				grant = sub.grant.KeyFor(tables)
+				keys[sub.grant] = grant
+			}
+			key := frameKey{sub.Schema, grant}
 			groups[key] = append(groups[key], sub)
 		}
 	}
-	// One grant at a time: its copy of a large transaction is garbage before
+	// One frame at a time: its copy of a large transaction is garbage before
 	// the next one is made.
 	for _, subs := range groups {
 		b.serveGrant(tx, subs)
@@ -159,7 +168,8 @@ type anchor struct {
 	table, pk string
 }
 
-// frameKey groups subscribers for whom a transaction is filtered alike.
+// frameKey groups subscribers for whom a transaction is filtered alike; grant is
+// the key for its tables.
 type frameKey struct{ schema, grant string }
 
 // accepts makes the checks that need no filtering, and drops the subscriber on
@@ -215,7 +225,7 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if raw.Schema != subs[0].Schema {
 			continue
 		}
-		ch, drop := subs[0].filter(raw)
+		ch, drop := subs[0].grant.Filter(raw)
 		if drop {
 			continue
 		}
@@ -254,14 +264,16 @@ func (b *Broadcaster) serveGrant(tx wal.Tx, subs []*Subscriber) {
 		if !due {
 			continue // silent drop — no Drop()
 		}
-		if undecoded {
-			b.drop(sub, tx, "replication_gap").Msg("subscriber dropped: replication_gap (a change could not be decoded)")
-			continue
-		}
+		// Before undecoded: over the cap the loop above may stop early, and where
+		// it does depends on the other subscribers.
 		if tooMany {
 			b.drop(sub, tx, "tx_too_large").
 				Int("limit", b.cfg.MaxChangesPerTx).
 				Msg("subscriber dropped: tx_too_large")
+			continue
+		}
+		if undecoded {
+			b.drop(sub, tx, "replication_gap").Msg("subscriber dropped: replication_gap (a change could not be decoded)")
 			continue
 		}
 		frame, tooLarge := encode()

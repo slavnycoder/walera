@@ -30,6 +30,12 @@ Keep the proxy's read timeout above 30 s: a stream can wait 10 s for
 [its turn to open](#fixed-limits) and then take two auth backend calls of up to
 10 s each.
 
+Between a proxy on the same network and Walera prefer HTTP/1.1 (nginx:
+`proxy_http_version 1.1`, the default only since 1.29.7): h2c costs about twice the
+CPU time for the same frames. Browsers still get HTTP/2 from the proxy, but each stream
+takes a connection to Walera, and one proxy address has about 28,000 ports by default on
+Linux.
+
 Let the public proxy pass only `/sse/`: `/metrics`, `/healthz` and `/readyz` answer
 without credentials on the same port.
 
@@ -205,6 +211,11 @@ groups:
         for: 5m
         annotations:
           summary: More than 5% of auth backend calls fail; streams are refused or dropped.
+      - alert: WaleraNearlyFull
+        expr: sum without (type) (walera_subscribers_active) > 45000 # 90 % of WALERA_MAX_CONNECTIONS
+        for: 5m
+        annotations:
+          summary: Near the limit of connections; beyond it new streams get 503.
       - alert: WaleraSlowConsumers
         expr: increase(walera_subscriber_disconnects_total{reason="slow_consumer"}[15m]) > 10
         annotations:
@@ -239,13 +250,13 @@ All limits are per instance.
 
 | Limit | Value | When exceeded |
 | --- | --- | --- |
-| Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000) | `503`, `Retry-After: 5` |
+| Concurrent connections | `WALERA_MAX_CONNECTIONS` (50,000, or [what fits the memory](#memory)) | `503`, `Retry-After: 5` |
 | Streams per `user_id` | `WALERA_MAX_STREAMS_PER_USER` (100) | `429` |
 | Streams being opened with the same credentials | 10 at once; the rest wait up to 10 s, at most `WALERA_MAX_STREAMS_PER_USER` in all | `429` |
 | Streams being opened in all | 200 at once; the rest wait within the same 10 s | `429` |
 | Queued frames per row stream | 64 | stream ends with `slow_consumer` |
 | Queued frames per table stream | 512 | stream ends with `slow_consumer` |
-| Time to write 256 KiB to a client | 5 s | stream ends with `slow_consumer` |
+| Time to write 64 KiB to a client | 5 s | stream ends with `slow_consumer` |
 | Time to take any other response, such as `/metrics` | 5 s | connection closed; over HTTP/2 the stream |
 | HTTP/2 connection accepting no bytes | 5 s | connection closed with all its streams |
 | Changes per transaction, per subscriber (after filtering) | 10,000 | stream ends with `tx_too_large` |
@@ -268,6 +279,43 @@ which a slow client can draw out for minutes; nothing of it stays after that. Pl
 client is still receiving its snapshot. One user can hold up to
 `WALERA_MAX_STREAMS_PER_USER` snapshots: lower the limit if yours are large.
 
+## Capacity
+
+The highest load at which 99 % of the frames arrived within a second of the commit and none
+was lost. Measured with `make bench-capacity` on whole cores of a Ryzen 7 5700X, PostgreSQL
+19 on the same machine; a cloud vCPU is usually slower.
+
+| Load | 1 CPU, 256 MB | 2 CPUs, 512 MB |
+| --- | --- | --- |
+| 1,000 streams of one table, equal grants | 900 tx/s | 1,500 tx/s |
+| The same, all grants different in that table | 130 tx/s | 170 tx/s |
+| 3,000 streams, each of its own row, one row per transaction | 21,000 tx/s | 20,000 tx/s |
+| A mix: 78 % row streams, 20 % table streams, 2 % clients that stop reading and are dropped | 3,500 streams, 87 tx/s | 7,000 streams, 170 tx/s |
+| Rows in one `UPDATE` before the other streams wait over a second | about 150,000 | about 150,000 |
+| Rows in one `UPDATE` before Walera runs out of memory; the other streams wait for seconds | 400,000 | 820,000 |
+
+More CPUs for Walera do not help streams of single rows: PostgreSQL decodes the WAL for it in
+one process, and that is the limit. Spare CPUs for PostgreSQL do. The mix ends at the default
+[limit of connections](#memory). The `UPDATE`s had three short columns and 100 streams open:
+with more of either, fewer rows fit.
+
+## Memory
+
+An open stream takes about 60 KB, more with a large grant that no other stream shares.
+Beyond its memory limit the kernel kills Walera and ends every stream, so Walera reads the
+limit of its container or (cgroup v2 only) systemd unit at startup:
+
+- The Go runtime collects garbage harder from 90 % of it. `GOMEMLIMIT` overrides this.
+- `WALERA_MAX_CONNECTIONS`, unless you set it, is at most 90 % of the limit divided by 64 KB:
+  3,686 streams with 256 MB. Further clients get `503`, without a log line or a metric:
+  [watch the number of streams](#metrics). A number of your own that does not fit only logs
+  a warning.
+
+Snapshots come on top, see above. So does a transaction, held in memory until it commits even
+if nobody watches its tables: up to 1 KB per changed row of a few columns, several times that
+with 20 or more columns or long values. If you have bulk updates, set
+`WALERA_MAX_CONNECTIONS` lower, give Walera more memory or split the update.
+
 ## Logs
 
 JSON lines on stderr. Logs carry identifiers — user ID, primary key, channel,
@@ -276,6 +324,8 @@ header values, the auth secret or `initial_data`. Messages worth watching:
 
 | Message | Level | Meaning |
 | --- | --- | --- |
+| `WALERA_MAX_CONNECTIONS does not fit the memory limit: Walera may run out of memory` | warn | You set more `connections` than `fit`, the number Walera would choose for `memory_bytes`, the [limit](#memory). Set fewer or give Walera more memory. |
+| `the memory limit allows fewer connections; set WALERA_MAX_CONNECTIONS to choose the number` | info | Walera now takes at most `connections`, the number that fits `memory_bytes`, the [limit](#memory); put 90 % of it into the [alert](#metrics) `WaleraNearlyFull`. |
 | `connecting to PostgreSQL for the startup checks` | info | If nothing follows, PostgreSQL does not answer. Walera gives up after 30 s per address. |
 | `the connection to PostgreSQL does not verify the server; set sslmode=verify-full (docs/postgres.md#tls)` | warn | Somebody in the network could read or change what PostgreSQL sends. Harmless on a private network (see [docs/postgres.md](postgres.md#tls)). |
 | `creating the publication; waiting for locks on its tables` | info | If `publication created` does not follow, another transaction holds a lock on one of the tables. Walera gives up 30 s after the checks began. |

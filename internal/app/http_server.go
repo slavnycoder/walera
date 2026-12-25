@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -29,6 +31,10 @@ func newHTTPServer(cfg AppConfig, handler http.Handler) *http.Server {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		Protocols:         p,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			limitUnsent(c)
+			return ctx
+		},
 		// net/http's own answer to "OPTIONS *" bypasses Handler and waits for a body.
 		DisableGeneralOptionsHandler: true,
 		// A handler's write deadline only queues RST_STREAM, which cannot leave

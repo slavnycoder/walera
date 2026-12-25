@@ -33,7 +33,7 @@ func (s *frameStream) open(t *testing.T, bc *router.Broadcaster) {
 	cfg := s.cfg
 	cfg.Send = func(f []byte) bool { s.frames = append(s.frames, string(f)); return true }
 	s.sub = router.NewSubscriber(cfg)
-	s.sub.Activate(grant)
+	s.sub.Activate(grant.Grant)
 	bc.Register(s.sub)
 }
 
@@ -104,6 +104,9 @@ func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
 			case 2:
 				ch.Op = wal.OpDelete
 			}
+			if ch.Op != wal.OpDelete && rng.IntN(20) == 0 {
+				ch.Data, ch.Undecoded = nil, true
+			}
 			out.Changes = append(out.Changes, ch)
 		}
 		return out
@@ -158,5 +161,38 @@ func TestFanOut_SharedFramesEqualSeparateOnes(t *testing.T) {
 	}
 	if sharing < 100 || delivered < 500 || dropped < 100 {
 		t.Fatalf("the test lost its coverage: %d frames, %d shared, %d dropped streams", delivered, sharing, dropped)
+	}
+}
+
+// Grants that differ only in tables a transaction did not touch cost one frame.
+func TestFanOut_GrantsEqualForTheTransactionShareFrame(t *testing.T) {
+	t.Parallel()
+	encoded := 0
+	bc := router.New(router.Defaults(), router.Deps{Logger: zerolog.Nop(), Metrics: metrics.New(), Encode: func(tx wal.Tx) ([]byte, bool) {
+		encoded++
+		return encodeTx(tx)
+	}})
+	for _, tables := range []string{
+		`{"orders":["status"]}`,
+		`{"orders":["status"],"audits":["actor"]}`,
+		`{"orders":["status"],"audits":[]}`,
+	} {
+		s := &frameStream{
+			cfg:   router.SubscriberConfig{Kind: router.KindWildcard, Schema: "public", Table: "orders"},
+			grant: `{"user_id":"u","tables":` + tables + `}`,
+		}
+		s.open(t, bc)
+	}
+
+	txCh := make(chan wal.Tx, 1)
+	txCh <- wal.Tx{ID: 1, CommitLSN: 1, Changes: []wal.Change{
+		{Schema: "public", Table: "orders", Op: wal.OpUpdate, PK: "1", PKCol: "id", Data: map[string]any{"id": "1", "status": "paid"}},
+	}}
+	close(txCh)
+	if err := bc.Ingest(t.Context(), txCh); err != nil {
+		t.Fatal(err)
+	}
+	if encoded != 1 {
+		t.Errorf("a change of orders alone was encoded %d times, want once", encoded)
 	}
 }

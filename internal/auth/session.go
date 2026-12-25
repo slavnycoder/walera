@@ -57,10 +57,10 @@ func NewSession(cfg SessionConfig, deps SessionDeps) *Session {
 func (s *Session) Recheck(fresh *Whitelist) bool {
 	grant, sub := s.cfg.InitialMap, s.deps.Sub
 	switch {
-	case fresh.UserID != grant.UserID || fresh.Tables[sub.Table] == nil:
+	case fresh.UserID != grant.UserID || fresh.Grant.Tables[sub.Table] == nil:
 		sub.Drop("auth_revoked")
 		return false
-	case grant.Key() != fresh.Key():
+	case grant.Grant.Key() != fresh.Grant.Key():
 		sub.Drop("grants_changed")
 		return false
 	}

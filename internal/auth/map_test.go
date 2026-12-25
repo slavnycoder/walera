@@ -3,6 +3,7 @@ package auth
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,10 +12,11 @@ import (
 
 func TestWhitelist_Filter(t *testing.T) {
 	t.Parallel()
-	grant, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id","name"],"keys":[]}}`))
+	parsed, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id","name"],"keys":[]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	grant := parsed.Grant
 	type row = map[string]any
 	for _, tc := range []struct {
 		name     string
@@ -51,13 +53,29 @@ func TestParseWhitelist(t *testing.T) {
 	t.Parallel()
 	got, err := ParseWhitelist([]byte(`{"user_id":"u1","roots":["legacy"],"tables":{"users":["id","name"]},"ttl_seconds":60,"expires_at":0,"initial_data":{"foo":1}}`))
 	want := &Whitelist{
-		UserID:      "u1",
-		Tables:      map[string]map[string]struct{}{"users": {"id": {}, "name": {}}},
+		UserID: "u1",
+		Grant: &Grant{
+			Tables:  map[string]map[string]struct{}{"users": {"id": {}, "name": {}}},
+			key:     `{"users":{"id":{},"name":{}}}`,
+			columns: map[string]string{"users": `{"id":{},"name":{}}`},
+		},
 		TTLSeconds:  60,
 		InitialData: []byte(`{"foo":1}`),
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseWhitelist = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestParseWhitelist_SharesGrant(t *testing.T) {
+	t.Parallel()
+	a, errA := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"users":["id"]}}`))
+	b, errB := ParseWhitelist([]byte(`{"user_id":"u2","tables":{"users":["id"]}}`))
+	if errA != nil || errB != nil {
+		t.Fatal(errA, errB)
+	}
+	if a.Grant != b.Grant || a.UserID != "u1" || b.UserID != "u2" {
+		t.Errorf("%+v and %+v; want one grant and two users", a, b)
 	}
 }
 
@@ -84,6 +102,17 @@ func TestParseWhitelist_ExpiresAt(t *testing.T) {
 	}
 }
 
+// The error goes to the log: it must say what to look at, and quote nothing.
+func TestParseWhitelist_WrongTables(t *testing.T) {
+	t.Parallel()
+	for _, tables := range []string{`"secret"`, `["secret"]`, `{"users":"secret"}`, `{"users":[{"secret":1}]}`} {
+		_, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":` + tables + `}`))
+		if err == nil || !strings.Contains(err.Error(), "tables") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v; want an error that names tables and hides the value", tables, err)
+		}
+	}
+}
+
 func TestWhitelist_Key(t *testing.T) {
 	t.Parallel()
 	key := func(tables string) string {
@@ -91,7 +120,7 @@ func TestWhitelist_Key(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return m.Key()
+		return m.Grant.Key()
 	}
 	if a, b := key(`{"a":["1","2","3","4","5","6"],"b":["z"]}`), key(`{"b":["z"],"a":["6","5","4","3","2","1","2"]}`); a != b {
 		t.Errorf("the backend's order changes the key: %s, %s", a, b)
@@ -112,7 +141,7 @@ func TestWhitelist_Key(t *testing.T) {
 // The router must learn of it even when nothing is left to show.
 func TestWhitelist_Filter_Undecoded(t *testing.T) {
 	t.Parallel()
-	grant := &Whitelist{Tables: map[string]map[string]struct{}{"users": {}}}
+	grant := &Grant{Tables: map[string]map[string]struct{}{"users": {}}}
 	for _, op := range []wal.Op{wal.OpInsert, wal.OpUpdate} {
 		c := wal.Change{Schema: "public", Table: "users", Op: op, PK: "42", PKCol: "id", Undecoded: true}
 		if out, drop := grant.Filter(c); drop || !reflect.DeepEqual(out, c) {
@@ -132,7 +161,7 @@ func TestParseWhitelist_NullColumns(t *testing.T) {
 		t.Errorf("ParseWhitelist = %+v; want an error", got)
 	}
 	got, err := ParseWhitelist([]byte(`{"user_id":"u1","tables":{"items":[]}}`))
-	if err != nil || got.Tables["items"] == nil {
+	if err != nil || got.Grant.Tables["items"] == nil {
 		t.Errorf("[]: %+v, %v; want the table without columns", got, err)
 	}
 }

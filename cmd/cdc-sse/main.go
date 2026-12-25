@@ -55,12 +55,13 @@ func main() {
 	if err != nil {
 		logger.Fatal().Err(err).Msg("failed to load configuration")
 	}
-	// Before the level is applied: a missing file must show at any level.
+	// Before the level is applied: a missing file and a lowered limit must show at any level.
 	if cfg.File != "" {
 		logger.Info().Str("path", cfg.File).Msg("using the configuration file")
 	} else {
 		logger.Info().Msg("no " + app.DefaultConfigFile + " in the working directory; using environment variables only")
 	}
+	app.FitMemory(cfg, logger)
 	logger = logger.Level(cfg.LogLevel)
 	log.SetFlags(0)
 	log.SetOutput(app.StdLog{Logger: logger})

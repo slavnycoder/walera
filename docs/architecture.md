@@ -38,9 +38,9 @@ PostgreSQL
    [alias](../README.md#table-aliases): the router and the frames have only that name.
 2. **Router.** For each transaction it collects every row subscriber
    (`public.items:1`) and table subscriber (`public.items`) touched by any
-   change, filters the transaction and encodes one `tx` frame for each
-   different whitelist among them, and offers it to the subscribers' queues.
-   Offering never blocks.
+   change, filters the transaction and encodes one `tx` frame for all whose
+   whitelists agree on [the tables it touched](#filtering), and offers it to the
+   subscribers' queues. Offering never blocks.
 3. **Stream loop.** Each client's HTTP handler goroutine owns its response.
    It writes queued frames (several at once when they pile up), heartbeats
    when idle, and the final `error` or `shutdown` frame.
@@ -107,10 +107,10 @@ subscriber and transaction the router:
 - closes the stream with `replication_gap` when it would send a change that could
   not be decoded: which columns changed is then unknown.
 
-Subscribers share a frame only if their whitelists list exactly the same tables
-and columns, so one subscriber's grant never shapes the frame of another with a
-different one. The cost of a transaction therefore grows with the number of
-different whitelists: give users of one role the same tables and columns.
+Subscribers share a frame only if their whitelists list the same columns of every
+table the transaction touched, so nobody gets a frame shaped by a grant that differs
+there. The cost of a transaction therefore grows with the number of whitelists that
+differ in its tables: give users of one role the same tables and columns.
 
 ## Refresh
 
@@ -128,12 +128,15 @@ clock as well: such a stream ends at the first refresh after the host is back.
 ## Slow consumers
 
 A client gets a bounded queue (64 frames for a row stream, 512 for a table
-stream) and a 5 s deadline for every 256 KiB written, so a large snapshot can
+stream) and a 5 s deadline for every 64 KiB written, so a large snapshot can
 reach a slow but live client. A full queue or a missed deadline ends that
-stream with `slow_consumer`. On HTTP/2 a stream's deadline cannot free a
-connection whose client stopped reading, so the server also closes any
-connection that accepts no bytes for 5 s. Neither the router nor the WAL
-reader ever waits for a client.
+stream with `slow_consumer`. On Linux the kernel keeps at most about 128 KiB
+unsent for a connection, so writes to a client that has stopped reading soon
+block and meet the deadline. On a busy stream the queue fills before that: with
+1,000 frames of 300 bytes a second a table stream survives a pause of 1 s, but
+not of 2 s. On HTTP/2 a stream's deadline cannot free a connection whose client
+stopped reading, so the server also closes any connection that accepts no bytes
+for 5 s. Neither the router nor the WAL reader ever waits for a client.
 
 ## Shutdown
 
@@ -149,7 +152,8 @@ forces exit if anything hangs, and so does a second signal.
 
 - **Fail closed.** No credentials, no grant, an unreachable or confused
   auth backend, an unknown table: the stream is refused or ended. There is
-  no cached or default grant and no circuit breaker that opens access.
+  no cached or default grant and no circuit breaker that opens access. Every
+  check asks the backend; equal answers only share one parsed copy in memory.
 - **Credentials are used once.** After the opening Walera neither uses nor stores them:
   `Authorization`, `Cookie` and forwarded headers are removed from the request, which
   lives as long as the stream. A dump of its memory can still show those of clients

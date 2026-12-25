@@ -19,12 +19,13 @@ const (
 )
 
 // Grant is what a subscriber may see. Subscribers whose grants have equal keys
-// share frames, filtered by the grant of any one of them, so equal keys must mean
-// equal filters. Filter may hide a change or remove its columns, but never alter
-// the schema, table or primary key: the router looks for the subscriber's own row
-// among the filtered changes.
+// for the tables of a transaction share its frame, filtered by the grant of any one
+// of them, so equal keys must mean equal filters of these tables. Filter may hide a
+// change or remove its columns, but never alter the schema, table or primary key:
+// the router looks for the subscriber's own row among the filtered changes. Grants
+// are map keys, so a pointer, and best one for many subscribers.
 type Grant interface {
-	Key() string
+	KeyFor(tables []string) string
 	// Filter reduces a change to what the subscriber may see; drop hides it.
 	Filter(c wal.Change) (out wal.Change, drop bool)
 }
@@ -65,8 +66,7 @@ type Subscriber struct {
 
 	state atomic.Int32
 	// Written once, before state becomes stateLive.
-	grantKey string
-	filter   func(c wal.Change) (out wal.Change, drop bool)
+	grant Grant
 }
 
 func NewSubscriber(cfg SubscriberConfig) *Subscriber {
@@ -77,7 +77,7 @@ func NewSubscriber(cfg SubscriberConfig) *Subscriber {
 // Activate installs the grant and starts delivery. It returns false when a
 // matching transaction passed before the call: a snapshot read earlier may be stale.
 func (s *Subscriber) Activate(g Grant) (clean bool) {
-	s.grantKey, s.filter = g.Key(), g.Filter
+	s.grant = g
 	return s.state.Swap(stateLive) == statePending
 }
 

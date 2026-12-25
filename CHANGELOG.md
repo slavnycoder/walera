@@ -11,6 +11,38 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 
 ## [Unreleased]
 
+### Added
+
+- `docs/operations.md` has a [Capacity](docs/operations.md#capacity) section: how much one
+  and two CPUs carry.
+
+### Fixed
+
+- A client that stops reading, a laptop gone to sleep for example, is dropped with
+  `slow_consumer` when a write to it stays blocked for 5 s. Writes now block once about
+  128 KiB wait in the kernel; it used to be up to 4 MB, and a few hundred such clients could
+  exhaust the memory. The price: on a busy stream a live client may pause for less long,
+  because its queue fills before the 5 s are over. With 1,000 frames of 300 bytes a second
+  on a table stream 1 s is still fine, 2 s no longer; it used to take 4 s. Linux only.
+- Clients about four times slower are kept: the write limit is 64 KiB in 5 s instead of
+  256 KiB. On every system.
+- A transaction with too many changes for a stream no longer closes it with
+  `replication_gap` when one of the changes could not be decoded; the reason is
+  `tx_too_large`.
+
+### Changed
+
+- Streams whose `tables` the backend sends with the same text share one copy of them, and a
+  re-check with an unchanged answer no longer parses them. With 50 tables of 30 columns
+  reading such an answer takes about a tenth of the CPU time it did, and each further stream
+  about 140 KB less memory.
+- Streams share the work on a transaction when their grants agree on the tables it touched.
+  They used to share it only when the whole grants were equal.
+- Walera reads the memory limit of its container or systemd unit. It sets the limit of the Go
+  runtime accordingly, and lowers the default of `WALERA_MAX_CONNECTIONS` to what fits: new
+  clients get `503` instead of the kernel ending every stream. See
+  [Memory](docs/operations.md#memory).
+
 ## [0.3.0] - 2026-12-24
 
 ### Changed

@@ -3,6 +3,7 @@ package wal
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -43,6 +44,33 @@ func BenchmarkDecodeTx(b *testing.B) {
 				}
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*rows), "ns/row")
+		})
+	}
+}
+
+// BenchmarkDecodeTypes maps one value of each type that costs more than a copy.
+func BenchmarkDecodeTypes(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		oid  uint32
+		raw  string
+	}{
+		{"int4", pgtype.Int4OID, "123456"},
+		{"timestamptz", pgtype.TimestamptzOID, "2026-12-23 18:15:42.123456+00"},
+		{"jsonb 64KB", pgtype.JSONBOID, `{"text": "` + strings.Repeat("a", 64<<10) + `"}`},
+		{"bytea 64KB", pgtype.ByteaOID, `\x` + strings.Repeat("ab", 64<<10)},
+		{"int4[] 1000", pgtype.Int4ArrayOID, "{1" + strings.Repeat(",123456", 999) + "}"},
+		{"text[] 1000", pgtype.TextArrayOID, "{a" + strings.Repeat(`,"b c"`, 999) + "}"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			raw := []byte(tc.raw)
+			b.SetBytes(int64(len(raw)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := mapValue(tc.oid, raw, false); err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 	}
 }

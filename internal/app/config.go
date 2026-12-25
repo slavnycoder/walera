@@ -29,6 +29,8 @@ type AppConfig struct {
 	Auth     auth.Config
 	SSE      sse.Config
 	Limits   limits.Config
+
+	connectionsSet bool // by the operator: a variable or the file
 }
 
 // validateHTTP checks Addr and CORSOrigins and, when valid, rewrites

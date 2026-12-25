@@ -1,0 +1,49 @@
+# Not a job of checks.yml: release.yml calls that one on a push, and a job skipped there
+# may skip the release too.
+name: Bench
+
+on:
+  pull_request:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install benchstat
+        run: go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce
+
+      - name: Benchmarks of the base and of the pull request
+        run: |
+          git worktree add ../base "$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)"
+          make -s bench > new.txt
+          make -s -f "$PWD/Makefile" -C ../base bench > old.txt
+
+      # Shared runners are too noisy for times; allocations are nearly exact.
+      # Not a required check: a growth on purpose is explained in the pull request.
+      - name: Compare
+        run: |
+          { echo '```'; benchstat old.txt new.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          benchstat -format csv old.txt new.txt | awk -F, '
+            /,allocs\/op,/ { on = 1; next }
+            /^$/ { on = 0 }
+            # benchstat has no percentage for a growth from 0, it prints a question mark
+            on && $1 != "geomean" && ($(NF-1) ~ /^\+/ && $(NF-1) + 0 > 5 || $(NF-1) == "?" && $(NF-3) > 0) { print "allocs/op grew:", $0; bad = 1 }
+            END { exit bad }'

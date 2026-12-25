@@ -42,7 +42,7 @@ func mkSub(cfg SubscriberConfig) *testSub {
 		return true
 	}
 	s.Subscriber = NewSubscriber(cfg)
-	s.Activate(testGrant{"all", allowAll})
+	s.Activate(&testGrant{"all", allowAll})
 	return s
 }
 
@@ -85,8 +85,8 @@ type testGrant struct {
 	filter func(wal.Change) (wal.Change, bool)
 }
 
-func (g testGrant) Key() string                            { return g.key }
-func (g testGrant) Filter(c wal.Change) (wal.Change, bool) { return g.filter(c) }
+func (g *testGrant) KeyFor([]string) string                 { return g.key }
+func (g *testGrant) Filter(c wal.Change) (wal.Change, bool) { return g.filter(c) }
 
 func mkBroadcaster(maxChanges int) (*Broadcaster, *metrics.Registry) {
 	m := metrics.New()
@@ -336,13 +336,13 @@ func TestRouteTxFilterPartialKept(t *testing.T) {
 	b, _ := mkBroadcaster(10000)
 	sub := mkWildcardSub("users")
 
-	sub.filter = func(c wal.Change) (wal.Change, bool) {
+	sub.grant = &testGrant{"own", func(c wal.Change) (wal.Change, bool) {
 		c2 := c
 		if c.Data != nil {
 			c2.Data = map[string]any{"id": c.Data["id"]}
 		}
 		return c2, false
-	}
+	}}
 	b.Register(sub.Subscriber)
 
 	insert := mkChange(wal.OpInsert, "public", "users", "1")
@@ -376,7 +376,7 @@ func TestRouteTx_PendingStoresNothing(t *testing.T) {
 	if got := sub.Reason(); got != "" {
 		t.Errorf("Reason = %q; want alive", got)
 	}
-	if sub.Activate(testGrant{"all", allowAll}) {
+	if sub.Activate(&testGrant{"all", allowAll}) {
 		t.Error("Activate = true; want the missed transaction reported")
 	}
 }
@@ -388,7 +388,7 @@ func TestRouteTx_PendingIgnoresOldTx(t *testing.T) {
 	sub := NewSubscriber(SubscriberConfig{Kind: KindExact, Schema: "public", Table: "users", PK: "42", StartLSN: 0x300})
 	b.Register(sub)
 	b.routeTx(mkTx(pglogrepl.LSN(0x300), 3, mkChange(wal.OpUpdate, "public", "users", "42")))
-	if !sub.Activate(testGrant{"all", allowAll}) {
+	if !sub.Activate(&testGrant{"all", allowAll}) {
 		t.Error("Activate = false; want clean")
 	}
 }
@@ -402,12 +402,12 @@ func TestBroadcaster_CoTxRequiresSurvivingAnchor(t *testing.T) {
 
 	b, _ := mkBroadcaster(10000)
 	sub := mkExactSub("todo_lists", "42")
-	sub.filter = func(c wal.Change) (wal.Change, bool) {
+	sub.grant = &testGrant{"own", func(c wal.Change) (wal.Change, bool) {
 		if c.Table == "todo_lists" {
 			return wal.Change{}, true
 		}
 		return c, false
-	}
+	}}
 	b.Register(sub.Subscriber)
 
 	tx := mkTx(pglogrepl.LSN(0x1011), 111,
@@ -455,12 +455,12 @@ func TestBroadcaster_TxTooLarge_PreFilterNoFalsePositive(t *testing.T) {
 	sub := mkExactSub("todo_lists", "42")
 
 	// Filter only admits todo_lists changes; drops everything else.
-	sub.filter = func(c wal.Change) (wal.Change, bool) {
+	sub.grant = &testGrant{"own", func(c wal.Change) (wal.Change, bool) {
 		if c.Table == "todo_lists" {
 			return c, false // admit
 		}
 		return c, true // drop non-todo_lists
-	}
+	}}
 	b.Register(sub.Subscriber)
 
 	// Tx has 5 changes total (> cap=3), but only 2 pass the filter (< cap=3).
@@ -497,7 +497,7 @@ func TestBroadcaster_FanOutRaceStress(t *testing.T) {
 			Kind: KindWildcard, Schema: "public", Table: "todo_lists",
 			Send: func(frame []byte) bool { queue <- frame; return true },
 		})
-		sub.Activate(testGrant{"all", allowAll})
+		sub.Activate(&testGrant{"all", allowAll})
 		b.Register(sub)
 		readers.Go(func() {
 			for i := range nTxs {
@@ -710,7 +710,7 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 	filtered, encoded := 0, 0
 	b.encode = func(tx wal.Tx) ([]byte, bool) { encoded++; return encodeJSON(tx) }
 	add := func(sub *testSub, grantKey string) *testSub {
-		sub.Activate(testGrant{grantKey, func(c wal.Change) (wal.Change, bool) { filtered++; return c, false }})
+		sub.Activate(&testGrant{grantKey, func(c wal.Change) (wal.Change, bool) { filtered++; return c, false }})
 		b.Register(sub.Subscriber)
 		return sub
 	}
@@ -721,7 +721,7 @@ func TestRouteTx_EqualGrantsShareFrame(t *testing.T) {
 		add(mkWildcardSub("users"), "b"),
 	}
 	hidden := mkWildcardSub("users")
-	hidden.Activate(testGrant{"c", func(wal.Change) (wal.Change, bool) { return wal.Change{}, true }})
+	hidden.Activate(&testGrant{"c", func(wal.Change) (wal.Change, bool) { return wal.Change{}, true }})
 	b.Register(hidden.Subscriber)
 
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
@@ -822,7 +822,7 @@ func TestRouteTx_OneGrantAtATime(t *testing.T) {
 				Kind: KindWildcard, Schema: "public", Table: table,
 				Send: func([]byte) bool { order = append(order, grant); return true },
 			})
-			sub.Activate(testGrant{grant, filter})
+			sub.Activate(&testGrant{grant, filter})
 			b.Register(sub)
 		}
 	}
@@ -843,7 +843,7 @@ func TestRouteTx_DroppedWhileFiltering(t *testing.T) {
 	t.Parallel()
 	b, _ := mkBroadcaster(10000)
 	sub := mkWildcardSub("users")
-	sub.Activate(testGrant{"a", func(c wal.Change) (wal.Change, bool) { sub.Drop("auth_revoked"); return c, false }})
+	sub.Activate(&testGrant{"a", func(c wal.Change) (wal.Change, bool) { sub.Drop("auth_revoked"); return c, false }})
 	b.Register(sub.Subscriber)
 
 	b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, mkChange(wal.OpUpdate, "public", "users", "42")))
@@ -870,12 +870,13 @@ func TestRouteTx_UndecodedChange(t *testing.T) {
 		{"a child", allowAll, []wal.Change{own, undecoded("items", "9")}, "replication_gap", 0},
 		{"a hidden table", hideItems, []wal.Change{own, undecoded("items", "9")}, "", 1},
 		{"another row", allowAll, []wal.Change{undecoded("orders", "2")}, "", 0},
+		{"in a transaction over the limit", allowAll, []wal.Change{own, undecoded("items", "9"), item, item}, "tx_too_large", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b, _ := mkBroadcaster(10000)
+			b, _ := mkBroadcaster(3)
 			sub := mkExactSub("orders", "1")
-			sub.Activate(testGrant{tc.name, tc.filter})
+			sub.Activate(&testGrant{tc.name, tc.filter})
 			b.Register(sub.Subscriber)
 			b.routeTx(mkTx(pglogrepl.LSN(0x100), 1, tc.changes...))
 			if got := sub.Reason(); got != tc.reason || len(sub.frames) != tc.frames {
@@ -906,7 +907,7 @@ func TestRouteTx_TooLargeStopsFiltering(t *testing.T) {
 			t.Parallel()
 			b, _ := mkBroadcaster(3)
 			calls := 0
-			tc.sub.Activate(testGrant{"a", func(c wal.Change) (wal.Change, bool) {
+			tc.sub.Activate(&testGrant{"a", func(c wal.Change) (wal.Change, bool) {
 				calls++
 				return c, tc.reason == "" && c.Table == "orders"
 			}})

@@ -188,9 +188,9 @@ func (w *streamWriter) Flush() { w.flushes++ }
 
 func TestStream_Writes(t *testing.T) {
 	t.Parallel()
-	var small [][]byte
+	var small [][]byte // each below a chunk, or a renewal per frame would not show
 	for i := range 8 {
-		small = append(small, bytes.Repeat([]byte{byte('a' + i)}, 100<<10))
+		small = append(small, bytes.Repeat([]byte{byte('a' + i)}, 30<<10))
 	}
 	for _, tc := range []struct {
 		name     string
@@ -216,8 +216,8 @@ func TestStream_Writes(t *testing.T) {
 					t.Errorf("body of %d bytes; want the prelude, the snapshot and the frames in order, %d", w.Body.Len(), len(want))
 				}
 				// Less would mean a renewal per frame, more a chunk without one.
-				if got := slices.Max(w.spans); got != 256<<10 {
-					t.Errorf("most bytes under one deadline = %d; want 256 KiB", got)
+				if got := slices.Max(w.spans); got != 64<<10 {
+					t.Errorf("most bytes under one deadline = %d; want 64 KiB", got)
 				}
 				if w.flushes != tc.flushes || w.cleared != tc.flushes {
 					t.Errorf("%d flushes, deadline cleared %d times; want %d of both", w.flushes, w.cleared, tc.flushes)

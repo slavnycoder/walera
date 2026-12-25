@@ -36,12 +36,12 @@ func TestSubscriber_ActivateRace_NothingLost(t *testing.T) {
 			<-start
 			ok := sub.admit()
 			if ok {
-				sub.filter(wal.Change{}) // must be visible by now
+				sub.grant.Filter(wal.Change{}) // must be visible by now
 			}
 			admitted <- ok
 		}()
 		close(start)
-		clean := sub.Activate(testGrant{"all", allowAll})
+		clean := sub.Activate(&testGrant{"all", allowAll})
 		if !<-admitted && clean {
 			t.Fatal("transaction neither delivered nor reported as missed")
 		}
