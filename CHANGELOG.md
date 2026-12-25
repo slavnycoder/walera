@@ -14,7 +14,7 @@ minor version: 0.3.x works with 0.3.x. Patch versions are released separately.
 ### Added
 
 - `docs/operations.md` has a [Capacity](docs/operations.md#capacity) section: how much one
-  and two CPUs carry, measured with the new load stand (`make bench-capacity`).
+  and two CPUs carry.
 
 ### Fixed
 

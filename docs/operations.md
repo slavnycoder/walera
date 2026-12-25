@@ -283,20 +283,21 @@ client is still receiving its snapshot. One user can hold up to
 
 The highest load at which 99 % of the frames arrived within a second of the commit and none
 was lost. Measured with `make bench-capacity` on whole cores of a Ryzen 7 5700X, PostgreSQL
-19 on the same machine; a cloud vCPU is usually slower. Treat it as an order of magnitude.
+19 on the same machine; a cloud vCPU is usually slower.
 
 | Load | 1 CPU, 256 MB | 2 CPUs, 512 MB |
 | --- | --- | --- |
 | 1,000 streams of one table, equal grants | 900 tx/s | 1,500 tx/s |
 | The same, all grants different in that table | 130 tx/s | 170 tx/s |
 | 3,000 streams, each of its own row, one row per transaction | 21,000 tx/s | 20,000 tx/s |
-| Open streams that receive nothing, by the [default limit](#memory) | 3,500 | 7,000 |
-| Rows in one `UPDATE` before the other streams wait over a second | about 200,000 | about 200,000 |
-| Rows in one `UPDATE` before Walera runs out of memory, 100 streams open | 400,000 | 820,000 |
-| A mix of row and table streams, slow clients and reconnects | 3,500 streams, 87 tx/s | 7,000 streams, 170 tx/s |
+| A mix: 78 % row streams, 20 % table streams, 2 % clients that stop reading and are dropped | 3,500 streams, 87 tx/s | 7,000 streams, 170 tx/s |
+| Rows in one `UPDATE` before the other streams wait over a second | about 150,000 | about 150,000 |
+| Rows in one `UPDATE` before Walera runs out of memory; the other streams wait for seconds | 400,000 | 820,000 |
 
-More CPUs do not help streams of single rows: PostgreSQL decodes the WAL for Walera in one
-process, and that is busy. The last row ends at the default limit of connections too.
+More CPUs for Walera do not help streams of single rows: PostgreSQL decodes the WAL for it in
+one process, and that is the limit. Spare CPUs for PostgreSQL do. The mix ends at the default
+[limit of connections](#memory). The `UPDATE`s had three short columns and 100 streams open:
+with more of either, fewer rows fit.
 
 ## Memory
 
@@ -311,7 +312,7 @@ limit of its container or (cgroup v2 only) systemd unit at startup:
   a warning.
 
 Snapshots come on top, see above. So does a transaction, held in memory until it commits even
-if nobody watches its tables: about 1 KB per changed row of a few columns, several times that
+if nobody watches its tables: up to 1 KB per changed row of a few columns, several times that
 with 20 or more columns or long values. If you have bulk updates, set
 `WALERA_MAX_CONNECTIONS` lower, give Walera more memory or split the update.
 
